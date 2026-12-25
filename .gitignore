@@ -1,0 +1,57 @@
+# ==============================================================================
+# MaaUma v2 .gitignore —— 所有运行态、本机配置、缓存与版权二进制素材一律不入仓
+# ==============================================================================
+
+# 1. 唯一运行态与临时产物目录（日志、状态库、截图、锁、本机配置、浏览器 profile、临时脚本）
+/.runtime/
+
+# 2. Python 依赖与缓存
+/py_libs/
+/.venv/
+/venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+/build/
+/dist/
+
+# 3. 本机敏感配置与运行副产物（即使误放到根目录也不入仓）
+device.local.json
+config.local.json
+scheduler.json
+scheduler.json.bak
+*.secrets.json
+.env
+.env.*
+!.env.example
+*.log
+*.pid
+*.lock
+*.bak
+*.tmp
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+
+# 4. 版权素材与二进制大模型（按 README 本地补齐，不进代码仓库）
+/assets/resource/image/**/*.png
+/assets/resource/image/**/*.jpg
+/assets/resource/image/**/*.jpeg
+/assets/templates/**/*.png
+/assets/templates/**/*.jpg
+/assets/templates/**/*.jpeg
+/assets/resource/model/**/*.onnx
+
+# 5. 编辑器与操作系统杂项
+.vscode/
+.idea/
+*.swp
+*.swo
+Thumbs.db
+.DS_Store

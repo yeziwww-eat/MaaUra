@@ -1,0 +1,6 @@
+# 实测于 Windows CPython 3.15（64 位）稳定工作的核心依赖版本
+MaaFw==5.14.3
+MaaAgentBinary==1.0.1
+numpy==2.5.4
+Pillow==13.0.0
+StrEnum==0.4.15
