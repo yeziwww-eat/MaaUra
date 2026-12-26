@@ -136,6 +136,13 @@ class TestTrain(TestCase):
         self.assertEqual((r.status, r.payload['tp_after'], r.spent_tp), (Status.SKIPPED, 35, 0))
         self.assertEqual(self.engine.clicks, [(360, 300), (360, 300), (360, 955), (360, 300), (360, 955)])
 
+    def test_scenario_waits_for_continue(self):
+        early = {0: ['選擇劇本'], 270: ['URA'], 925: ['劇本一覽']}
+        ready = {**early, 925: ['劇本一覽', '繼續']}
+        result = self.play(COMMON_HOME, early, ready, FINAL)
+        self.assertEqual(result.status, Status.SKIPPED)
+        self.assertEqual(self.engine.clicks, [(360, 300), (360, 955)])
+
     def test_direct_ura_and_schedule_fade(self):
         scenario = {0: ['選擇劇本'], 270: ['URA'], 925: ['劇本一覽', '繼續']}
         character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
@@ -177,6 +184,16 @@ class TestTrain(TestCase):
             self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(minutes=50)))
             self.assertEqual(r.payload, dict(confirm_clicked=True, backgrounded=True, tp_before=50, tp_after=35))
             self.assertEqual(self.engine.clicks, [(510, 1180), *points, (360, 350)])
+
+    def test_ura_running_footer(self):
+        running = {0: ['自主訓練培育'], 320: [], 925: ['剩餘時間', '自主訓練中.', '還有0:49:35']}
+        now = now_local()
+        with patch('maauma.tasks.train.runner.now_local', return_value=now):
+            r = self.play(FINAL, {**running, 925: ['剩餘時間']}, running, MENU, COMMON_HOME,
+                          enabled=True, dry_run=False, allow_unverified=True)
+        self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(seconds=2990)))
+        self.assertTrue(r.payload['backgrounded'])
+        self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225), (360, 350)])
 
     def test_manual_gates(self):
         for enabled, dry in [(False, False), (True, True)]:

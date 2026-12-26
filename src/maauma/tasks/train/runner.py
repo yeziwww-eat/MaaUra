@@ -67,6 +67,13 @@ def _running(ctx, frame, *, menu=False):
     top, header = s.read(ctx, frame, (0, 0, 720, 320))
     if '最后确认' in top.replace('後', '后'):
         return (), ()
+    # URA 的倒计时与训练状态都在底栏；中部是动态演出，只有打开菜单才需搜按钮。
+    if not menu and any(i.score >= .9 and normalize_for_match(i.text) == '自主训练培育' for i in header):
+        footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
+        if ('开始自主训练培育' not in footer and '自主训练中' in footer
+                and any(i.score >= .9 and '剩余时间' in normalize_for_match(i.text) for i in buttons)):
+            return (top, footer), (*header, *buttons)
+        return (), ()
     middle, items = s.read(ctx, frame, (90, 320, 540, 605))
     text = top + middle
     running = any(i.score >= .90 and any(w in normalize_for_match(i.text) for w in ('自主训练中', '剩余时间'))
@@ -89,7 +96,7 @@ def _background(ctx, text, items, payload):
         if len(home) == 1 and home[0].score >= .90:
             s.tap(ctx, 'train.auto_menu', _button(home, '前往主頁面'))
             try:
-                s.wait(ctx, (COMMON_HOME,), timeout=5)
+                s.wait(ctx, (COMMON_HOME,), timeout=20)
                 payload['backgrounded'] = True
             except s.Review:
                 break
@@ -164,6 +171,9 @@ def _advance(ctx, frame, buttons, action, seen):
     if (page, label) in seen:
         return False
     targets = buttons if roi is None else s.read(ctx, frame, roi)[1]
+    # 劇本一覽比繼續先出现；沿用外层截止时间等下一帧，不降低点击阈值。
+    if page == 'scenario' and not any(i.score >= .90 and normalize_for_match(i.text) == '继续' for i in targets):
+        return False
     pos = _button([i for i in targets if i.score >= .90], label)
     s.tap(ctx, 'train.' + page, pos)
     seen.add((page, label))

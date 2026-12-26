@@ -62,12 +62,12 @@ def _recover(ctx, frame, *, starting):
     if not any(w in text for w in ('确定', '确认')) and any(word in prompt for word in TITLE):
         ctx.engine.tap(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
         return None, 'advance'
-    # 冷启动的厂商标志和过场动画也会有文字，返回键可能直接退出客户端。
-    if starting:
-        return None, 'loading'
     if not any(w in text for w in ('确定', '确认', '取消')) and _race_tab(items):
         ctx.engine.tap(*HOME_TAB, asserted_screen='home.race_tab', allow_danger_band=True)
         return None, 'advance'
+    # 竞技场退出也经过 Loading，三锚已确认时不再当作冷启动；未知页仍禁止返回。
+    if starting:
+        return None, 'loading'
     ctx.engine.press_key(BACK_KEY)
     return None, 'hold'
 

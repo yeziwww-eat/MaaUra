@@ -5,6 +5,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from maauma.runtime.context import TaskContext
 from maauma.runtime.ledger import ResourceLedger
 from maauma.tasks._base import TaskStatus as Status
@@ -35,11 +37,25 @@ class ArenaTests(TestCase):
 
     def play(self, frames, **settings):
         self.ctx.settings.update(settings)
-        self.engine.capture.side_effect = frames
+        screens = iter(frames)
+
+        def capture(*, tag):
+            self.current = next(screens)
+            frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+            if self.current == 'arena.win_detail':
+                frame[1225, 300] = (21, 195, 112)
+            elif self.current == 'dual':
+                frame[1225, 300], frame[1225, 580] = (165, 121, 247), (52, 208, 140)
+            return frame
+
+        self.engine.capture.side_effect = capture
 
         def match(frame, expected, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
-            return next(p for p in (*redline_specs, *expected) if p.screen_id == frame)
+            if self.current == 'loading':
+                return None
+            sid = 'arena.win_detail' if self.current in ('early', 'dual') else self.current
+            return next(p for p in (*redline_specs, *expected) if p.screen_id == sid)
 
         self.engine.match.side_effect = match
         result = self.plugin.run(self.ctx)
@@ -84,6 +100,20 @@ class ArenaTests(TestCase):
         result = self.play(START[:2] + START[1:] + ROUND[:3], dry_run=True)
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(self.taps[:2], [(545, 1215), (150, 380)])
+
+    @patch('maauma.tasks.arena.runner.time.sleep')
+    def test_delayed_result_and_lose_dual(self, sleep):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        self.engine.ocr_roi.side_effect = [self.engine.ocr_roi.return_value, [OcrItem('繼續', .98, (322, 1093, 76, 35))]]
+        self.engine.ocr_roi_text.side_effect = ['參賽！', '消耗RP1', '再次参賽']
+        frames = START + ROUND[1:3] + ['loading'] * 10 + ['arena.result', 'arena.summary', 'early',
+                  'arena.win_detail', 'arena.reward', 'dual', 'arena.lobby']
+        with patch('maauma.tasks.arena.runner.time.monotonic', side_effect=range(200)):
+            result = self.play(frames)
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertEqual(self.taps.count((505, 905)), 1)
+        self.assertEqual(self.taps[-4:], [(360, 1110), (359, 1173), (360, 1179), (573, 1179)])
+        self.assertNotIn((190, 1179), self.taps)
 
     def test_resume_locked_opponent(self):
         self.ctx = replace(self.ctx, allow_unverified=True)

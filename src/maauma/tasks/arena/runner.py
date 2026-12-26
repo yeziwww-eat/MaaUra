@@ -42,10 +42,33 @@ def _tap(ctx, sid, pos):
     ctx.navigator.record_step()
 
 
+def _settlement(ctx, page, frame, expected):
+    if page == s.ARENA_SUMMARY:
+        items = ctx.engine.ocr_roi(frame, (210, 1060, 300, 100), only_rec=False)
+        _guard(''.join(i.text for i in items))
+        if len(items) != 1 or items[0].score < .9 or items[0].text != '繼續':
+            return None
+    if page != s.ARENA_WIN_DETAIL:
+        return page
+    # 明细图标早于按钮出现，且報酬关闭后的 LOSE 双钮页保留同一图标。
+    b, g, r = map(int, frame[1225, 300])
+    if g > 160 and g - max(b, r) > 40 and expected != s.ROUTE[s.ARENA_REWARD][1]:
+        return page
+    blue, green, red = map(int, frame[1225, 580])
+    if r > 200 and g < 150 and green > 160 and green - max(blue, red) > 40:
+        left = ctx.engine.ocr_roi_text(frame, (120, 1185, 160, 40), only_rec=True)
+        _guard(left)
+        if left in ('再次参賽', '再次參賽', '再次参赛'):
+            return s.ARENA_DONE
+    return None
+
+
 def _wait(ctx, expected):
     started, misses, recovered = time.monotonic(), 0, False
     # 扣款后可能长时间停留在旧帧，绝不重发參賽。
-    grace = 8 if expected == (s.ARENA_RESULT,) else 1.5
+    grace = 25 if expected == (s.ARENA_RESULT,) else 1.5
+    if s.ARENA_REWARD in expected or s.ARENA_RACE_END in expected or s.ARENA_WIN_DETAIL in expected:
+        grace = 20
     # 实机切入大厅会先黑屏再 Connecting，过早调用一次性兜底会把加载帧判为迷路。
     if expected in ((s.ARENA_RACE,), (s.ARENA_LOBBY,), (s.ARENA_ENTRY,), (s.ARENA_ITEM_SELECT,)) or s.ARENA_SELECT in expected:
         grace = 20
@@ -57,7 +80,9 @@ def _wait(ctx, expected):
             verdict = check_redline_screen(hit.screen_id)
             if verdict.blocked:
                 raise RedlineViolationError(verdict)
-            return next(p for p in expected if p.screen_id == hit.screen_id), frame
+            page = next(p for p in expected if p.screen_id == hit.screen_id)
+            if ready := _settlement(ctx, page, frame, expected):
+                return ready, frame
         misses += 1
         if not recovered and ctx.navigator.should_trigger_l3(misses, time.monotonic() - started, min_elapsed_s=grace):
             popup = _popup(ctx.engine, frame)

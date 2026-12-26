@@ -111,6 +111,8 @@ class HomeTests(unittest.TestCase):
                  OcrItem('主頁面', .948, (326, 1240, 59, 20))]
         self.simulate([None] * 11 + [HOME], items)
         self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.race_tab', allow_danger_band=True)
+        self.simulate(['a'] * 11 + ['b'] * 6 + [HOME], {'a': ['Loading'], 'b': items})
+        self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.race_tab', allow_danger_band=True)
         for partial in (items[:2], items[1:], items + ['取消']):
             self.simulate([None] * 11 + [HOME], partial)
             self.engine.tap.assert_not_called()
