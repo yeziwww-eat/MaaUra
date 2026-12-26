@@ -37,17 +37,28 @@ class WebUIStaticTests(unittest.TestCase):
                 text = (STATIC / name).read_text(encoding='utf-8').lower()
                 self.assertNotRegex(text, r'https?://|unpkg|jsdelivr|cdnjs')
                 self.assertNotRegex(text, r'daily_gifts|nationwide_tour|monthly_shop|legend_race')
+                self.assertNotRegex(text, r'\b(train|arena|story)\b')
+                self.assertLessEqual(len(text.splitlines()), 300)
         self.assertIn('settings_schema', (STATIC / 'index.html').read_text(encoding='utf-8'))
 
     def test_api_and_events(self):
         api = (STATIC / 'api.js').read_text(encoding='utf-8')
         for path in ('/api/state', '/api/scheduler', '/api/tasks/', '/settings', '/run', '/api/runs', '/api/events'):
             self.assertIn(path, api)
-        for event in ('snapshot', 'started', 'finished', 'state_changed'):
+        for path in ('/reset', '/api/scheduler/cancel', '/api/scheduler/degraded/clear', '/api/ledger/calibrate',
+                     '/api/alerts/dismiss', '/api/logs'):
+            self.assertIn(path, api)
+        for event in ('snapshot', 'started', 'finished', 'state_changed', "'log'"):
             self.assertIn(event, api)
         app = (STATIC / 'app.js').read_text(encoding='utf-8')
         self.assertNotIn('onBeforeUnmount', app)
         self.assertIn('beforeUnmount', app)
+        self.assertIn('localStorage', app)
+        self.assertIn('full_ocr=', app)
+        self.assertIn('[data-theme="dark"]', (STATIC / 'style.css').read_text(encoding='utf-8'))
+        html = (STATIC / 'index.html').read_text(encoding='utf-8')
+        for token in ('el-drawer', 'el-table', '保存并运行', '紧急停止', '校准 TP/RP', '解除降级', '已知晓'):
+            self.assertIn(token, html)
 
     def test_javascript_syntax(self):
         node = shutil.which('node')

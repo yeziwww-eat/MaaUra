@@ -19,11 +19,18 @@ window.MaaApi = (() => {
     saveTaskSettings: (id, settings) => request(`${task(id)}/settings`, settings),
     runTask: (id, allow_unverified) => request(`${task(id)}/run`, {allow_unverified}),
     fetchRuns: () => request('/api/runs'),
-    connectEvents(refresh, connected) {
+    reset: id => request(`${task(id)}/reset`, {}),
+    cancel: () => request('/api/scheduler/cancel', {}),
+    clearDegraded: () => request('/api/scheduler/degraded/clear', {}),
+    calibrate: values => request('/api/ledger/calibrate', values),
+    dismiss: alert_id => request('/api/alerts/dismiss', {alert_id}),
+    logs: () => request('/api/logs'),
+    connectEvents(refresh, connected, log, error) {
       const source = new EventSource('/api/events');
       source.onopen = () => connected(true);
-      source.onerror = () => connected(false);
-      for (const name of ['snapshot', 'started', 'finished', 'state_changed']) {
+      source.onerror = event => event.data ? error(JSON.parse(event.data).error) : connected(false);
+      source.addEventListener('log', event => log(JSON.parse(event.data)));
+      for (const name of ['snapshot', 'started', 'finished', 'state_changed', 'degraded', 'degraded_cleared']) {
         source.addEventListener(name, () => refresh());
       }
       return source;

@@ -1,5 +1,9 @@
 const {ElMessage, ElMessageBox} = ElementPlus;
-const blocked = p => p.risk_level.toUpperCase() === 'FORBIDDEN';
+const blocked = p => p.risk_level === 'forbidden';
+const abnormal = status => ['needs_review', 'blocked_redline', 'failed'].includes(status);
+const confirmAction = text => ElMessageBox.confirm(text, '操作确认', {
+  type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消'
+}).then(() => true, () => false);
 
 function valid(f, value) {
   switch (f.type) {
@@ -12,26 +16,62 @@ function valid(f, value) {
 }
 
 Vue.createApp({
-  data: () => ({data: null, draft: Object.create(null), busy: false, online: false, revision: 0}),
+  data: () => ({
+    pages: {overview: '总览', tasks: '任务编排', logs: '实时日志', history: '执行记录', settings: '系统设置'},
+    tiers: {core_safe: '安全基线', standard: '常规玩法'}, page: 'overview',
+    dark: localStorage.getItem('theme') === 'dark', online: false, busy: false, revision: 0, data: null,
+    drawer: false, selected: null, draft: {}, dialog: false, values: {}, limits: {tp: 200, rp: 20},
+    logs: [], level: '', task: '', follow: true
+  }),
+  computed: {
+    scheduler() { return this.data?.scheduler; },
+    current() { return this.scheduler?.current_task_id; },
+    occupied() { return !!(this.data.lease || this.current); },
+    queue() {
+      return this.data.plugins.filter(p => p.settings.enabled !== false && p.verified && !blocked(p) &&
+        (!this.scheduler.degraded || p.tier === 'core_safe') && p.state.next_run)
+        .sort((a, b) => Date.parse(a.state.next_run) - Date.parse(b.state.next_run));
+    },
+    filtered() {
+      return this.logs.filter(l => (!this.level || l.level === this.level) && (!this.task || l.task_id === this.task));
+    }
+  },
+  watch: {
+    dark: {immediate: true, handler(value) {
+      document.documentElement.dataset.theme = value ? 'dark' : 'light';
+      localStorage.setItem('theme', document.documentElement.dataset.theme);
+    }},
+    filtered: 'scroll', follow: 'scroll', page: 'scroll'
+  },
   mounted() {
     this.refresh();
-    this._events = MaaApi.connectEvents(this.refresh, value => this.online = value);
+    this._events = MaaApi.connectEvents(this.refresh, this.connect, entry => {
+      this.logs.push(entry);
+      if (this.logs.length > 200) this.logs.shift();
+    }, message => ElMessage.error(message));
   },
   beforeUnmount() { this._events?.close(); },
   methods: {
-    blocked,
-    changed(p) { return p.settings_schema.some(f => this.draft[p.id][f.key] !== p.settings[f.key]); },
+    blocked, abnormal,
+    label(id) { return this.data?.plugins.find(p => p.id === id)?.label ?? id; },
+    time(ts) { return ts ? new Date(ts).toLocaleString('zh-CN', {hour12: false}) : '—'; },
+    tone(status) { return abnormal(status) ? 'danger' : status === 'success' ? 'success' : 'info'; },
+    perf(line) { return /\bfull_ocr=0*[1-9]\d*/.test(line) ? 'warning' : 'success'; },
+    connect(online) {
+      this.online = online;
+      if (online) this.logs = [];
+    },
+    scroll() {
+      this.$nextTick(() => {
+        const box = this.$refs.terminal;
+        if (box && this.follow) box.scrollTop = box.scrollHeight;
+      });
+    },
     async refresh() {
-      const revision = ++this.revision;
+      const rev = ++this.revision;
       try {
         const next = await MaaApi.fetchState();
-        if (revision !== this.revision) return;
-        // 事件刷新不能覆盖尚未保存的编辑。
-        const dirty = new Set(this.data?.plugins.filter(this.changed).map(p => p.id));
-        for (const p of next.plugins) {
-          if (!dirty.has(p.id)) this.draft[p.id] = {...p.settings};
-        }
-        this.data = next;
+        if (rev === this.revision) this.data = next;
       } catch (error) { ElMessage.error(error.message); }
     },
     async submit(action) {
@@ -43,28 +83,43 @@ Vue.createApp({
       } catch (error) { ElMessage.error(error.message); }
       finally { await this.refresh(); this.busy = false; }
     },
+    async cancel() {
+      // 停止请求不能排在等待任务释放锁的写操作之后。
+      try { ElMessage.info((await MaaApi.cancel()).cancelled ? '已请求停止当前任务' : '当前无运行任务'); }
+      catch (error) { ElMessage.error(error.message); }
+      await this.refresh();
+    },
+    async reset(p) {
+      if (await confirmAction(`已核对 ${p.label} 的异常并允许恢复调度？`)) this.submit(() => MaaApi.reset(p.id));
+    },
+    clearDegraded() { this.submit(MaaApi.clearDegraded); },
+    dismiss(id) { this.submit(() => MaaApi.dismiss(id)); },
     schedule(patch) {
-      if ('poll_interval_s' in patch && (!Number.isSafeInteger(patch.poll_interval_s) || patch.poll_interval_s < 1)) {
-        return ElMessage.error('轮询间隔必须为正整数');
-      }
+      if ('poll_interval_s' in patch && !Number.isInteger(patch.poll_interval_s)) return ElMessage.error('请输入整数秒');
       this.submit(() => MaaApi.updateScheduler(patch));
     },
-    save(p) {
-      if (blocked(p)) return;
-      const settings = this.draft[p.id];
-      const bad = p.settings_schema.find(f => !valid(f, settings[f.key]));
-      if (bad) return ElMessage.error(`${bad.label}：${settings[bad.key]} 不符合 ${bad.type} 约束`);
-      this.submit(() => MaaApi.saveTaskSettings(p.id, settings));
+    calibrate() {
+      const patch = Object.fromEntries(Object.entries(this.values).filter(([, v]) => v != null));
+      if (!Object.keys(patch).length) return ElMessage.error('至少填写一项');
+      this.submit(async () => { await MaaApi.calibrate(patch); this.dialog = false; });
     },
-    async run(p) {
-      if (blocked(p) || this.changed(p)) return;
-      if (!p.verified) {
-        const ok = await ElMessageBox.confirm(`${p.label} 尚未验证，确认手动运行？`, '风险提示', {
-          type: 'warning', confirmButtonText: '确认运行', cancelButtonText: '取消'
-        }).then(() => true, () => false);
-        if (!ok) return;
-      }
-      if (!this.data.lease) this.submit(() => MaaApi.runTask(p.id, !p.verified));
+    edit(p) { this.selected = p; this.draft = {...p.settings}; this.drawer = true; },
+    toggle(p, enabled) {
+      if (!blocked(p)) this.submit(() => MaaApi.saveTaskSettings(p.id, {...p.settings, enabled}));
+    },
+    async applyTask(p, save, run) {
+      if (blocked(p) || (run && this.occupied)) return;
+      const settings = {...this.draft};
+      const bad = save && p.settings_schema.find(f => !valid(f, settings[f.key]));
+      if (bad) return ElMessage.error(`${bad.label}：${settings[bad.key]} 不符合 ${bad.type} 约束`);
+      if (run && !p.verified && !await confirmAction(`${p.label} 尚未验证，确认授权本次手动运行？`)) return;
+      this.submit(async () => {
+        if (save) {
+          await MaaApi.saveTaskSettings(p.id, settings);
+          this.drawer = false;
+        }
+        if (run) await MaaApi.runTask(p.id, !p.verified);
+      });
     }
   }
 }).use(ElementPlus).mount('#app');

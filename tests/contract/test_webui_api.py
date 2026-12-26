@@ -1,10 +1,13 @@
 import json
 import os
 import unittest
+from datetime import datetime
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import Mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from maaura.core.clock import now_local
 from maaura.core.device_lease import DeviceLease
 from maaura.core.paths import device_lock_path, webui_pid_path
 from maaura.tasks._base import RiskLevel, TaskResult, TaskStatus
@@ -44,6 +47,10 @@ class Contract(unittest.TestCase):
         state = self.request('/api/state')
         self.assertEqual(set(state), {'scheduler', 'plugins', 'ledger', 'lease', 'recent_runs'})
         p, = state['plugins']
+        self.assertEqual((p['tier'], p['recovery_mode']), ('core_safe', 'session_reenter'))
+        scheduler = state['scheduler']
+        self.assertEqual((scheduler['degraded'], scheduler['degraded_reason'], scheduler['recovery_count'],
+                          scheduler['current_task_id'], scheduler['alerts']), (False, '', 0, None, []))
         self.assertEqual((p['settings_schema'], p['settings']), ([{'key': 'enabled'}], {'enabled': False}))
         self.assertEqual((p['state']['daily_runs'], state['ledger']['tp']), (0, None))
         self.assertIsNone(state['lease'])
@@ -105,6 +112,89 @@ class Contract(unittest.TestCase):
         self.plugin.risk_level = RiskLevel.FORBIDDEN
         self.request(path, sync, 403)
         self.assertEqual(self.request('/api/runs?task_id=dummy&limit=1')[0]['status'], 'success')
+
+    def test_reset_and_alerts(self):
+        reset, dismiss = '/api/tasks/dummy/reset', '/api/alerts/dismiss'
+        self.request('/api/tasks/unknown/reset', {}, 404)
+        self.request(reset, dict(extra=True), 400)
+        for body in ({}, {'alert_id': '  '}, {'alert_id': True}, {'alert_id': 'a', 'extra': 1}):
+            self.request(dismiss, body, 400)
+        for status in (TaskStatus.FAILED, TaskStatus.NEEDS_REVIEW, TaskStatus.BLOCKED_REDLINE):
+            cfg = self.api.store.load()
+            state = cfg.task_states['dummy']
+            state.last_status, state.consecutive_failures = status, 3
+            self.api.store.save(cfg)
+            first, second = [self.api.runner.push_alert('dummy', 'warning', msg) for msg in ('a', 'b')]
+            self.assertEqual(self.request(dismiss, dict(alert_id=first['id'])), dict(dismissed=first['id']))
+            self.assertEqual(self.request('/api/state')['scheduler']['alerts'], [second])
+            self.assertEqual(self.request(reset, {}), dict(task_id='dummy', reset=True))
+            cfg = self.api.store.load()
+            state = cfg.task_states['dummy']
+            self.assertEqual((state.last_status, state.consecutive_failures, cfg.alerts), (None, 0, []))
+
+    def test_clear_degraded(self):
+        path = '/api/scheduler/degraded/clear'
+        cfg = self.api.store.load()
+        cfg.degraded, cfg.degraded_reason, cfg.recovery_timestamps = True, 'test', [now_local()]
+        self.api.store.save(cfg)
+        self.request(path, {'extra': False}, 400)
+        scheduler = self.request('/api/state')['scheduler']
+        self.assertEqual((scheduler['degraded'], scheduler['recovery_count']), (True, 1))
+        self.assertEqual(self.request(path, {}), {'degraded': False})
+        cfg = self.api.store.load()
+        self.assertEqual((cfg.degraded, cfg.degraded_reason, cfg.recovery_timestamps), (False, '', []))
+
+    def test_calibrate(self):
+        path = '/api/ledger/calibrate'
+        for body in ({}, {'tp': True}, {'tp': -1}, {'tp': 201}, {'rp': False}, {'rp': 2.0},
+                     {'tp': 5, 'rp': 21}, {'rp': -1}, {'extra': 1}):
+            self.request(path, body, 400)
+        self.assertIsNone(self.api.ledger.load().tp)
+        snapshot = self.request(path, dict(tp=200, rp=20))
+        self.assertEqual((snapshot['tp'], snapshot['rp']), (200, 20))
+        updated = self.request(path, dict(tp=0))
+        self.assertEqual((updated['tp'], updated['rp_at']), (0, snapshot['rp_at']))
+        self.assertEqual(self.request(path, dict(rp=0))['tp_at'], updated['tp_at'])
+        self.assertFalse(self.engine.mock_calls)
+
+    def event(self, stream, name):
+        self.assertEqual(stream.readline(), f'event: {name}\n'.encode())
+        data = stream.readline()
+        self.assertTrue(data.startswith(b'data: '))
+        self.assertEqual(stream.readline(), b'\n')
+        return json.loads(data[6:])
+
+    def test_cancel_and_log_stream(self):
+        path = '/api/scheduler/cancel'
+        self.request(path, dict(force=True), 400)
+        self.assertEqual(self.request(path, {}), dict(cancelled=False))
+        release = Event()
+        def run(ctx):
+            ctx.log('等待取消')
+            # 保持任务运行到取消请求返回，避免两个线程的事件顺序影响断言。
+            release.wait(timeout=5)
+            ctx.check_cancelled()
+            return TaskResult(TaskStatus.SUCCESS)
+        self.plugin.run = run
+        with urlopen(self.server.url + '/api/events', timeout=5) as stream:
+            self.event(stream, 'snapshot')
+            self.request('/api/tasks/dummy/run', {}, 202)
+            self.event(stream, 'started')
+            entry = self.event(stream, 'log')
+            self.assertEqual(entry, dict(ts=datetime.fromisoformat(entry['ts']).isoformat(), level='INFO',
+                                         task_id='dummy', message='等待取消'))
+            self.assertEqual(self.request('/api/state')['scheduler']['current_task_id'], 'dummy')
+            self.assertEqual(self.request(path, {}), dict(cancelled=True))
+            release.set()
+            self.assertEqual(self.event(stream, 'state_changed'), dict(task_id=None))
+            self.assertEqual(self.event(stream, 'finished')['status'], 'needs_review')
+        self.assertEqual(self.request('/api/logs'), [entry])
+        for i in range(201):
+            self.api.hub.publish('log', dict(entry, message=str(i)))
+        self.assertEqual([l['message'] for l in self.request('/api/logs')], list(map(str, range(1, 201))))
+        with urlopen(self.server.url + '/api/events', timeout=3) as stream:
+            self.event(stream, 'snapshot')
+            self.assertEqual(self.event(stream, 'log')['message'], '1')
 
     def test_events(self):
         hub = EventHub(1)

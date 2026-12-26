@@ -1,11 +1,15 @@
 import re
+from contextlib import contextmanager
+from dataclasses import replace
 from threading import Lock, Thread
 from urllib.parse import parse_qsl
+from maaura.core.clock import now_local
 from maaura.core.device_lease import DeviceLeaseError, is_pid_alive, read_lease_info
 from maaura.runtime import ResourceLedger, RunsStore, TaskContext
 from maaura.scheduler.policy import refusal
 from maaura.scheduler.runner import SchedulerRunner
 from maaura.scheduler.store import SchedulerStore
+from maaura.tasks._base import get_plugin_tier, get_recovery_mode
 from maaura.webui.sse import EventHub
 
 class _Snapshot(SchedulerStore):
@@ -25,16 +29,25 @@ class WebApi:
         self.hub, self.control = EventHub(), Lock()
         self.ledger, self.runs = ResourceLedger(runtime_root=runtime_root), RunsStore(runtime_root=runtime_root)
         def context(key, settings, state):
-            return TaskContext(key, settings, engine, navigator, self.ledger, runtime_root)
-        self.runner = SchedulerRunner(self.store, context_factory or context, self.ledger, self.runs,
+            ctx = (context_factory(key, settings, state) if context_factory else
+                   TaskContext(key, settings, engine, navigator, self.ledger, runtime_root))
+            if not isinstance(ctx, TaskContext):
+                return ctx
+            def log(message):
+                self.hub.publish('log', dict(ts=now_local().isoformat(), level='INFO', task_id=key, message=message))
+                ctx.log(message)
+            return replace(ctx, log_sink=log)
+        self.runner = SchedulerRunner(self.store, context, self.ledger, self.runs,
                                       on_event=self.hub.publish)
 
     def state(self):
         cfg = self.view.load()
-        thread = self.runner._thread
         scheduler = dict(enabled=cfg.enabled, poll_interval_s=cfg.poll_interval_s, wake_at=cfg.wake_at,
-                         notify_enabled=cfg.notify_enabled, running=bool(thread and thread.is_alive()))
+                         notify_enabled=cfg.notify_enabled, running=self.runner.is_running,
+                         degraded=cfg.degraded, degraded_reason=cfg.degraded_reason, alerts=cfg.alerts,
+                         recovery_count=len(cfg.recovery_timestamps), current_task_id=self.runner.current_task_id)
         plugins = [dict(id=k, label=p.label, help_text=p.help_text, verified=p.verified, risk_level=p.risk_level,
+                        tier=get_plugin_tier(p).value, recovery_mode=get_recovery_mode(p).value,
                         settings_schema=p.settings_schema(), settings=cfg.tasks[k], state=cfg.task_states[k])
                    for k, p in self.store.plugins.items()]
         try:
@@ -60,39 +73,83 @@ class WebApi:
             raise ValueError(f'不支持查询参数 {query}')
         if method == 'GET' and path == '/api/state':
             return 200, self.state()
+        if method == 'GET' and path == '/api/logs':
+            return 200, self.hub.logs()
         if method == 'POST':
             if path == '/api/scheduler':
                 check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int)
                 if 'poll_interval_s' in body and not 1 <= body['poll_interval_s'] <= 86400:
                     raise ValueError(f"poll_interval_s={body['poll_interval_s']} 应在 1..86400")
                 return self.update(None, body)
-            if match := re.fullmatch('/api/tasks/([^/]+)/(run|settings)', path):
+            if path == '/api/scheduler/cancel':
+                check(body)
+                return self.changed(dict(cancelled=self.runner.cancel_current()))
+            if path == '/api/scheduler/degraded/clear':
+                check(body)
+                self.runner.clear_degraded()
+                return self.changed(dict(degraded=False))
+            if path == '/api/ledger/calibrate':
+                return self.calibrate(body)
+            if path == '/api/alerts/dismiss':
+                check(body, alert_id=str)
+                if not body or not body['alert_id'].strip():
+                    raise ValueError(f"alert_id={body.get('alert_id')!r} 应为非空字符串")
+                self.runner.dismiss_alert(body['alert_id'])
+                return self.changed(dict(dismissed=body['alert_id']))
+            if match := re.fullmatch('/api/tasks/([^/]+)/(run|settings|reset)', path):
                 key, action = match.groups()
                 if key not in self.store.plugins:
                     return 404, dict(error=f'未知 task_id={key}')
                 if action == 'settings':
                     return self.update(key, self.store.plugins[key].validate_settings(body))
+                if action == 'reset':
+                    check(body)
+                    self.runner.reset_task(key)
+                    return self.changed(dict(task_id=key, reset=True), key)
                 return self.run(key, body)
         return 404, dict(error=f'未知路径 {path}')
 
+    def changed(self, result, key=None):
+        self.hub.publish('state_changed', dict(task_id=key))
+        return 200, result
+
+    @contextmanager
+    def serialized(self):
+        # 与任务结算共用读改写边界，避免覆盖新配置或扣款。
+        if not self.runner._serial.acquire(timeout=2):
+            raise DeviceLeaseError('调度器忙，请稍后重试')
+        try:
+            yield
+        finally:
+            self.runner._serial.release()
+
+    def calibrate(self, body):
+        check(body, tp=int, rp=int)
+        if not body:
+            raise ValueError('至少提供 tp 或 rp')
+        for key, limit in (('tp', 200), ('rp', 20)):
+            if key in body and not 0 <= body[key] <= limit:
+                raise ValueError(f'{key}={body[key]} 应在 0..{limit}')
+        with self.serialized():
+            now = now_local()
+            if 'tp' in body:
+                snapshot = self.ledger.observe_tp(body['tp'], now=now)
+            if 'rp' in body:
+                snapshot = self.ledger.observe_rp(body['rp'], now=now)
+        return self.changed(snapshot)
+
     def update(self, key, values):
         with self.control:
-            # 与 tick 和手动任务共用读改写边界，避免完成任务时覆盖新配置。
-            if not self.runner._serial.acquire(timeout=2):
-                raise DeviceLeaseError('调度器忙，请稍后重试')
-            try:
+            with self.serialized():
                 cfg = self.store.load()
                 if key:
                     cfg.tasks[key] = values
                 else:
                     for field, value in values.items(): setattr(cfg, field, value)
                 self.store.save(cfg)
-            finally:
-                self.runner._serial.release()
             if not key:
                 self.runner.start() if cfg.enabled else self.runner.stop()
-            self.hub.publish('state_changed', dict(task_id=key))
-            return 200, values
+            return self.changed(values, key)
 
     def run(self, key, body):
         check(body, allow_unverified=bool, **{'async': bool})
