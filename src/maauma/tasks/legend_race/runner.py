@@ -1,0 +1,117 @@
+import re
+
+from maauma.core.clock import next_game_day_reset, now_local
+from maauma.tasks._base import TaskResult, TaskStatus
+from maauma.tasks.legend_race.plugin import LegendRacePlugin
+from maauma.tasks.legend_race.screens import (
+    DATE_CHANGED, LEGEND_ENTRY, LEGEND_LIST, LEGEND_RACE_HUB, LEGEND_RESULT, LEGEND_SELECT,
+)
+from maauma.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maauma.vision.navigator import NavigationTimeoutError
+from maauma.vision.redline import RedlineViolationError, check_spend_guard
+
+
+class _Skip(Exception):
+    pass
+
+
+def _guard(ctx, text):
+    verdict = check_spend_guard(text)
+    if verdict.blocked:
+        try:
+            ctx.engine.dump_failure_frames('legend_redline', runtime_root=ctx.runtime_root)
+        except OSError as exc:
+            raise RedlineViolationError(verdict) from exc
+        raise RedlineViolationError(verdict)
+
+
+def _ticket(ctx, page):
+    roi = (360, 210, 340, 50) if page.match.screen_id == LEGEND_LIST.screen_id else (330, 956, 360, 54)
+    text = ctx.engine.ocr_roi_text(page.frame, roi, only_rec=True)
+    _guard(ctx, text)
+    if not re.fullmatch(r'(?:今日)?剩[餘余](?:次[數数][:：]?1(?:/1)?|[:：]?1/1)', ''.join(text.split())):
+        raise _Skip('免费传奇券不足或无法核验')
+
+
+def _locate(ctx, page, roi, labels, *, first=False):
+    # 多行必须检测文字框，单行识别不提供可点击的行坐标。
+    items = ctx.engine.ocr_roi(page.frame, roi, only_rec=False)
+    _guard(ctx, ' '.join(i.text for i in items))
+    hits = [i for i in items if i.score >= .9 and i.text.strip() in labels]
+    if not hits or (not first and len(hits) != 1):
+        raise _Skip('未找到明确可用目标或按钮')
+    hit = min(hits, key=lambda i: (labels.index(i.text.strip()), i.box[1]))
+    x, y, w, h = hit.box
+    if not (0 < w and 0 < h and roi[0] <= x < x+w <= roi[0]+roi[2]
+            and roi[1] <= y < y+h <= roi[1]+roi[3]):
+        raise _Skip('目标框越界')
+    return x + w//2, y + h//2
+
+
+def _race(ctx, settings, verified):
+    nav = ctx.navigator
+    ctx.check_cancelled()
+    page = nav.wait_for_screen((DATE_CHANGED, LEGEND_LIST, LEGEND_RACE_HUB, COMMON_HOME),
+                               runtime_root=ctx.runtime_root)
+
+    def tap(pos, *targets, danger=False):
+        ctx.check_cancelled()
+        outcome = nav.tap_and_wait(pos, (DATE_CHANGED, *targets), asserted_screen=page.match.screen_id,
+                                   allow_danger_band=danger, timeout_s=15, runtime_root=ctx.runtime_root)
+        if outcome.match.screen_id == DATE_CHANGED.screen_id:
+            raise _Skip('日期已变更，停止本轮')
+        return outcome
+
+    if page.match.screen_id == DATE_CHANGED.screen_id:
+        raise _Skip('日期已变更，停止本轮')
+    if page.match.screen_id == COMMON_HOME.screen_id:
+        page = tap((545, 1215), LEGEND_RACE_HUB, danger=True)
+    if page.match.screen_id == LEGEND_RACE_HUB.screen_id:
+        pos = _locate(ctx, page, (40, 245, 640, 840), ('每日傳奇競賽', '傳奇競賽'))
+        page = tap(pos, LEGEND_LIST)
+    _ticket(ctx, page)
+    first = settings['mode'] == 'first_new'
+    labels = ('未首通', 'NEW', '可挑戰') if first else (settings['target_name'].strip(),)
+    pos = _locate(ctx, page, (30, 260, 660, 705), labels, first=first)
+    # 详情与普通每日竞赛共用模板，必须从双锚点传奇列表进入。
+    page = tap(pos, LEGEND_ENTRY, LEGEND_SELECT)
+    if page.match.screen_id == LEGEND_ENTRY.screen_id:
+        _ticket(ctx, page)
+        _authorize(settings, verified)
+        pos = _locate(ctx, page, (150, 1010, 440, 78), ('出賽', '參賽', '出賽！'))
+        page = tap(pos, LEGEND_SELECT, LEGEND_RESULT)
+    if page.match.screen_id == LEGEND_SELECT.screen_id:
+        _ticket(ctx, page)
+        _authorize(settings, verified)
+        page = tap((360, 1080), LEGEND_RESULT)
+    tap((361, 1182), LEGEND_LIST, COMMON_HOME, danger=True)
+
+
+def _authorize(settings, verified):
+    if settings['dry_run']:
+        raise _Skip('dry_run 拦截：已核验免费传奇券，出赛确认前停手')
+    if verified is not True or not settings['enabled']:
+        raise _Skip('未验证或未启用，禁止出赛')
+
+
+def run_legend_race(ctx, *, plugin=None):
+    plugin = plugin or LegendRacePlugin()
+    settings = plugin.validate_settings(ctx.settings)
+    start = ctx.navigator.reset_perf()
+    original = ctx.navigator.redline_specs
+    ctx.navigator.redline_specs = tuple(dict.fromkeys((*COMMON_REDLINE_SPECS, *original)))
+    try:
+        _race(ctx, settings, plugin.verified)
+        status, reason = TaskStatus.SUCCESS, '每日传奇竞赛已结束'
+    except _Skip as exc:
+        status, reason = TaskStatus.SKIPPED, str(exc)
+    except RedlineViolationError as exc:
+        status, reason = TaskStatus.BLOCKED_REDLINE, str(exc)
+    except NavigationTimeoutError as exc:
+        status, reason = TaskStatus.NEEDS_REVIEW, str(exc)
+    finally:
+        ctx.navigator.redline_specs = original
+    perf = ctx.navigator.snapshot_perf(start)
+    ctx.log(perf.format_line(ctx.task_id))
+    reset = next_game_day_reset(now_local()) if status in (TaskStatus.SUCCESS, TaskStatus.SKIPPED) else None
+    return TaskResult(status, reason, reset, perf=perf)

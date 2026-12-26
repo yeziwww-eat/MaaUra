@@ -1,0 +1,124 @@
+import unittest
+from datetime import datetime
+from unittest.mock import Mock, patch
+
+from maauma.runtime.context import TaskContext
+from maauma.tasks._base import TaskPlugin, TaskStatus
+from maauma.tasks.legend_race import LegendRacePlugin
+from maauma.tasks.legend_race.screens import LEGEND_ENTRY, LEGEND_LIST, LEGEND_RESULT, LEGEND_SELECT
+from maauma.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
+from maauma.vision.engine import PerfCounter
+from maauma.vision.matcher import MatchResult
+from maauma.vision.navigator import Navigator
+from maauma.vision.ocr import OcrItem
+
+
+class LegendRaceTests(unittest.TestCase):
+    def setUp(self):
+        self.plugin = LegendRacePlugin()
+        self.engine = Mock(perf=PerfCounter())
+        self.engine.match.side_effect = self.match
+        self.engine.ocr_roi_text.return_value = '剩餘 1/1'
+        self.engine.ocr_roi.side_effect = [
+            (OcrItem('可挑戰', .99, (100, 300, 120, 30)), OcrItem('NEW', .99, (80, 500, 60, 30)),
+             OcrItem('小栗帽', .99, (170, 500, 90, 30))),
+            (OcrItem('出賽', .99, (300, 1020, 120, 40)),)]
+        self.ctx = TaskContext(self.plugin.id, self.plugin.default_settings(), self.engine,
+                               Navigator(self.engine, sleep_fn=lambda _: None), None)
+
+    def match(self, frame, candidates, *, redline_specs):
+        self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+        self.assertIn(frame, (*redline_specs, *candidates))
+        return MatchResult(frame.screen_id, 1, frame.anchors[0].roi, 1, frame.is_redline)
+
+    def play(self, *pages, **settings):
+        self.ctx.settings.update(settings)
+        self.engine.capture.side_effect = pages
+        with patch('maauma.tasks.legend_race.runner.now_local', return_value=datetime(2026, 12, 26, 12)):
+            result = self.plugin.run(self.ctx)
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
+        if result.status in (TaskStatus.SUCCESS, TaskStatus.SKIPPED):
+            self.assertEqual(result.next_run, datetime(2026, 12, 27, 5))
+        return result
+
+    def test_dry_run(self):
+        result = self.play(LEGEND_LIST, LEGEND_ENTRY)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.assertEqual(result.reason, 'dry_run 拦截：已核验免费传奇券，出赛确认前停手')
+        self.assertEqual(self.engine.tap.call_count, 1)
+        self.assertEqual(self.engine.ocr_roi_text.call_count, 2)
+
+    def test_ticket_closed(self):
+        for text in ('剩餘 0/1', '', '剩餘 1', '剩餘 11/1', '今日剩餘次數 0'):
+            self.engine.ocr_roi_text.return_value = text
+            self.assertEqual(self.play(LEGEND_LIST).status, TaskStatus.SKIPPED)
+        self.engine.tap.assert_not_called()
+
+    def finish(self, target, **settings):
+        with patch.object(self.plugin, 'verified', True):
+            self.engine.ocr_roi_text.return_value = '今日剩餘次數 1'
+            result = self.play(LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_RESULT, LEGEND_LIST,
+                               enabled=True, dry_run=False, **settings)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list],
+                         [target, (360, 1040), (360, 1080), (361, 1182)])
+        self.assertTrue(self.engine.tap.call_args.kwargs['allow_danger_band'])
+        self.assertEqual(result.perf.steps, 4)
+
+    def test_first_new(self):
+        self.finish((110, 515))
+
+    def test_named(self):
+        self.finish((215, 515), mode='target_name', target_name='小栗帽')
+
+    def test_no_partial_match(self):
+        result = self.play(LEGEND_LIST, mode='target_name', target_name='小栗')
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.engine.tap.assert_not_called()
+
+    def test_redlines(self):
+        self.assertEqual(self.play(COMMON_REFILL_PANEL).status, TaskStatus.BLOCKED_REDLINE)
+        self.engine.ocr_roi_text.assert_not_called()
+        self.engine.ocr_roi_text.return_value = '消耗寶石 50'
+        self.assertEqual(self.play(LEGEND_LIST).status, TaskStatus.BLOCKED_REDLINE)
+        self.assertEqual(self.engine.dump_failure_frames.call_count, 2)
+        self.engine.tap.assert_not_called()
+
+    def test_unverified(self):
+        result = self.play(LEGEND_LIST, LEGEND_ENTRY, enabled=True, dry_run=False)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.assertEqual(self.engine.tap.call_count, 1)
+
+    def test_disabled(self):
+        with patch.object(self.plugin, 'verified', True):
+            result = self.play(LEGEND_LIST, LEGEND_ENTRY, dry_run=False)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.assertEqual(self.engine.tap.call_count, 1)
+
+    def test_entry_ticket_expired(self):
+        self.engine.ocr_roi_text.side_effect = ['剩餘 1/1', '剩餘 0/1']
+        result = self.play(LEGEND_LIST, LEGEND_ENTRY)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.assertNotIn('dry_run', result.reason)
+        self.assertEqual(self.engine.tap.call_count, 1)
+
+    def test_spend_on_select(self):
+        self.engine.ocr_roi_text.side_effect = ['剩餘 1/1', '使用寶石購買']
+        result = self.play(LEGEND_LIST, LEGEND_SELECT)
+        self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
+        self.assertEqual(self.engine.tap.call_count, 1)
+        self.engine.dump_failure_frames.assert_called_once()
+
+    def test_settings(self):
+        p = self.plugin
+        self.assertIsInstance(p, TaskPlugin)
+        self.assertIs(p.verified, False)
+        self.assertEqual(p.default_settings(), dict(enabled=False, dry_run=True, mode='first_new', target_name=''))
+        schema = p.settings_schema()
+        self.assertEqual({f['key']: f['type'] for f in schema},
+                         dict(enabled='bool', dry_run='bool', mode='select', target_name='str'))
+        self.assertEqual([o['value'] for o in schema[2]['options']], ['first_new', 'target_name'])
+        for bad in (dict(mode='target_name'), dict(mode='target_name', target_name=' '), dict(mode='x'),
+                    dict(enabled=1), dict(dry_run=0), dict(target_name=None), dict(extra=True)):
+            with self.assertRaises(ValueError):
+                p.validate_settings(p.default_settings() | bad)
