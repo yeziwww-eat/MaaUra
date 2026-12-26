@@ -2,10 +2,10 @@ import unittest
 
 import numpy as np
 
-from maauma.vision.common_screens import (
+from maaura.vision.common_screens import (
     COMMON_GACHA, COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_CONFIRM, COMMON_REFILL_PANEL,
 )
-from maauma.vision.matcher import TemplateMatcher
+from maaura.vision.matcher import TemplateMatcher
 
 
 class CommonScreensTest(unittest.TestCase):

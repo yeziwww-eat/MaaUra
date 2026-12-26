@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from maauma.cli.hygiene import check_workspace
-from maauma.tasks.registry import get_plugin, plugin_ids
+from maaura.cli.hygiene import check_workspace
+from maaura.tasks.registry import get_plugin, plugin_ids
 
 
 class HygieneGateTests(unittest.TestCase):
@@ -18,12 +18,12 @@ class HygieneGateTests(unittest.TestCase):
     def test_blocks_cross_plugin_import(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            a_dir = root / "src" / "maauma" / "tasks" / "alpha"
-            b_dir = root / "src" / "maauma" / "tasks" / "beta"
+            a_dir = root / "src" / "maaura" / "tasks" / "alpha"
+            b_dir = root / "src" / "maaura" / "tasks" / "beta"
             a_dir.mkdir(parents=True)
             b_dir.mkdir(parents=True)
             (a_dir / "runner.py").write_text(
-                "from maauma.tasks.beta.helper import foo\n", encoding="utf-8"
+                "from maaura.tasks.beta.helper import foo\n", encoding="utf-8"
             )
             rules = {v.rule for v in check_workspace(root)}
             self.assertIn("CROSS_PLUGIN_IMPORT", rules)
@@ -31,10 +31,10 @@ class HygieneGateTests(unittest.TestCase):
     def test_blocks_core_importing_concrete_plugin(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            sched = root / "src" / "maauma" / "scheduler"
+            sched = root / "src" / "maaura" / "scheduler"
             sched.mkdir(parents=True)
             (sched / "loop.py").write_text(
-                "from maauma.tasks.train.start import run\n", encoding="utf-8"
+                "from maaura.tasks.train.start import run\n", encoding="utf-8"
             )
             rules = {v.rule for v in check_workspace(root)}
             self.assertIn("CORE_IMPORTS_PLUGIN", rules)

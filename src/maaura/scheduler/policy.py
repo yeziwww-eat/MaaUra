@@ -1,0 +1,56 @@
+from dataclasses import asdict, replace
+from datetime import datetime, timedelta
+from typing import NamedTuple
+from maaura.core.clock import next_game_day_reset
+from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
+from maaura.tasks._base import RiskLevel, TaskPlugin, TaskResult, TaskStatus
+
+PAUSED = (TaskStatus.BLOCKED_REDLINE, TaskStatus.NEEDS_REVIEW)
+
+class SchedulePick(NamedTuple):
+    plugin_id: str | None = None
+    wake_at: datetime | None = None
+    reason: str = ''
+
+def refusal(plugin: TaskPlugin, allow_unverified=False) -> str:
+    if plugin.risk_level == RiskLevel.FORBIDDEN:
+        return '禁止执行(FORBIDDEN)'
+    if plugin.verified is not True and allow_unverified is not True:
+        return '插件未实机验收(verified=False)'
+    return ''
+
+def pick_next_due_task(plugins, config: SchedulerConfig, now: datetime) -> SchedulePick:
+    best = SchedulePick()
+    for p in plugins:
+        reason = refusal(p)
+        if reason:
+            if not best.plugin_id:
+                best = SchedulePick(reason=reason)
+            continue
+        settings = config.tasks[p.id]
+        state = config.task_states[p.id].for_day(now)
+        if not config.enabled or settings['enabled'] is not True or state.last_status in PAUSED:
+            continue
+        wake = state.next_run
+        if wake is None or wake <= now:
+            decision = p.can_schedule(asdict(state), settings, now)
+            if decision.allow:
+                return SchedulePick(p.id, now, decision.reason)
+            wake, reason = decision.retry_at, decision.reason
+        if wake and wake > now and (best.wake_at is None or wake < best.wake_at):
+            best = SchedulePick(p.id, wake, reason)
+    return best
+
+def compute_next_state(state: TaskRuntimeState, result: TaskResult, now: datetime, *, retry_backoff_s=300):
+    state = state.for_day(now)
+    wake, failures = result.next_run, state.consecutive_failures
+    if result.status in PAUSED:
+        wake = None
+    elif result.status == TaskStatus.FAILED:
+        wake = now + timedelta(seconds=min(3600, retry_backoff_s * 2 ** min(failures, 12)))
+        failures += 1
+    elif result.status in (TaskStatus.SUCCESS, TaskStatus.SKIPPED):
+        wake, failures = wake or next_game_day_reset(now), 0
+    return replace(state, last_run=now, last_status=result.status, last_reason=result.reason,
+                   daily_runs=state.daily_runs + 1, consecutive_failures=failures,
+                   next_run=wake, payload=result.payload)

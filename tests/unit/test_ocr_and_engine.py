@@ -5,11 +5,11 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from maauma.core.device import DEFAULT_PACKAGE_NAME, DeviceConnectionError, JobTimeoutError
-from maauma.tasks._base import PerfMetrics
-from maauma.vision.engine import VisionEngine
-from maauma.vision.ocr import OcrItem
-from maauma.vision.redline import DangerZoneClickError, RedlineViolationError
+from maaura.core.device import DEFAULT_PACKAGE_NAME, DeviceConnectionError, JobTimeoutError
+from maaura.tasks._base import PerfMetrics
+from maaura.vision.engine import VisionEngine
+from maaura.vision.ocr import OcrItem
+from maaura.vision.redline import DangerZoneClickError, RedlineViolationError
 
 
 class VisionTests(unittest.TestCase):

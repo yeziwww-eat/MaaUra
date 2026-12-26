@@ -2,16 +2,16 @@ import unittest
 from datetime import datetime
 from unittest.mock import Mock, patch
 
-from maauma.runtime.context import TaskContext
-from maauma.tasks._base import TaskPlugin, TaskStatus
-from maauma.tasks.legend_race import LegendRacePlugin
-from maauma.tasks.legend_race.screens import LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB
-from maauma.tasks.legend_race.screens import LEGEND_ENTRY, LEGEND_LIST, LEGEND_RESULT, LEGEND_SELECT
-from maauma.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
-from maauma.vision.engine import PerfCounter
-from maauma.vision.matcher import MatchResult
-from maauma.vision.navigator import Navigator
-from maauma.vision.ocr import OcrItem
+from maaura.runtime.context import TaskContext
+from maaura.tasks._base import TaskPlugin, TaskStatus
+from maaura.tasks.legend_race import LegendRacePlugin
+from maaura.tasks.legend_race.screens import LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB
+from maaura.tasks.legend_race.screens import LEGEND_ENTRY, LEGEND_LIST, LEGEND_RESULT, LEGEND_SELECT
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
+from maaura.vision.engine import PerfCounter
+from maaura.vision.matcher import MatchResult
+from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem
 
 
 class LegendRaceTests(unittest.TestCase):
@@ -35,7 +35,7 @@ class LegendRaceTests(unittest.TestCase):
     def play(self, *pages, **settings):
         self.ctx.settings.update(settings)
         self.engine.capture.side_effect = pages
-        with patch('maauma.tasks.legend_race.runner.now_local', return_value=datetime(2026, 12, 26, 12)):
+        with patch('maaura.tasks.legend_race.runner.now_local', return_value=datetime(2026, 12, 26, 12)):
             result = self.plugin.run(self.ctx)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
         if result.status in (TaskStatus.SUCCESS, TaskStatus.SKIPPED):

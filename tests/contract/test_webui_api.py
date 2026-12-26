@@ -5,11 +5,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from maauma.core.device_lease import DeviceLease
-from maauma.core.paths import device_lock_path, webui_pid_path
-from maauma.tasks._base import RiskLevel, TaskResult, TaskStatus
-from maauma.webui import EventHub, WebApi, WebUIServer, format_sse
-from maauma.webui.launcher import claim_pid
+from maaura.core.device_lease import DeviceLease
+from maaura.core.paths import device_lock_path, webui_pid_path
+from maaura.tasks._base import RiskLevel, TaskResult, TaskStatus
+from maaura.webui import EventHub, WebApi, WebUIServer, format_sse
+from maaura.webui.launcher import claim_pid
 
 class DummyPlugin:
     id, label, help_text, verified, risk_level = 'dummy', '测试', '说明', True, RiskLevel.READ_ONLY

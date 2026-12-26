@@ -1,16 +1,16 @@
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from maauma.core.clock import now_local
-from maauma.runtime.context import TaskContext
-from maauma.tasks._base import TaskPlugin, TaskStatus
-from maauma.tasks.daily_gifts import DailyGiftsPlugin
-from maauma.tasks.daily_gifts.screens import (
+from maaura.core.clock import now_local
+from maaura.runtime.context import TaskContext
+from maaura.tasks._base import TaskPlugin, TaskStatus
+from maaura.tasks.daily_gifts import DailyGiftsPlugin
+from maaura.tasks.daily_gifts.screens import (
     GIFT_ICON, GIFT_CLAIM_ALL, GIFT_CLOSE, GIFT_RESULT_CLOSE, MISSION_ICON, MISSION_BACK,
 )
-from maauma.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maauma.vision.matcher import MatchResult
-from maauma.vision.navigator import Navigator
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maaura.vision.matcher import MatchResult
+from maaura.vision.navigator import Navigator
 
 
 GIFTS = [COMMON_HOME, GIFT_ICON, GIFT_CLAIM_ALL, GIFT_RESULT_CLOSE, GIFT_CLOSE, COMMON_HOME]

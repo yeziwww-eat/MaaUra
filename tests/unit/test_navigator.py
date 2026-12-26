@@ -5,8 +5,8 @@ from unittest.mock import Mock, call
 
 import numpy as np
 
-from maauma.tasks._base import ScreenSpec
-from maauma.vision import (
+from maaura.tasks._base import ScreenSpec
+from maaura.vision import (
     FrameRingBuffer, MatchResult, NavigationTimeoutError, Navigator, PerfCounter, RedlineViolationError,
 )
 

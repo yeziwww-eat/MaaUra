@@ -7,9 +7,9 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from maauma.tasks._base import TaskStatus
-from maauma.vision.frame_buffer import FrameRingBuffer
-from maauma.vision.redline import (
+from maaura.tasks._base import TaskStatus
+from maaura.vision.frame_buffer import FrameRingBuffer
+from maaura.vision.redline import (
     DangerZoneClickError, RedlineKind, RedlineViolationError, assert_safe_click,
     check_gem_screen, check_redline_screen, check_spend_guard, fail_closed_analyze,
 )
@@ -28,7 +28,7 @@ class BufferTests(unittest.TestCase):
             ring.dump_to_dir('  ', runtime_root=tmp)
 
     def test_memory_then_dump(self):
-        with TemporaryDirectory() as tmp, patch.dict(os.environ, MAAUMA_RUNTIME_DIR=tmp):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, MAAURA_RUNTIME_DIR=tmp):
             ring = FrameRingBuffer(2)
             self.assertEqual(ring.dump_to_dir('timeout'), ())
             frame = np.array([[[1, 2, 3, 4]]], dtype=np.uint8)
@@ -103,5 +103,5 @@ class RedlineTests(unittest.TestCase):
     def test_callback(self):
         analyze = fail_closed_analyze(lambda n: 1 / n)
         self.assertEqual(analyze(n=2), 0.5)
-        with self.assertLogs('maauma.vision.redline', level='WARNING'):
+        with self.assertLogs('maaura.vision.redline', level='WARNING'):
             self.assertIsNone(analyze(0))

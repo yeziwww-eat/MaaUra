@@ -1,4 +1,4 @@
-# MaaUma v2 工程总规范（代码规范 · 工作区规范 · 维护规范）
+# MaaUra v2 工程总规范（代码规范 · 工作区规范 · 维护规范）
 
 > 版本：v2.0（面向 **Gemini 4 Neon 指挥 GPT-6.3 Astra** 长期演进）
 > 核心目标：**资产绝对安全 · 长期可增改删 · 去 OCR 极速执行 · 零垃圾工作区**
@@ -27,7 +27,7 @@ F:\MaaUma-v2\
 │   └── templates/              # 按功能命名空间分目录的 L1 模板（.png 不入仓，仅入仓说明/清单）
 │       ├── common/             # 全局红线屏、弹窗、主页、加载中
 │       └── <task_id>/          # 随插件同生共死，删插件连目录一并删
-├── src/maauma/                 # 唯一 Python 业务包
+├── src/maaura/                 # 唯一 Python 业务包
 │   ├── core/                   # paths, device_config, device, device_lease, atomic_io, text_norm, clock
 │   ├── vision/                 # engine, matcher, ocr, redline, navigator, frame_buffer
 │   ├── runtime/                # bounded, ledger, power, recovery, context, runs_store
@@ -62,8 +62,8 @@ F:\MaaUma-v2\
 ### 1.2 工作区六条铁律
 
 1. **零根目录与源码树污染**：禁止在根目录和 `src/` 下生成任何 `_tmp*`、`_out*`、`_check*`、`_sub*`、`*.bak`、`*.err`、`*.png`、`*.log`、`_cdp_*.mjs`。临时产出全部写入 `.runtime/tmp/<task>/`，任务完成即清理。
-2. **浏览器 Profile 隔离**：Chrome/Edge `--user-data-dir` 一律落在 `%LOCALAPPDATA%\MaaUma\browser-profile` 或 `.runtime/tmp/browser-profile`，绝不进源码与截图目录。
-3. **代码与运行态彻底解耦**：所有可写路径统一通过 `maauma.core.paths` 解析，并支持环境变量 `MAAUMA_RUNTIME_DIR` 覆写，使测试完全隔离在临时目录。生产代码严禁出现 `_research/`、`_debug/`、`_shots/` 字符串。
+2. **浏览器 Profile 隔离**：Chrome/Edge `--user-data-dir` 一律落在 `%LOCALAPPDATA%\MaaUra\browser-profile` 或 `.runtime/tmp/browser-profile`，绝不进源码与截图目录。
+3. **代码与运行态彻底解耦**：所有可写路径统一通过 `maaura.core.paths` 解析，并支持环境变量 `MAAURA_RUNTIME_DIR` 覆写，使测试完全隔离在临时目录。生产代码严禁出现 `_research/`、`_debug/`、`_shots/` 字符串。
 4. **绝不追踪本机配置与版权大文件**：`device.local.json`、`scheduler.json`、`*.sqlite3`、`*.onnx`、游戏模板 `*.png` 全部由 `.gitignore` 拦在仓外。
 5. **严禁影子副本**：禁止保留 `foo.bak`、`_head_*.py`、`*.mutbak.py`、双套前端 HTML（如旧版 `index.html` 与 `skeleton.html` 共存）。历史由 Git 保管。
 6. **严禁本机路径/端口/凭据硬编码**：源码和文档模板严禁出现盘符绝对路径、用户名、硬编码端口 `127.0.0.1:16416`、Webhook/SMTP 密码。
@@ -85,10 +85,10 @@ F:\MaaUma-v2\
 ### 2.2 高可维护性与可插拔任务规范（面向长期增 / 改 / 删）
 
 1. **强制垂直切片（TaskPlugin 契约）**：
-   - 所有业务功能必须实现 `src/maauma/tasks/_base.py` 中的 `TaskPlugin` 协议。
+   - 所有业务功能必须实现 `src/maaura/tasks/_base.py` 中的 `TaskPlugin` 协议。
    - 宿主层（`scheduler/`、`runtime/`、`webui/`）**禁止出现任何具体玩法名称的条件分支**（如 `if task_id == "train"`）。特殊两阶段或等待型流程统一通过 `TaskResult(status=TaskStatus.WAITING, next_run=..., payload=...)` 表达。
 2. **零横向耦合（L1 自动封杀）**：
-   - `maauma.tasks.<A>` 严禁导入 `maauma.tasks.<B>`。
+   - `maaura.tasks.<A>` 严禁导入 `maaura.tasks.<B>`。
    - 跨功能复用的能力（如游戏日计算、选人筛选、通用弹窗关闭、加载检测、排他锁）必须抽到 `core/`、`vision/` 或 `runtime/`。
 3. **文件与函数规模硬上限**：
    - 单 `.py` 文件建议 **150~500 行**，硬上限 **800 行**（由 `hygiene.py` 强制拦截）。
@@ -127,7 +127,7 @@ F:\MaaUma-v2\
 
 ### 2.4 编码风格、边界校验与稳定性约束
 
-1. **唯一导入路径**：全仓统一 `from maauma.xxx import yyy`，严禁 `sys.path` 注入与双轨导入。
+1. **唯一导入路径**：全仓统一 `from maaura.xxx import yyy`，严禁 `sys.path` 注入与双轨导入。
 2. **边界严防、内部 Fail-Fast**：
    - **边界必须严检**：HTTP 请求、CLI 参数、配置文件、ADB/OCR/网络 IO、安全红线。非法输入立即抛明确异常或返回 4xx（含字段名、实际值、期望值），绝不静默修补默认值。
    - **内部直奔主题**：内部契约必有键直接 `d["k"]` / `obj.attr`；禁止无依据 `d.get("k", "")`、`if x is None: return ...` 假降级；禁止宽泛 `except Exception` 吞错（仅 `CustomRecognition.analyze` 与显式标注的非关键日志/留档旁路允许，且旁路必须打 `warning`）。
@@ -167,7 +167,7 @@ F:\MaaUma-v2\
 3. **实机独占锁**：`授予` / `未授予（禁止碰 ADB、模拟器与 8765 端口）`
 4. **最小必要上下文**：相关接口/函数名、对应 `docs/game-knowledge.md` 章节（禁止盲扫全仓或复制旧库代码）。
 5. **关键设计约束**：必须复用的底座模块、L1 模板优先策略、边界校验点与禁止事项。
-6. **交付必跑命令**：`python -m maauma.cli.hygiene` + 指定 `unittest` +（如持锁）实机命令。
+6. **交付必跑命令**：`python -m maaura.cli.hygiene` + 指定 `unittest` +（如持锁）实机命令。
 ```
 
 ### 3.3 交付回执模板（Astra → Neon）
@@ -178,7 +178,7 @@ F:\MaaUma-v2\
 - **改动清单**：`git diff --stat` 真实输出
 - **改动摘要**：按文件 1~2 句说明关键逻辑、边界校验与红线保持情况
 - **验证证据**：
-  - L1 门禁：`python -m maauma.cli.hygiene` 退出码与输出
+  - L1 门禁：`python -m maaura.cli.hygiene` 退出码与输出
   - L2 测试：命令、用例数与结果
   - L3 实机（若持锁）：触发方式、关键日志、`[perf]` 行、终态与下轮排期
 - **工作区清洁度**：`git status -s` 确认无临时垃圾
@@ -200,7 +200,7 @@ F:\MaaUma-v2\
 
 ### 3.5 三层门禁与 Git 提交纪律
 
-- **L1 静态与卫生门禁（< 2 秒，每次提交必过）**：`python -m maauma.cli.hygiene`（+ 修改 pipeline 时的 `check_pipeline`）。
+- **L1 静态与卫生门禁（< 2 秒，每次提交必过）**：`python -m maaura.cli.hygiene`（+ 修改 pipeline 时的 `check_pipeline`）。
 - **L2 核心契约单测（< 15 秒，全仓收敛至 ≤ 30 个高质量测试文件）**：覆盖红线正反例、调度与账本、原子写、排他锁、模板匹配算法、插件可删性。
 - **L3 实机端到端验收**：从 WebUI 发起 → 无人干预跑通 → 自动进入等待态并产出达标 `[perf]` 行；挂机稳定性沿用连续 5 环标准（月级任务为 1 次实机 + 模拟跨月）。
 - **原子提交纪律**：每个通过审阅的 Task Packet 立即独立 commit，严禁攒几十个脏文件；格式 `<type>(<scope>): <中文简述>`；结构搬迁与行为改动分开提交。

@@ -5,11 +5,11 @@ from unittest.mock import Mock, call, patch
 import numpy as np
 from maa.define import MaaAdbScreencapMethodEnum as Method
 
-from maauma.core import (
+from maaura.core import (
     DeviceConfig, DeviceConnectionError, JobTimeoutError, capture_frame_bounded,
     check_frame_health, connect_controller, wait_job_bounded,
 )
-from maauma.core.device import screencap_method_plan
+from maaura.core.device import screencap_method_plan
 
 
 def fake_job(done=True, succeeded=True):

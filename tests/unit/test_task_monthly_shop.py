@@ -2,13 +2,13 @@ import unittest
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 import numpy as np
-from maauma.core.clock import next_game_month_reset, now_local
-from maauma.runtime.context import TaskContext
-from maauma.tasks._base import TaskStatus as S
-from maauma.tasks.monthly_shop import MonthlyShopPlugin, screens as s
-from maauma.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maauma.vision.engine import PerfCounter
-from maauma.vision.navigator import Navigator
+from maaura.core.clock import next_game_month_reset, now_local
+from maaura.runtime.context import TaskContext
+from maaura.tasks._base import TaskStatus as S
+from maaura.tasks.monthly_shop import MonthlyShopPlugin, screens as s
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maaura.vision.engine import PerfCounter
+from maaura.vision.navigator import Navigator
 
 
 class MonthlyShopTest(unittest.TestCase):

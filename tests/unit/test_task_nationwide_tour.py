@@ -2,14 +2,14 @@ from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from maauma.runtime.context import TaskContext
-from maauma.tasks._base import TaskStatus as S
-from maauma.tasks.nationwide_tour import NationwideTourPlugin as Plugin, screens as s
-from maauma.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maauma.vision.matcher import MatchResult
-from maauma.vision.engine import PerfCounter
-from maauma.vision.navigator import Navigator
-from maauma.vision.ocr import OcrItem
+from maaura.runtime.context import TaskContext
+from maaura.tasks._base import TaskStatus as S
+from maaura.tasks.nationwide_tour import NationwideTourPlugin as Plugin, screens as s
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maaura.vision.matcher import MatchResult
+from maaura.vision.engine import PerfCounter
+from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem
 
 banner, blank, clock = s.SLOTS[0]
 BUSY = {s.HEADER: s.HUB, clock: '10:00:00', s.SLOTS[1][2]: '0:01:20', s.SLOTS[2][2]: '1:00:00'}
@@ -51,7 +51,7 @@ class TourTests(TestCase):
 
     def test_wait(self):
         now = datetime.now().astimezone()
-        with patch('maauma.tasks.nationwide_tour.runner.now_local', return_value=now):
+        with patch('maaura.tasks.nationwide_tour.runner.now_local', return_value=now):
             result = self.play(BUSY)
         self.assertEqual((result.status, result.next_run), (S.WAITING, now + timedelta(seconds=110)))
         self.assertEqual(self.play({**BUSY, clock: '0:00:00'}).status, S.NEEDS_REVIEW)

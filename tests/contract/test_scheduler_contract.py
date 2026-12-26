@@ -3,10 +3,10 @@ from datetime import datetime, timedelta
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock
-from maauma.core.device_lease import read_lease_info
-from maauma.scheduler import SchedulerRunner, SchedulerStore, compute_next_state, pick_next_due_task
-from maauma.tasks._base import RiskLevel, ScheduleDecision, TaskResult, TaskStatus as S
-from maauma.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError
+from maaura.core.device_lease import read_lease_info
+from maaura.scheduler import SchedulerRunner, SchedulerStore, compute_next_state, pick_next_due_task
+from maaura.tasks._base import RiskLevel, ScheduleDecision, TaskResult, TaskStatus as S
+from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError
 
 
 class DummyPlugin:

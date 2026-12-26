@@ -1,11 +1,11 @@
-# MaaUma v2
+# MaaUra v2
 
 基于 **MaaFramework** 驱动的《赛马娘 Pretty Derby（繁中服）》Windows 模拟器自动化助手（洁净重构版），以 **资产绝对安全、高可维护可插拔、模板优先高速执行** 为核心设计目标。
 
 ## 核心设计原则
 
 1. **安全红线不可妥协**：宝石/抽卡绝对禁止；恢复道具必须先问用户；TP/RP/金币在明确授权与校验下按规则消耗；识别异常一律 fail-closed。
-2. **高度可维护（TaskPlugin 垂直切片）**：每个玩法独立位于 `src/maauma/tasks/<id>/`（≤ 8 个文件），通过 `src/maauma/tasks/registry.py` 单点注册，零横向导入；增、改、删玩法无需改动调度器、运行态或前端核心代码。
+2. **高度可维护（TaskPlugin 垂直切片）**：每个玩法独立位于 `src/maaura/tasks/<id>/`（≤ 8 个文件），通过 `src/maaura/tasks/registry.py` 单点注册，零横向导入；增、改、删玩法无需改动调度器、运行态或前端核心代码。
 3. **模板优先极速执行**：常驻进程内 `Engine` + 内存帧复用 + L0 颜色/帧差 → L1 局部 ROI 模板（3~10 ms，主力）→ L2 小 ROI OCR（按需读数）→ L3 全屏 OCR（仅作异常兜底），配合事件驱动短轮询替代固定 `sleep`。
 4. **洁净工作区**：所有本机配置、状态库、日志、截图、锁和临时产物严格收敛在 `.runtime/`（全目录 `.gitignore`）。
 
@@ -22,7 +22,7 @@ $env:PYTHONPATH = "$PWD\src;F:\工作区2\py_libs"
 $env:MAA_DEVICE_CONFIG = "$PWD\.runtime\config\device.local.json"
 
 # L1 静态与工作区卫生门禁
-python -m maauma.cli.hygiene
+python -m maaura.cli.hygiene
 
 # L2 单元测试（离线，不连模拟器）
 python -m unittest discover -s tests -t . -v

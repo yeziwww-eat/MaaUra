@@ -2,12 +2,12 @@ import unittest
 from datetime import datetime
 from unittest.mock import Mock, patch
 
-from maauma.runtime.context import TaskContext
-from maauma.tasks._base import TaskStatus as Status
-from maauma.tasks.daily_race import DailyRacePlugin, screens as s
-from maauma.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maauma.vision.matcher import MatchResult
-from maauma.vision.navigator import Navigator
+from maaura.runtime.context import TaskContext
+from maaura.tasks._base import TaskStatus as Status
+from maaura.tasks.daily_race import DailyRacePlugin, screens as s
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maaura.vision.matcher import MatchResult
+from maaura.vision.navigator import Navigator
 
 PATH = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB, s.DAILY_EVENTS, s.DAILY_DIFFICULTY,
         s.DAILY_ENTRY, s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)
@@ -32,7 +32,7 @@ class DailyRaceTest(unittest.TestCase):
         engine.perf.fullscreen_ocr_calls = 0
         nav = Navigator(engine, redline_specs=COMMON_REDLINE_SPECS, sleep_fn=lambda _: None)
         ctx = TaskContext(plugin.id, plugin.default_settings() | settings, engine, nav, None)
-        with patch.object(DailyRacePlugin, 'verified', verified), patch('maauma.tasks.daily_race.runner.now_local',
+        with patch.object(DailyRacePlugin, 'verified', verified), patch('maaura.tasks.daily_race.runner.now_local',
                                                              return_value=datetime(2026, 12, 26, 12)):
             return plugin.run(ctx)
 

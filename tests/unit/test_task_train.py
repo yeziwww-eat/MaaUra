@@ -6,17 +6,17 @@ from unittest.mock import patch
 
 import numpy as np
 
-from maauma.core.clock import now_local
-from maauma.runtime.context import TaskContext
-from maauma.runtime.ledger import ResourceLedger
-from maauma.tasks._base import TaskPlugin, TaskStatus as Status
-from maauma.tasks.train import TrainPlugin, screens as s
-from maauma.tasks.train.guards import parse_tp_cost_line
-from maauma.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
-from maauma.vision.engine import PerfCounter
-from maauma.vision.matcher import TemplateMatcher
-from maauma.vision.navigator import Navigator
-from maauma.vision.ocr import OcrItem
+from maaura.core.clock import now_local
+from maaura.runtime.context import TaskContext
+from maaura.runtime.ledger import ResourceLedger
+from maaura.tasks._base import TaskPlugin, TaskStatus as Status
+from maaura.tasks.train import TrainPlugin, screens as s
+from maaura.tasks.train.guards import parse_tp_cost_line
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
+from maaura.vision.engine import PerfCounter
+from maaura.vision.matcher import TemplateMatcher
+from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem
 
 
 def item(t, x=240, y=1093):
@@ -183,7 +183,7 @@ class TestTrain(TestCase):
                 self.assertIsNotNone(r.next_run)
 
     def test_confirm_once(self):
-        with patch('maauma.tasks.train.runner.TrainPlugin', wraps=TrainPlugin, verified=True):
+        with patch('maaura.tasks.train.runner.TrainPlugin', wraps=TrainPlugin, verified=True):
             r = self.play(FINAL, FINAL, FINAL, (s.TRAIN_PANEL, '0:30:00'), enabled=True, dry_run=False)
             self.assertEqual((r.status, r.spent_tp), (Status.WAITING, 15))
             self.assertEqual(self.engine.clicks, [(510, 1180)])
@@ -195,7 +195,7 @@ class TestTrain(TestCase):
     def test_manual_background(self):
         now = now_local()
         for mark, points in [('！', [(638, 1225)]), ('!', [(638, 1225), (638, 1218)])]:
-            with patch('maauma.tasks.train.runner.now_local', return_value=now):
+            with patch('maaura.tasks.train.runner.now_local', return_value=now):
                 r = self.play(FINAL + mark, FINAL, 'Connecting', *([RUNNING] * len(points)), MENU, COMMON_HOME,
                               enabled=True, dry_run=False, allow_unverified=True)
             self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(minutes=50)))
@@ -205,7 +205,7 @@ class TestTrain(TestCase):
     def test_ura_running_footer(self):
         running = {0: ['自主訓練培育'], 320: [], 925: ['剩餘時間', '自主訓練中.', '還有0:49:35']}
         now = now_local()
-        with patch('maauma.tasks.train.runner.now_local', return_value=now):
+        with patch('maaura.tasks.train.runner.now_local', return_value=now):
             r = self.play(FINAL, {**running, 925: ['剩餘時間']}, running, MENU, COMMON_HOME,
                           enabled=True, dry_run=False, allow_unverified=True)
         self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(seconds=2990)))
@@ -219,7 +219,7 @@ class TestTrain(TestCase):
 
     def test_menu_failure_keeps_spend(self):
         now = now_local()
-        with patch('maauma.tasks.train.runner.now_local', return_value=now):
+        with patch('maaura.tasks.train.runner.now_local', return_value=now):
             r = self.play(FINAL, {**RUNNING, 320: ['剩餘時間 0：02：03']}, *([RUNNING] * 7),
                           enabled=True, dry_run=False, allow_unverified=True)
         self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(seconds=138)))
@@ -227,7 +227,7 @@ class TestTrain(TestCase):
         self.assertEqual(self.engine.clicks, [(510, 1180), *s.MENU_ICON_POINTS])
 
     def test_static_transition(self):
-        with patch('maauma.tasks.train.runner.sleep'):
+        with patch('maaura.tasks.train.runner.sleep'):
             r = self.play(*([COMMON_HOME] * 5), FINAL)
         self.assertEqual((r.perf.captures, r.perf.roi_ocr_calls), (6, 7))
         self.assertEqual(self.engine.clicks, [(360, 300)])
@@ -240,7 +240,7 @@ class TestTrain(TestCase):
 
     def test_wait(self):
         now = now_local()
-        with patch('maauma.tasks.train.runner.now_local', return_value=now):
+        with patch('maaura.tasks.train.runner.now_local', return_value=now):
             r = self.play((s.TRAIN_PANEL, '剩餘時間 0：02：03'), tp=None)
         self.assertEqual((r.status, r.next_run), (Status.WAITING, now + timedelta(seconds=138)))
         self.assertFalse(self.engine.clicks)

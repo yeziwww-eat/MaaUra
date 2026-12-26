@@ -1,0 +1,20 @@
+from maaura.tasks._base import ScreenAnchor, ScreenSpec
+
+TOUR_HOME_ENTRY = ScreenSpec('nationwide_tour.home_entry', (
+    ScreenAnchor('nationwide_tour/home_tour_icon.png', (303, 1057, 55, 65)),))
+TEMPLATES = (TOUR_HOME_ENTRY,)
+VENUES = ('札幌', '函館', '盛岡', '新潟', '福島', '中山')
+HUB, MAP, OPTIONS, TEAM, CONFIRM = '全國巡演', '選擇賽場', '選擇巡演', '選擇參加的賽馬娘', '巡演開始確認'
+HEADER = (5, 5, 220, 50)
+POPUP = ((190, 300, 340, 56), (95, 495, 530, 50), (95, 555, 530, 50))
+# 只允许点左侧完成横幅或中央空位；右侧缩时区永远不作为动作目标。
+SLOTS = tuple(((40, 580+d, 205, 65), (270, 615+d, 180, 50), (440, 600+d, 170, 42))
+              for d in (0, 145, 290))
+CARDS = tuple((x, y, 150, 46) for y in (670, 815, 960) for x in (175, 510))
+DETAIL, NEXT = (310, 155, 105, 65), (300, 1050, 130, 60)
+OPTION, DURATION, PICK = (240, 355, 300, 50), (580, 625, 110, 55), (240, 1045, 260, 70)
+# 合框曾误读 515；教学页的继续在危险带，不能作为选人确认。
+SELECTED, CAPACITY, TUTORIAL = (174, 891, 30, 38), (214, 891, 30, 38), (280, 1180, 160, 52)
+NAME, QUESTION, START = (235, 460, 295, 55), (215, 991, 300, 49), (300, 1050, 100, 60)
+RESULT, CLOSE, RETURN = (200, 60, 320, 75), (280, 1140, 160, 60), (65, 1140, 255, 60)
+ITEMS = (240, 955, 240, 55)

@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from maauma.core import paths
-from maauma.core.atomic_io import (
+from maaura.core import paths
+from maaura.core.atomic_io import (
     backup_path_for, read_json_with_backup, write_json_atomic, write_text_atomic,
 )
 
@@ -17,7 +17,7 @@ class StorageContract(unittest.TestCase):
         self.root = Path(temp.name)
         self.path = self.root / "state.json"
         self.backup = backup_path_for(self.path)
-        env = patch.dict(os.environ, MAAUMA_RUNTIME_DIR=str(self.root / "run"))
+        env = patch.dict(os.environ, MAAURA_RUNTIME_DIR=str(self.root / "run"))
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("MAA_DEVICE_CONFIG", None)
@@ -45,14 +45,14 @@ class StorageContract(unittest.TestCase):
         self.assertEqual(paths.device_config_path(), self.path)
         self.assertEqual(paths.device_config_path(self.root), self.root / "config/device.local.json")
         self.assertEqual(paths.runtime_paths(str(self.root)).root, self.root)
-        del os.environ["MAAUMA_RUNTIME_DIR"]
+        del os.environ["MAAURA_RUNTIME_DIR"]
         self.assertEqual(paths.runtime_paths().root, paths.project_root() / ".runtime")
 
     def test_blank(self):
         for value in ("", "  \t"):
             with self.assertRaisesRegex(ValueError, "runtime_root"):
                 paths.runtime_paths(value)
-            for key, resolve in (("MAAUMA_RUNTIME_DIR", paths.runtime_paths),
+            for key, resolve in (("MAAURA_RUNTIME_DIR", paths.runtime_paths),
                                  ("MAA_DEVICE_CONFIG", paths.device_config_path)):
                 with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError) as error:
                     resolve()

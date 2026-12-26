@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from urllib.request import urlopen
 
-from maauma.scheduler.store import SchedulerStore
-from maauma.tasks.registry import list_plugins
-from maauma.webui.routes import WebApi
-from maauma.webui.server import WebUIServer
+from maaura.scheduler.store import SchedulerStore
+from maaura.tasks.registry import list_plugins
+from maaura.webui.routes import WebApi
+from maaura.webui.server import WebUIServer
 
 
 class PluginHotplugTests(unittest.TestCase):

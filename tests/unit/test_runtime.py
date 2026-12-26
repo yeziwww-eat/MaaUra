@@ -4,14 +4,14 @@ from threading import Event
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
-from maauma.core.device import DeviceConnectionError
-from maauma.core.paths import ledger_path
-from maauma.runtime import restart_game_app
-from maauma.runtime.context import TaskContext
-from maauma.runtime.ledger import ResourceLedger
-from maauma.runtime.recovery import AwakeGuard, TaskCancelledError, run_with_reconnect_retry
-from maauma.runtime.runs_store import RunRecord, RunsStore
-from maauma.vision.redline import DangerZoneClickError, RedlineViolationError
+from maaura.core.device import DeviceConnectionError
+from maaura.core.paths import ledger_path
+from maaura.runtime import restart_game_app
+from maaura.runtime.context import TaskContext
+from maaura.runtime.ledger import ResourceLedger
+from maaura.runtime.recovery import AwakeGuard, TaskCancelledError, run_with_reconnect_retry
+from maaura.runtime.runs_store import RunRecord, RunsStore
+from maaura.vision.redline import DangerZoneClickError, RedlineViolationError
 
 
 class RuntimeTests(TestCase):

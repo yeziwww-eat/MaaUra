@@ -44,7 +44,7 @@
 
 ## 三、游戏素材（不属于上述依赖）
 
-`MaaUma/assets/templates` 下的识别模板（以及 `MaaUma/assets/resource/image` 下同类按钮图）都是
+`assets/templates` 下的识别模板（以及 `assets/resource/image` 下同类按钮图）都是
 **从《赛马娘 Pretty Derby》（繁中服，包名 `com.komoe.umamusumeofficial`）的实机截图上裁剪**出来的
 小图，用于本地模板匹配，不含整屏大图。
 
@@ -62,9 +62,9 @@
 
 ## 四、未登记的东西
 
-- `det.onnx` / `rec.onnx` / `keys.txt`（`MaaUma/assets/resource/model/ocr`）：本地 OCR 模型，
+- `det.onnx` / `rec.onnx` / `keys.txt`（`assets/resource/model/ocr`）：本地 OCR 模型，
   上游为 PaddleOCR 的 `PP-OCRv5_mobile_det` / `PP-OCRv5_mobile_rec`，取自 MaaFramework 官方
   `MaaCommonAssets` 仓 `OCR/ppocr_v5/zh_cn/`（三个文件的 git blob sha 均与上游相等）。
   再分发条件仍以 PaddleOCR 上游许可为准，获取步骤见 README 4.0.3。
 - `_research`、`_shots`、`_debug` 下的整屏截图与实验产物：属证据，不是分发物，不逐条登记。
-- `MaaUma/assets/interface.json` 里的 `license: MIT` 是历史字段，尚未与本文件的 GPL-3.0 对齐。
+- `assets/interface.json` 里的 `license: MIT` 是历史字段，尚未与本文件的 GPL-3.0 对齐。

@@ -1,19 +1,19 @@
 import unittest
 from unittest.mock import ANY, Mock, call
 
-from maauma.core.device import DEFAULT_PACKAGE_NAME
-from maauma.runtime import AwakeGuard, launch_game_app
-from maauma.runtime.context import TaskContext
-from maauma.runtime.recovery import AwakeGuard as LegacyGuard
-from maauma.tasks._base import TaskPlugin, TaskStatus
-from maauma.tasks.home import HomePlugin
-from maauma.tasks.home.runner import run_home
-from maauma.tasks.home.screens import BACK
-from maauma.vision.common_screens import COMMON_REDLINE_SPECS
-from maauma.vision.engine import PerfCounter
-from maauma.vision.matcher import MatchResult
-from maauma.vision.navigator import Navigator
-from maauma.vision.ocr import OcrItem
+from maaura.core.device import DEFAULT_PACKAGE_NAME
+from maaura.runtime import AwakeGuard, launch_game_app
+from maaura.runtime.context import TaskContext
+from maaura.runtime.recovery import AwakeGuard as LegacyGuard
+from maaura.tasks._base import TaskPlugin, TaskStatus
+from maaura.tasks.home import HomePlugin
+from maaura.tasks.home.runner import run_home
+from maaura.tasks.home.screens import BACK
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.engine import PerfCounter
+from maaura.vision.matcher import MatchResult
+from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem
 
 HOME = 'common.home'
 

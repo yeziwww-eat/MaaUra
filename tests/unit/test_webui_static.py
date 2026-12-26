@@ -5,7 +5,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 
-STATIC = Path(__file__).resolve().parents[2] / 'src/maauma/webui/static'
+STATIC = Path(__file__).resolve().parents[2] / 'src/maaura/webui/static'
 
 
 class Assets(HTMLParser):

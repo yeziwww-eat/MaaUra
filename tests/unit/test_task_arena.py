@@ -7,13 +7,13 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from maauma.runtime.context import TaskContext
-from maauma.runtime.ledger import ResourceLedger
-from maauma.tasks._base import TaskStatus as Status
-from maauma.tasks.arena import ArenaPlugin
-from maauma.vision.common_screens import COMMON_REDLINE_SPECS
-from maauma.vision.navigator import Navigator
-from maauma.vision.ocr import OcrItem
+from maaura.runtime.context import TaskContext
+from maaura.runtime.ledger import ResourceLedger
+from maaura.tasks._base import TaskStatus as Status
+from maaura.tasks.arena import ArenaPlugin
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem
 
 START = ['common.home', 'arena.race', 'arena.lobby']
 ROUND = ['arena.' + name for name in 'select entry item_select result win win_detail reward done race_end lobby'.split()]
@@ -109,14 +109,14 @@ class ArenaTests(TestCase):
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(self.taps[:2], [(545, 1215), (150, 380)])
 
-    @patch('maauma.tasks.arena.runner.time.sleep')
+    @patch('maaura.tasks.arena.runner.time.sleep')
     def test_delayed_result_and_lose_dual(self, sleep):
         self.ctx = replace(self.ctx, allow_unverified=True)
         self.engine.ocr_roi.side_effect = [self.engine.ocr_roi.return_value, [OcrItem('繼續', .98, (322, 1093, 76, 35))]]
         self.engine.ocr_roi_text.side_effect = ['參賽！', '消耗RP1', '再次参賽']
         frames = START + ROUND[1:3] + ['loading'] * 10 + ['arena.result', 'arena.summary', 'early',
                   'arena.win_detail', 'arena.reward', 'dual', 'arena.lobby']
-        with patch('maauma.tasks.arena.runner.time.monotonic', side_effect=range(200)):
+        with patch('maaura.tasks.arena.runner.time.monotonic', side_effect=range(200)):
             result = self.play(frames)
         self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
         self.assertEqual(self.taps.count((505, 905)), 1)

@@ -6,8 +6,8 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from maauma.tasks._base import ScreenAnchor, ScreenSpec
-from maauma.vision import matcher as m
+from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.vision import matcher as m
 
 
 class MatcherTests(unittest.TestCase):

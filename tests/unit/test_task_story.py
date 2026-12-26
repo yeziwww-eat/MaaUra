@@ -3,14 +3,14 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from maauma.core.clock import next_game_day_reset, now_local
-from maauma.runtime.context import TaskContext
-from maauma.tasks._base import TaskPlugin, TaskStatus as Status
-from maauma.tasks.story import StoryPlugin, screens as s
-from maauma.vision.common_screens import COMMON_GACHA, COMMON_REDLINE_SPECS
-from maauma.vision.engine import PerfCounter
-from maauma.vision.navigator import Navigator
-from maauma.vision.ocr import OcrItem
+from maaura.core.clock import next_game_day_reset, now_local
+from maaura.runtime.context import TaskContext
+from maaura.tasks._base import TaskPlugin, TaskStatus as Status
+from maaura.tasks.story import StoryPlugin, screens as s
+from maaura.vision.common_screens import COMMON_GACHA, COMMON_REDLINE_SPECS
+from maaura.vision.engine import PerfCounter
+from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem
 
 LIST = (s.EPISODES_LIST, 'NEW')
 PLAY = (s.PLAY_DIALOG, '故事播放確認 無語音 取消')
@@ -57,7 +57,7 @@ class StoryTests(unittest.TestCase):
         self.engine.match.side_effect = match
         self.engine.ocr_roi.side_effect = read
         ctx = TaskContext('story', self.cfg, self.engine, Navigator(self.engine), None, allow_unverified=allow_unverified)
-        with patch('maauma.tasks.story.runner.sleep'):
+        with patch('maaura.tasks.story.runner.sleep'):
             return self.plugin.run(ctx)
 
     def test_dry_run(self):

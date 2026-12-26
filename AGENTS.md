@@ -1,4 +1,4 @@
-# AGENTS.md — MaaUma v2 工程宪法（开局必读）
+# AGENTS.md — MaaUra v2 工程宪法（开局必读）
 
 > 适用对象：**Gemini 4 Neon（指挥 / 架构 / 审阅）** 与 **GPT-6.3 Astra（执行 / 编码 / 实机）**。
 > 生效优先级：**§1 安全红线 > 本文件 > `docs/standards.md` > 单次派单 > 历史旧库**。
@@ -16,7 +16,7 @@
 ## 2. 架构与速度铁律（高可维护 + 极速执行）
 
 1. **垂直切片 + 零横向耦合**：
-   - 每个玩法独立放在 `src/maauma/tasks/<id>/`（硬上限 **8 个 `.py` 文件**），在 `src/maauma/tasks/registry.py` 注册 1 行即可启用/删除。
+   - 每个玩法独立放在 `src/maaura/tasks/<id>/`（硬上限 **8 个 `.py` 文件**），在 `src/maaura/tasks/registry.py` 注册 1 行即可启用/删除。
    - **严禁** `tasks/<A>` 导入 `tasks/<B>`；**严禁** `scheduler/`、`runtime/`、`webui/` 硬编码具体玩法名或导入具体插件。
 2. **四级视觉漏斗（少用 OCR、全屏 OCR 仅作兜底）**：
    - **L0 极速特征**（< 2 ms）：像素/颜色采样、帧差、黑屏检测。
@@ -31,7 +31,7 @@
 
 ## 3. 代码与工作区硬标准
 
-- **包导入唯一**：全仓统一 `from maauma.xxx import ...`，严禁 `sys.path.insert/append` 或双轨 `try/except ImportError`。
+- **包导入唯一**：全仓统一 `from maaura.xxx import ...`，严禁 `sys.path.insert/append` 或双轨 `try/except ImportError`。
 - **规模约束**：单 `.py` 文件硬上限 **800 行**（建议 150~500 行）；禁止为 10~40 行零碎函数单独建文件。
 - **边界严防、内部 Fail-Fast**：只在外部输入（HTTP/CLI/配置文件）、外部 IO（ADB/OCR/网络）和安全闸门处校验并明确报错；内部契约直取 `d["k"]`，禁止 `.get()` 掩盖必选键、禁止宽泛 `except Exception` 吞错、禁止编造 OCR 缺省值。
 - **防死锁与原子写**：禁止无超时 `.wait()`（必须走统一有界等待）；核心 JSON 状态一律 `tmp + fsync + .bak + os.replace`。
@@ -52,7 +52,7 @@ $env:PYTHONPATH = "$PWD\src;F:\工作区2\py_libs"
 $env:MAA_DEVICE_CONFIG = "$PWD\.runtime\config\device.local.json"
 
 # L1 静态与工作区卫生门禁（每次提交前必跑，必须 exit 0）
-python -m maauma.cli.hygiene
+python -m maaura.cli.hygiene
 
 # L2 单元测试（离线不连模拟器）
 python -m unittest discover -s tests -t . -v
