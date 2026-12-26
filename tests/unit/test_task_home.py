@@ -117,6 +117,18 @@ class HomeTests(unittest.TestCase):
             self.simulate([None] * 11 + [HOME], partial)
             self.engine.tap.assert_not_called()
 
+    def test_story_tab_needs_unique_anchors_without_dialog(self):
+        items = [OcrItem('故事', .99, (47, 160, 86, 50)), OcrItem('主線故事', .99, (135, 901, 153, 37)),
+                 OcrItem('主頁面', .95, (326, 1240, 59, 20))]
+        result = self.simulate([None] * 11 + [HOME], items)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.story_tab', allow_danger_band=True)
+        self.engine.press_key.assert_not_called()
+        for partial in (items[:2], items[1:], items[::2], items + items[:1],
+                        items + ['取消'], items + ['確認'], items + ['確定']):
+            self.simulate([None] * 11 + [HOME], partial)
+            self.engine.tap.assert_not_called()
+
     def test_loading_timeout(self):
         result = self.simulate([None] * 20, ('Connecting', '關閉'), max_steps=20)
         self.assertEqual(result.status, TaskStatus.FAILED)

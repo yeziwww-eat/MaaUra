@@ -25,14 +25,19 @@ DESKTOP = ('游戏中心', '遊戲中心', '每日新发现', '每日新發現',
 TITLE = tuple(map(normalize_for_match, ('tap to start', '點選畫面', '点选画面', '點擊畫面', '点击画面', '遊戲開始', '游戏开始')))
 
 
-def _race_tab(items):
-    # 競賽一级页系统返回键无效，只有标题、入口与底栏同帧定位才允许切页。
-    def unique(label, left, top, right, bottom):
-        return sum(i.text == label and i.score >= .9 and left <= x+w/2 <= right and top <= y+h/2 <= bottom
-                   for i in items for x, y, w, h in [i.box]) == 1
+def _unique(items, label, left, top, right, bottom):
+    return sum(i.text == label and i.score >= .9 and left <= x+w/2 <= right and top <= y+h/2 <= bottom
+               for i in items for x, y, w, h in [i.box]) == 1
 
-    return (unique('競賽', 30, 155, 160, 215) and unique('隊伍競技場', 80, 850, 340, 965)
-            and unique('主頁面', 315, 1230, 395, 1270))
+
+def _race_tab(items):
+    return (_unique(items, '競賽', 30, 155, 160, 215) and _unique(items, '隊伍競技場', 80, 850, 340, 965)
+            and _unique(items, '主頁面', 315, 1230, 395, 1270))
+
+
+def _story_tab(items):
+    return (_unique(items, '故事', 30, 150, 160, 220) and _unique(items, '主線故事', 100, 860, 320, 970)
+            and _unique(items, '主頁面', 315, 1225, 395, 1275))
 
 
 def _recover(ctx, frame, *, starting):
@@ -62,9 +67,12 @@ def _recover(ctx, frame, *, starting):
     if not any(w in text for w in ('确定', '确认')) and any(word in prompt for word in TITLE):
         ctx.engine.tap(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
         return None, 'advance'
-    if not any(w in text for w in ('确定', '确认', '取消')) and _race_tab(items):
-        ctx.engine.tap(*HOME_TAB, asserted_screen='home.race_tab', allow_danger_band=True)
-        return None, 'advance'
+    # 一级页系统返回键无效，只有标题、入口与底栏同帧定位才允许切页。
+    if not any(w in text for w in ('确定', '确认', '取消')):
+        for screen, matches in (('home.race_tab', _race_tab), ('home.story_tab', _story_tab)):
+            if matches(items):
+                ctx.engine.tap(*HOME_TAB, asserted_screen=screen, allow_danger_band=True)
+                return None, 'advance'
     # 竞技场退出也经过 Loading，三锚已确认时不再当作冷启动；未知页仍禁止返回。
     if starting:
         return None, 'loading'

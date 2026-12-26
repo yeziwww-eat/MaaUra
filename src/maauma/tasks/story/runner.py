@@ -11,8 +11,35 @@ from maauma.vision.redline import check_spend_guard
 
 _DIALOG = (24, 360, 672, 600)
 _LIST = (28, 90, 664, 946)
-_CONTROLS = {'menu': ('选單', '选单'), 'skip': ('跳過', '跳过'), 'reward': ('关闭', 'ok'),
-             'mute': ('無語音', '无语音', '無', '无')}
+_TITLE = (245, 385, 235, 65)
+
+
+def _has(ctx, frame, roi, *labels, threshold=.9, exact=False):
+    for item in ctx.engine.ocr_roi(frame, roi, only_rec=True):
+        text = normalize_for_match(item.text)
+        words = map(normalize_for_match, labels)
+        if item.score >= threshold and (text in words if exact else any(word in text for word in words)):
+            return True
+    return False
+
+
+def _player(ctx, frame, phase):
+    if phase == 'playing':
+        if _has(ctx, frame, (435, 1210, 80, 50), '拍攝') and _has(ctx, frame, (515, 1195, 95, 48), 'AUTO'):
+            return (646, 1224), 'skip'
+    elif phase == 'skip':
+        if (_has(ctx, frame, (620, 1125, 65, 32), '履歷') and
+                _has(ctx, frame, (620, 830, 65, 30), '跳過', '跳通', '跳調', threshold=.65)):
+            return (651, 823), 'reward'
+    elif phase == 'reward':
+        if (_has(ctx, frame, _TITLE, '領取完畢', exact=True) and
+                _has(ctx, frame, (310, 805, 100, 55), '關閉', exact=True)):
+            return (360, 832), 'continue'
+    elif phase == 'continue':
+        if (_has(ctx, frame, _TITLE, '確認播放', exact=True) and
+                _has(ctx, frame, (140, 800, 170, 65), '取消', exact=True)):
+            return (225, 832), 'return'
+    return None, phase
 
 
 def _button(items, labels, *, home=False):
@@ -49,8 +76,8 @@ def _action(ctx, frame, sid, phase, cfg, dispatched):
     if check_spend_guard(text).blocked or re.search('解放道具|[鑰钥]匙|购买|消耗|解[鎖锁]确认', text) or (
             not listing and re.search('解[鎖锁]', text)):
         return Status.BLOCKED_REDLINE, '禁止付费或道具解锁'
-    if phase == 'continue' and re.search('[連连]续播放', text):
-        return _button(items, ('取消',)), 'return'
+    if phase == 'continue' and not listing:
+        return _player(ctx, frame, phase)
     if phase in ('start', 'category', 'parts', 'chapters'):
         if sid == COMMON_HOME.screen_id:
             return _button(read((0, 1190, 720, 90)), ('故事', '劇情', '剧情'), home=True), 'category'
@@ -80,19 +107,18 @@ def _action(ctx, frame, sid, phase, cfg, dispatched):
         if cfg['dry_run']:
             return _button(items, ('取消',)), 'cancelled'
         if phase == 'play' and cfg['mute_voice']:
-            return _button(items, _CONTROLS['mute']), 'ready'
-        return (518, 834), 'menu'
-    if not sid and phase in ('menu', 'skip'):
-        controls = read((440, 0, 280, 350) if phase == 'menu' else (50, 100, 620, 750))
-        return _button(controls, _CONTROLS[phase]), 'skip' if phase == 'menu' else 'reward'
-    if phase == 'reward' and re.search('已[領领]取|获得|[領领]取完[畢毕]', text):
-        return _button(items, _CONTROLS[phase]), 'continue'
+            if _has(ctx, frame, (425, 665, 105, 50), '無語音') or re.search('[無无][語语]音', text):
+                return (477, 690), 'ready'
+            return None, phase
+        return (518, 834), 'playing'
+    if not sid:
+        return _player(ctx, frame, phase)
     return None, phase
 
 
 def run_story(ctx):
     cfg = StoryPlugin().validate_settings(ctx.settings)
-    if not cfg['dry_run'] and not (cfg['enabled'] and StoryPlugin.verified is True):
+    if not cfg['dry_run'] and not (cfg['enabled'] and (StoryPlugin.verified is True or ctx.allow_unverified is True)):
         return TaskResult(Status.SKIPPED, '未启用或未验证，禁止开播')
     started = ctx.navigator.reset_perf()
     pages = (s.CHARACTER_LIST,) if cfg['category'] == 'character' else (s.EPISODES_LIST,)
@@ -120,7 +146,8 @@ def run_story(ctx):
             break
         if pos:
             ctx.check_cancelled()
-            ctx.engine.tap(*pos, asserted_screen=sid or f'story.{phase}', allow_danger_band=sid == COMMON_HOME.screen_id)
+            ctx.engine.tap(*pos, asserted_screen=sid or f'story.{phase}',
+                           allow_danger_band=sid == COMMON_HOME.screen_id or phase == 'playing')
             ctx.navigator.record_step()
             if target == 'cancelled':
                 status, reason = Status.SKIPPED, 'dry_run 拦截：已核验免费未读话数，开播前停手'
@@ -128,7 +155,7 @@ def run_story(ctx):
             # 开播后只接受播放器控件；加载残帧不得再次触发确认。
             if target == 'play':
                 dispatched.add(pos)
-            phase, deadline = target, monotonic()+15
+            phase, deadline = target, monotonic() + (20 if target == 'playing' else 15)
         sleep(.12)
     else:
         status, reason = Status.NEEDS_REVIEW, f'等待剧情 {phase} 超时'

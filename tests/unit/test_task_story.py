@@ -14,6 +14,13 @@ from maauma.vision.ocr import OcrItem
 
 LIST = (s.EPISODES_LIST, 'NEW')
 PLAY = (s.PLAY_DIALOG, '故事播放確認 無語音 取消')
+PLAYER = (None, '拍攝 AUTO')
+MENU = (None, '履歷 跳過')
+REWARD = (None, '領取完畢 獲得 寶石×50 關閉')
+REGIONS = {(435, 1210, 80, 50): ('拍攝',), (515, 1195, 95, 48): ('AUTO',),
+           (620, 1125, 65, 32): ('履歷',), (620, 830, 65, 30): ('跳過', '跳調', '跳通'),
+           (245, 385, 235, 65): ('領取完畢', '確認播放'), (310, 805, 100, 55): ('關閉',),
+           (140, 800, 170, 65): ('取消',), (425, 665, 105, 50): ('無語音',)}
 
 
 class StoryTests(unittest.TestCase):
@@ -24,7 +31,7 @@ class StoryTests(unittest.TestCase):
         self.taps = []
         self.engine.tap.side_effect = lambda x, y, **kw: self.taps.append((x, y))
 
-    def replay(self, *frames, live=False):
+    def replay(self, *frames, allow_unverified=False):
         queue = iter(frames)
         def capture(*, tag):
             self.page, self.text = next(queue)
@@ -37,7 +44,11 @@ class StoryTests(unittest.TestCase):
 
         def read(frame, roi, *, only_rec):
             self.engine.perf.count_ocr(False)
-            boxes = {'選單': (550, 40), '取消': (145, 819), '無語音': (440, 630), '關閉': (310, 820)}
+            if only_rec:
+                score = .64 if '低' in self.text else .65
+                return tuple(OcrItem(t, score if t.startswith('跳') else .99, roi)
+                             for t in self.text.split() if t in REGIONS[roi])
+            boxes = {'取消': (145, 819), '無語音': (440, 675), '關閉': (310, 820)}
             x, y, w, h = roi
             return tuple(OcrItem(t, .99, (a, b, 60, 30)) for t in self.text.split()
                          for a, b in [boxes.get(t, (120, 400))] if x <= a < x+w and y <= b < y+h)
@@ -45,8 +56,8 @@ class StoryTests(unittest.TestCase):
         self.engine.capture.side_effect = capture
         self.engine.match.side_effect = match
         self.engine.ocr_roi.side_effect = read
-        ctx = TaskContext('story', self.cfg, self.engine, Navigator(self.engine), None)
-        with patch.object(StoryPlugin, 'verified', live), patch('maauma.tasks.story.runner.sleep'):
+        ctx = TaskContext('story', self.cfg, self.engine, Navigator(self.engine), None, allow_unverified=allow_unverified)
+        with patch('maauma.tasks.story.runner.sleep'):
             return self.plugin.run(ctx)
 
     def test_dry_run(self):
@@ -71,33 +82,48 @@ class StoryTests(unittest.TestCase):
 
     def test_once(self):
         self.cfg.update(enabled=True, dry_run=False, max_episodes=1)
-        self.assertEqual(self.replay().status, Status.SKIPPED)
-        result = self.replay(LIST, PLAY, PLAY, PLAY, (None, ''), (None, '選單'), (None, '跳過'),
-                             (None, '已領取 寶石×50 關閉'), (None, '連續播放 取消'), LIST, live=True)
+        self.assertIs(StoryPlugin.verified, False)
+        self.assertEqual(self.replay(allow_unverified=False).status, Status.SKIPPED)
+        self.engine.capture.assert_not_called()
+        result = self.replay(LIST, PLAY, PLAY, PLAY, (None, ''), PLAYER, MENU, REWARD,
+                             (None, '確認播放 取消 播放'), LIST, allow_unverified=True)
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual(self.taps.count((518, 834)), 1)
-        self.assertEqual(self.taps, [(360, 415), (470, 645), (518, 834), (580, 55), (150, 415), (340, 835), (175, 834)])
+        self.assertEqual(self.taps, [(360, 415), (477, 690), (518, 834), (646, 1224), (651, 823), (360, 832), (225, 832)])
+        self.engine.tap.assert_any_call(646, 1224, asserted_screen='story.playing', allow_danger_band=True)
         self.assertEqual((result.spent_tp, result.perf.fullscreen_ocr_calls), (0, 0))
         self.engine.fullscreen_ocr_fallback.assert_not_called()
         self.assertFalse(self.plugin.verified)
 
     def test_stale_new_after_reward(self):
         self.cfg.update(enabled=False, dry_run=False, mute_voice=False)
-        self.assertEqual(self.replay(live=True).status, Status.SKIPPED)
+        self.assertEqual(self.replay(allow_unverified=True).status, Status.SKIPPED)
         self.cfg.update(enabled=True)
-        result = self.replay(LIST, PLAY, (None, '選單'), (None, '跳過'),
-                             (None, '獲得 寶石×50 關閉'), LIST, live=True)
+        result = self.replay(LIST, PLAY, PLAYER, MENU, REWARD, LIST, allow_unverified=True)
         self.assertEqual(result.status, Status.SUCCESS)
-        self.assertEqual(self.taps, [(360, 415), (518, 834), (580, 55), (150, 415), (340, 835)])
+        self.assertEqual(self.taps, [(360, 415), (518, 834), (646, 1224), (651, 823), (360, 832)])
+
+    def test_incomplete_anchors_never_tap(self):
+        self.cfg.update(enabled=True, dry_run=False, mute_voice=False)
+        for prefix, invalid in [((), ('拍攝', 'AUTO')), ((PLAYER,), ('履歷', '跳過', '履歷 跳過 低')),
+                                ((PLAYER, MENU), ('領取完畢', '獲得 寶石×50 關閉')),
+                                ((PLAYER, MENU, REWARD), ('確認播放 播放', '取消'))]:
+            self.taps.clear()
+            result = self.replay(LIST, PLAY, *prefix, *((None, t) for t in invalid), (COMMON_GACHA, ''),
+                                 allow_unverified=True)
+            self.assertEqual(result.status, Status.BLOCKED_REDLINE)
+            self.assertEqual(len(self.taps), 2 + len(prefix))
 
     def test_block(self):
-        for text in ('消耗寶石', '購買寶石', '解鎖故事解放道具'):
-            result = self.replay(LIST, (s.PLAY_DIALOG, '故事播放確認 取消 '+text))
-            self.assertEqual(result.status, Status.BLOCKED_REDLINE)
+        for manual in (True, False):
+            self.cfg.update(enabled=manual, dry_run=not manual)
+            for text in ('消耗寶石', '購買寶石', '解鎖故事解放道具'):
+                result = self.replay(LIST, (s.PLAY_DIALOG, '故事播放確認 取消 '+text), allow_unverified=manual)
+                self.assertEqual(result.status, Status.BLOCKED_REDLINE)
         self.assertEqual(self.replay((COMMON_GACHA, '')).status, Status.BLOCKED_REDLINE)
         self.assertEqual(self.replay((s.CONNECTION_LOST, '')).status, Status.NEEDS_REVIEW)
         self.engine.dump_failure_frames.assert_called_once()
-        self.assertEqual(self.taps, [(360, 415)]*3)
+        self.assertEqual(self.taps, [(360, 415)]*6)
 
     def test_schema(self):
         self.assertIsInstance(self.plugin, TaskPlugin)
