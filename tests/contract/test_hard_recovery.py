@@ -1,0 +1,96 @@
+from datetime import timedelta
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from maaura.core.clock import now_local
+from maaura.core.device import JobTimeoutError
+from maaura.runtime import HardRecoveryResult, ResourceLedger, TaskContext, perform_hard_recovery
+from maaura.scheduler import SchedulerRunner, SchedulerStore, pick_next_due_task
+from maaura.tasks._base import RecoveryMode, RiskLevel, TaskResult, TaskStatus as S
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
+from maaura.vision.redline import RedlineViolationError
+from tests.contract.test_scheduler_contract import DummyPlugin
+
+
+class RecoveryContract(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.p, self.safe = DummyPlugin(), DummyPlugin()
+        self.p.risk_level, self.safe.id = RiskLevel.FREE_ENERGY, 'probe'
+        self.p.run, self.safe.run = Mock(), Mock(return_value=TaskResult(S.SUCCESS))
+        self.store = SchedulerStore([self.p, self.safe], runtime_root=tmp.name)
+        cfg = self.store.load()
+        cfg.enabled = True
+        self.store.save(cfg)
+        self.engine, self.ledger = Mock(), ResourceLedger(runtime_root=tmp.name)
+        self.engine.match.return_value = COMMON_HOME
+        self.engine.read_tp.return_value, self.engine.read_rp.return_value = (30, 100), (0, 5)
+        self.events, self.waits, self.recover = [], [], Mock()
+        factory = lambda key, settings, state: TaskContext(key, settings, self.engine, None, self.ledger)
+        self.runner = SchedulerRunner(self.store, factory, self.ledger, [], hard_recovery_fn=self.recover,
+                                      on_event=lambda k, v: self.events.append(k))
+
+    def recover_now(self, *args, **kwargs):
+        return perform_hard_recovery(*args, **kwargs, sleep_fn=self.waits.append, monotonic_fn=lambda: sum(self.waits))
+
+    def test_reentry(self):
+        self.recover.side_effect = self.recover_now
+        self.engine.stop_app.side_effect = lambda: self.assertFalse(self.waits)
+        self.engine.start_app.side_effect = lambda: self.assertEqual(self.waits, [0.25] * 8)
+        self.p.run.side_effect = [TaskResult(S.RECOVERABLE), TaskResult(S.SUCCESS)]
+        self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
+        self.assertEqual([c[0] for c in self.engine.method_calls][:3], ['stop_app', 'start_app', 'capture'])
+        self.assertEqual((self.ledger.load().tp, self.ledger.load().rp), (30, 0))
+
+    def test_independent_limit(self):
+        self.p.run.side_effect = JobTimeoutError('timeout')
+        self.recover.return_value = HardRecoveryResult(False, 'timeout')
+        times = [now_local() + timedelta(minutes=i * 31) for i in range(5)]
+        with patch('maaura.scheduler.runner.now_local', side_effect=times):
+            self.assertEqual(self.runner.run_task_now(self.p.id).status, S.NEEDS_REVIEW)
+        self.assertEqual(self.recover.call_count, 3)
+        self.assertFalse(self.store.load().degraded)
+        self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
+
+    def test_breaker(self):
+        self.p.run.return_value = TaskResult(S.RECOVERABLE)
+        self.recover.return_value = HardRecoveryResult(True, 'ok')
+        self.assertEqual(self.runner.tick_once().status, S.NEEDS_REVIEW)
+        cfg = SchedulerStore([self.p, self.safe], runtime_root=self.store.runtime_root).load()
+        self.assertTrue(cfg.degraded)
+        self.assertEqual((len(cfg.recovery_timestamps), self.recover.call_count, cfg.alerts[0]['level']), (3, 2, 'degraded'))
+        self.runner.reset_task(self.p.id)
+        self.assertFalse(self.store.load().alerts)
+        self.assertEqual(pick_next_due_task([self.p, self.safe], self.store.load(), now_local()).plugin_id, 'probe')
+        self.runner.tick_once()
+        self.assertIn('degraded_cleared', self.events)
+        self.assertFalse(self.store.load().degraded)
+        self.runner.clear_degraded()
+        self.assertFalse(self.store.load().recovery_timestamps)
+
+    def test_guards(self):
+        self.p.run.return_value = TaskResult(S.BLOCKED_REDLINE)
+        self.assertEqual(self.runner.tick_once().status, S.BLOCKED_REDLINE)
+        self.p.recovery_mode = RecoveryMode.TRANSACTION_VERIFY
+        self.p.run.side_effect = JobTimeoutError('timeout')
+        self.assertEqual(self.runner.run_task_now(self.p.id).status, S.NEEDS_REVIEW)
+        self.recover.assert_not_called()
+        self.engine.match.return_value = COMMON_REFILL_PANEL
+        with self.assertRaises(RedlineViolationError):
+            self.recover_now(self.engine, self.ledger)
+        self.engine.match.return_value = None
+        self.engine.fullscreen_ocr_fallback.return_value = [Mock(text='中斷的競賽 刪除資料 取消 TAP TO START')]
+        self.assertIn('接管', self.recover_now(self.engine, self.ledger).reason)
+        self.engine.tap.assert_not_called()
+
+    def test_cancel(self):
+        def cancel(ctx):
+            self.assertEqual(self.runner.current_task_id, ctx.task_id)
+            self.assertTrue(self.runner.cancel_current())
+            ctx.check_cancelled()
+        self.p.run.side_effect = cancel
+        self.assertEqual(self.runner.tick_once().reason, '任务已取消')
+        self.assertFalse(self.runner.cancel_current())
+        self.recover.assert_not_called()

@@ -33,6 +33,12 @@ class SchedulerStore:
                 raise ValueError(f'{name}={value!r} 应为 {type(default).__name__}')
         if cfg.schema_version != 1 or not 1 <= cfg.poll_interval_s <= 86400:
             raise ValueError(f'{cfg.schema_version=} 应为1，{cfg.poll_interval_s=} 应在1..86400')
+        cfg.recovery_timestamps = [parse_iso(t) for t in cfg.recovery_timestamps]
+        for alert in cfg.alerts:
+            fields = ('id', 'task_id', 'level', 'message', 'created_at')
+            if not isinstance(alert, dict) or not all(isinstance(alert.get(k), str) for k in fields):
+                raise ValueError(f'alerts={alert!r} 期望字符串字段 {fields}')
+            parse_iso(alert['created_at'])
         unknown = (cfg.tasks.keys() | cfg.task_states.keys()) - self.plugins.keys()
         for key in unknown:
             archive[key] = {k: raw[k].pop(key) for k in ('tasks', 'task_states') if k in raw and key in raw[k]}
@@ -54,6 +60,7 @@ class SchedulerStore:
 
     def save(self, config: SchedulerConfig, *, keep_backup=True):
         raw = _dates(asdict(config), format_iso, 'wake_at')
+        raw['recovery_timestamps'] = [format_iso(t) for t in config.recovery_timestamps]
         raw['_orphaned'] = raw.pop('orphaned')
         for state in raw['task_states'].values():
             _dates(state, format_iso, 'next_run', 'last_run')

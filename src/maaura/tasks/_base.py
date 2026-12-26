@@ -23,6 +23,17 @@ class RiskLevel(StrEnum):
     FORBIDDEN = "forbidden"  # 宝石 / 抽卡等绝对禁止自动执行
 
 
+class TaskTier(StrEnum):
+    CORE_SAFE = 'core_safe'
+    STANDARD = 'standard'
+
+
+class RecoveryMode(StrEnum):
+    SESSION_REENTER = 'session_reenter'
+    TRANSACTION_VERIFY = 'transaction_verify'
+    NO_RETRY = 'no_retry'
+
+
 class TaskStatus(StrEnum):
     """任务单次执行的标准终态。"""
 
@@ -32,6 +43,7 @@ class TaskStatus(StrEnum):
     NEEDS_REVIEW = "needs_review"  # 未决异常/疑似消费未核实，交人工核对
     BLOCKED_REDLINE = "blocked_redline"  # 命中宝石/恢复道具等安全红线停手
     FAILED = "failed"
+    RECOVERABLE = 'recoverable'
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,9 +111,9 @@ class TaskResult:
 
 @runtime_checkable
 class TaskPlugin(Protocol):
-    """业务任务插件必须实现的最小协议。"""
+    """可选声明 tier、recovery_mode；旧插件按风险分层，默认允许会话重入。"""
 
-    id: str  # 稳定唯一标识（小写下划线），如 "home"、"train"、"arena"
+    id: str  # 稳定唯一标识（小写下划线）
     label: str  # 界面展示名称
     help_text: str  # 简短说明（含消耗口径）
     verified: bool  # 唯一实机验收真相源：未验证前调度器拒绝自动执行
@@ -130,3 +142,12 @@ class TaskPlugin(Protocol):
     def run(self, ctx: Any) -> TaskResult:
         """执行核心业务链。ctx 为 runtime 提供的 TaskContext。"""
         ...
+
+
+def get_plugin_tier(plugin: TaskPlugin) -> TaskTier:
+    default = TaskTier.CORE_SAFE if plugin.risk_level == RiskLevel.READ_ONLY else TaskTier.STANDARD
+    return TaskTier(getattr(plugin, 'tier', default))
+
+
+def get_recovery_mode(plugin: TaskPlugin) -> RecoveryMode:
+    return RecoveryMode(getattr(plugin, 'recovery_mode', RecoveryMode.SESSION_REENTER))

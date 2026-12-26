@@ -3,22 +3,78 @@ from dataclasses import replace
 from threading import Event, Lock, Thread, current_thread
 from uuid import uuid4
 from maaura.core.clock import now_local
+from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.core.device_lease import DeviceLease
 from maaura.runtime.context import TaskContext
-from maaura.scheduler.policy import compute_next_state, pick_next_due_task, refusal
+from maaura.runtime.recovery import TaskCancelledError, probe_baseline
+from maaura.scheduler.policy import (HARD_RECOVERY_MAX_PER_TASK, PAUSED, compute_next_state,
+                                     pick_next_due_task, record_hard_recovery, refusal)
 from maaura.scheduler.store import SchedulerStore
-from maaura.tasks._base import TaskResult, TaskStatus
+from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus, TaskTier, get_plugin_tier, get_recovery_mode
 from maaura.vision.redline import RedlineViolationError
 
 
 class SchedulerRunner:
     def __init__(self, store: SchedulerStore, context_factory, ledger, runs_store, *, on_event=None,
-                 notifier=None):
+                 notifier=None, hard_recovery_fn=None):
         self.store, self.context_factory = store, context_factory
         self.ledger, self.runs_store = ledger, runs_store
         self.on_event, self.notifier = on_event, notifier
         self._serial, self._control, self._stop = Lock(), Lock(), Event()
         self._thread, self._delay = None, 1
+        self._recover, self._current, self._cancel = hard_recovery_fn, None, None
+
+    @property
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def current_task_id(self) -> str | None:
+        return self._current
+
+    def cancel_current(self):
+        with self._control:
+            if self._cancel is None:
+                return False
+            self._cancel.set()
+            return True
+
+    def reset_task(self, task_id):
+        with self._serial:
+            cfg = self.store.load()
+            state = cfg.task_states[task_id]
+            state.consecutive_failures = 0
+            if state.last_status in (*PAUSED, TaskStatus.FAILED):
+                state.last_status = state.next_run = cfg.wake_at = None
+                state.last_reason = ''
+            cfg.alerts = [a for a in cfg.alerts if a['task_id'] != task_id]
+            self.store.save(cfg)
+
+    def _clear(self, cfg):
+        cfg.degraded, cfg.degraded_reason, cfg.recovery_timestamps = False, '', []
+        self.store.save(cfg)
+        self._emit('degraded_cleared', {})
+
+    def clear_degraded(self):
+        with self._serial:
+            self._clear(self.store.load())
+
+    def _alert(self, cfg, task_id, level, message):
+        alert = dict(id=uuid4().hex, task_id=task_id, level=level, message=message, created_at=now_local().isoformat())
+        cfg.alerts.append(alert)
+        self.store.save(cfg)
+        self._emit(level, alert, cfg.notify_enabled)
+        return alert
+
+    def push_alert(self, task_id, level, message):
+        with self._serial:
+            return self._alert(self.store.load(), task_id, level, message)
+
+    def dismiss_alert(self, alert_id):
+        with self._serial:
+            cfg = self.store.load()
+            cfg.alerts = [a for a in cfg.alerts if a['id'] != alert_id]
+            self.store.save(cfg)
 
     def _emit(self, kind, payload, notify=False):
         for hook in (self.on_event, self.notifier if notify else None):
@@ -49,6 +105,41 @@ class SchedulerRunner:
             if pick.wake_at:
                 self._delay = min(self._delay, (pick.wake_at - at).total_seconds())
 
+    def _execute(self, plugin, ctx, cfg, now, cancel):
+        from maaura.runtime import perform_hard_recovery
+        recover = self._recover or perform_hard_recovery
+        ready = True
+        for attempt in range(HARD_RECOVERY_MAX_PER_TASK + 1):
+            if cancel.is_set():
+                raise TaskCancelledError(plugin.id)
+            try:
+                if ready:
+                    result = plugin.run(ctx)
+                    if result.status != TaskStatus.RECOVERABLE:
+                        break
+            except (DeviceConnectionError, JobTimeoutError) as exc:
+                result = TaskResult(TaskStatus.RECOVERABLE, str(exc))
+            if (cancel.is_set() or attempt == HARD_RECOVERY_MAX_PER_TASK
+                    or get_recovery_mode(plugin) != RecoveryMode.SESSION_REENTER):
+                return replace(result, status=TaskStatus.NEEDS_REVIEW)
+            if record_hard_recovery(cfg, now or now_local(), result.reason):
+                self._alert(cfg, plugin.id, 'degraded', cfg.degraded_reason)
+                return replace(result, status=TaskStatus.NEEDS_REVIEW, reason=cfg.degraded_reason)
+            self.store.save(cfg)
+            try:
+                recovery = recover(ctx.engine, self.ledger, cancel_event=cancel)
+                ready = recovery.ok
+                if not ready:
+                    result = replace(result, reason=recovery.reason)
+            except (DeviceConnectionError, JobTimeoutError) as exc:
+                ready, result = False, replace(result, reason=str(exc))
+        if (cfg.degraded and result.status == TaskStatus.SUCCESS and not cancel.is_set()
+                and get_plugin_tier(plugin) == TaskTier.CORE_SAFE):
+            baseline = probe_baseline(ctx.engine, self.ledger, ctx.engine.capture())
+            if baseline and baseline.tp is not None and baseline.rp is not None:
+                self._clear(cfg)
+        return result
+
     def _run(self, key, cfg, now, allow):
         plugin = self.store.plugins[key]
         if reason := refusal(plugin, allow):
@@ -57,17 +148,26 @@ class SchedulerRunner:
         start, run_id = now or now_local(), uuid4().hex
         state = cfg.task_states[key].for_day(start)
         with DeviceLease('scheduler', runtime_root=self.store.runtime_root, task_id=key):
+            cancel = Event()
+            with self._control:
+                self._current, self._cancel = key, cancel
             self._emit('started', {'task_id': key, 'run_id': run_id})
             try:
                 ctx = self.context_factory(key, cfg.tasks[key], state)
                 if isinstance(ctx, TaskContext):
-                    ctx = replace(ctx, allow_unverified=allow is True)
-                result = plugin.run(ctx)
+                    ctx = replace(ctx, allow_unverified=allow is True, cancel_event=cancel)
+                result = self._execute(plugin, ctx, cfg, now, cancel)
             except RedlineViolationError as exc:
                 result = TaskResult(TaskStatus.BLOCKED_REDLINE, str(exc))
+            except TaskCancelledError:
+                result = TaskResult(TaskStatus.NEEDS_REVIEW, '任务已取消')
             except Exception as exc:
                 logging.exception('任务执行失败: %s', key)
-                result = TaskResult(TaskStatus.FAILED, str(exc))
+                transaction = get_recovery_mode(plugin) == RecoveryMode.TRANSACTION_VERIFY
+                result = TaskResult(TaskStatus.NEEDS_REVIEW if transaction else TaskStatus.FAILED, str(exc))
+            finally:
+                with self._control:
+                    self._current = self._cancel = None
             end = now or now_local()
             updated = cfg.task_states[key] = compute_next_state(state, result, end)
             cfg.wake_at = None
