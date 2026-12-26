@@ -27,7 +27,8 @@ class ArenaTests(TestCase):
         engine.perf.fullscreen_ocr_calls = 0
         engine.read_rp.return_value = (4, 5)
         engine.ocr_roi.return_value = [OcrItem('隊伍競技場', 1., (50, 350, 200, 60))]
-        engine.ocr_roi_text.return_value = '參賽！'
+        engine.ocr_roi_text.side_effect = lambda frame, roi, **kw: {
+            (460, 878, 100, 39): '參賽！', (448, 915, 130, 31): '消耗RP1'}[roi]
         self.ctx = TaskContext('arena', self.plugin.default_settings(), engine, Navigator(engine),
                                ResourceLedger(runtime_root=tmp.name), Path(tmp.name))
         self.ctx.settings.update(enabled=True, dry_run=False)
@@ -78,6 +79,19 @@ class ArenaTests(TestCase):
         self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
         self.assertIn((505, 905), self.taps)
 
+    def test_race_title_precedes_card(self):
+        self.engine.ocr_roi.side_effect = [[], self.engine.ocr_roi.return_value]
+        result = self.play(START[:2] + START[1:] + ROUND[:3], dry_run=True)
+        self.assertEqual(result.status, Status.SKIPPED)
+        self.assertEqual(self.taps[:2], [(545, 1215), (150, 380)])
+
+    def test_resume_locked_opponent(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        result = self.play(START + ROUND[1:], opponent_slot=3)
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertEqual(self.taps[2:5], [(360, 843), (357, 1085), (505, 905)])
+        self.assertEqual(self.taps.count((505, 905)), 1)
+
     def test_no_rp(self):
         self.engine.read_rp.return_value = None
         result = self.play(START[:1])
@@ -97,10 +111,18 @@ class ArenaTests(TestCase):
 
     @patch.object(ArenaPlugin, 'verified', True)
     def test_spend_guard(self):
-        self.engine.ocr_roi_text.return_value = '消耗寶石參賽'
+        self.engine.ocr_roi_text.side_effect = ['消耗寶石參賽', '消耗RP1']
         result = self.play(START + ROUND[:3])
         self.assertEqual(result.status, Status.BLOCKED_REDLINE)
         self.assertNotIn((505, 905), self.taps)
+
+    def test_unconfirmed_price(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        for cost in ('', '消耗RP2'):
+            self.engine.ocr_roi_text.side_effect = ['參賽！', cost]
+            result = self.play(START + ROUND[:3])
+            self.assertEqual((result.status, result.spent_rp), (Status.NEEDS_REVIEW, 0))
+            self.assertNotIn((505, 905), self.taps)
 
     def test_settings(self):
         self.assertFalse(self.plugin.verified)

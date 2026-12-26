@@ -7,7 +7,7 @@ from maauma.core.text_norm import normalize_for_match
 from maauma.runtime.context import TaskContext
 from maauma.runtime.power import launch_game_app, restart_game_app
 from maauma.tasks._base import TaskResult, TaskStatus
-from maauma.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, LOGIN_SKIP, REDLINES
+from maauma.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, LOGIN_SKIP, REDLINES
 from maauma.vision.common_screens import COMMON_GACHA, COMMON_HOME
 from maauma.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS,
                                    check_gem_screen, check_spend_guard)
@@ -23,6 +23,16 @@ def _refresh(ctx, frame):
 
 DESKTOP = ('游戏中心', '遊戲中心', '每日新发现', '每日新發現', '系统应用', '系統應用', '应用商店', '應用商店')
 TITLE = tuple(map(normalize_for_match, ('tap to start', '點選畫面', '点选画面', '點擊畫面', '点击画面', '遊戲開始', '游戏开始')))
+
+
+def _race_tab(items):
+    # 競賽一级页系统返回键无效，只有标题、入口与底栏同帧定位才允许切页。
+    def unique(label, left, top, right, bottom):
+        return sum(i.text == label and i.score >= .9 and left <= x+w/2 <= right and top <= y+h/2 <= bottom
+                   for i in items for x, y, w, h in [i.box]) == 1
+
+    return (unique('競賽', 30, 155, 160, 215) and unique('隊伍競技場', 80, 850, 340, 965)
+            and unique('主頁面', 315, 1230, 395, 1270))
 
 
 def _recover(ctx, frame, *, starting):
@@ -55,6 +65,9 @@ def _recover(ctx, frame, *, starting):
     # 冷启动的厂商标志和过场动画也会有文字，返回键可能直接退出客户端。
     if starting:
         return None, 'loading'
+    if not any(w in text for w in ('确定', '确认', '取消')) and _race_tab(items):
+        ctx.engine.tap(*HOME_TAB, asserted_screen='home.race_tab', allow_danger_band=True)
+        return None, 'advance'
     ctx.engine.press_key(BACK_KEY)
     return None, 'hold'
 

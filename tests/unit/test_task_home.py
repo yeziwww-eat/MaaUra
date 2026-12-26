@@ -45,7 +45,7 @@ class HomeTests(unittest.TestCase):
             self.assertGreaterEqual(engine.perf.captures, 3)
             engine.perf.fullscreen_ocr_calls += 1
             lines = texts[frame] if isinstance(texts, dict) else texts
-            return [OcrItem(t, .99, box) for t in lines]
+            return [t if isinstance(t, OcrItem) else OcrItem(t, .99, box) for t in lines]
 
         engine.capture.side_effect = capture
         engine.match.side_effect = match
@@ -105,6 +105,15 @@ class HomeTests(unittest.TestCase):
         self.simulate([None] * 11 + [HOME], ('確定', '確認'))
         self.engine.tap.assert_not_called()
         self.engine.press_key.assert_called_once_with(4)
+
+    def test_race_tab_needs_all_three_anchors(self):
+        items = [OcrItem('競賽', .999, (47, 160, 86, 50)), OcrItem('隊伍競技場', .998, (135, 901, 153, 37)),
+                 OcrItem('主頁面', .948, (326, 1240, 59, 20))]
+        self.simulate([None] * 11 + [HOME], items)
+        self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.race_tab', allow_danger_band=True)
+        for partial in (items[:2], items[1:], items + ['取消']):
+            self.simulate([None] * 11 + [HOME], partial)
+            self.engine.tap.assert_not_called()
 
     def test_loading_timeout(self):
         result = self.simulate([None] * 20, ('Connecting', '關閉'), max_steps=20)

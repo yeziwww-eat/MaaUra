@@ -28,7 +28,8 @@ DONE = (ARENA_DONE, ARENA_DONE_SINGLE)
 ROUTE = {
     COMMON_HOME: ((545, 1215), (ARENA_RACE,)),  # 右侧紧邻轉蛋，禁止右移。
     ARENA_RACE: (None, (ARENA_LOBBY,)),
-    ARENA_LOBBY: ((360, 843), (ARENA_SELECT,)),  # 新版 y=900 已进入「編組隊伍」。
+    # 上次在道具页停手后大厅显示「參賽中」，对手已锁定，直接恢复报名页。
+    ARENA_LOBBY: ((360, 843), (ARENA_SELECT, ARENA_ENTRY)),
     ARENA_SELECT: (None, (ARENA_ENTRY,)),
     ARENA_ENTRY: ((357, 1085), (ARENA_ITEM_SELECT,)),
     ARENA_ITEM_SELECT: ((505, 905), (ARENA_RESULT,)),

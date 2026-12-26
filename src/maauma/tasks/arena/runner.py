@@ -47,7 +47,7 @@ def _wait(ctx, expected):
     # 扣款后可能长时间停留在旧帧，绝不重发參賽。
     grace = 8 if expected == (s.ARENA_RESULT,) else 1.5
     # 实机切入大厅会先黑屏再 Connecting，过早调用一次性兜底会把加载帧判为迷路。
-    if expected in ((s.ARENA_RACE,), (s.ARENA_LOBBY,), (s.ARENA_SELECT,), (s.ARENA_ENTRY,), (s.ARENA_ITEM_SELECT,)):
+    if expected in ((s.ARENA_RACE,), (s.ARENA_LOBBY,), (s.ARENA_ENTRY,), (s.ARENA_ITEM_SELECT,)) or s.ARENA_SELECT in expected:
         grace = 20
     while time.monotonic() - started < grace + 8:
         ctx.check_cancelled()
@@ -69,14 +69,20 @@ def _wait(ctx, expected):
     raise TimeoutError('无法确认竞技场后继屏')
 
 
-def _entrance(engine, frame):
-    items = engine.ocr_roi(frame, (10, 232, 700, 800), only_rec=False)
-    _guard(''.join(i.text for i in items))
-    points = [(x+w//2, y+h//2) for i in items for x, y, w, h in [i.box]
-              if i.score >= .9 and i.text in ('隊伍競技場', '队伍竞技场')]
-    if len(points) != 1 or not 232 <= points[0][1] < 1032:
-        raise TimeoutError('未唯一定位隊伍競技場入口')
-    return points[0]
+def _entrance(ctx, frame):
+    # 标题可能先于入口卡片到位，空识别只重采一帧，不重发导航。
+    for attempt in range(2):
+        if attempt:
+            _, frame = _wait(ctx, (s.ARENA_RACE,))
+        items = ctx.engine.ocr_roi(frame, (10, 232, 700, 800), only_rec=False)
+        _guard(''.join(i.text for i in items))
+        points = [(x+w//2, y+h//2) for i in items for x, y, w, h in [i.box]
+                  if i.score >= .9 and i.text in ('隊伍競技場', '队伍竞技场')]
+        if len(points) == 1 and 232 <= points[0][1] < 1032:
+            return points[0]
+        if points:
+            break
+    raise TimeoutError('未唯一定位隊伍競技場入口')
 
 
 def run_arena(ctx):
@@ -114,7 +120,7 @@ def run_arena(ctx):
                 return finish(Status.SUCCESS, '竞技场完成', next_run)
             pos, expected = s.ROUTE[page]
             if page == s.ARENA_RACE:
-                pos = _entrance(ctx.engine, frame)
+                pos = _entrance(ctx, frame)
             elif page == s.ARENA_SELECT:
                 pos = s.OPPONENTS[cfg['opponent_slot']]
             elif page == s.ARENA_ITEM_SELECT:
@@ -140,7 +146,11 @@ def run_arena(ctx):
 
 
 def _confirm(ctx, need, frame):
-    text = ctx.engine.ocr_roi_text(frame, s.ARENA_ITEM_SELECT.anchors[0].roi, only_rec=True)
-    _guard(text)
-    if '參賽' not in text or not ctx.ledger.has_enough_rp(need, now=now_local()):
-        raise TimeoutError('未确认參賽按钮或 RP 余额')
+    # 整个按钮有两行，纯识别会返回空串；同帧分行核验操作与费用。
+    text = ctx.engine.ocr_roi_text(frame, (460, 878, 100, 39), only_rec=True)
+    cost = ctx.engine.ocr_roi_text(frame, (448, 915, 130, 31), only_rec=True)
+    _guard(text + cost)
+    if text.strip() not in ('參賽！', '參賽!', '參賽') or cost.replace(' ', '') != '消耗RP1':
+        raise TimeoutError('未确认參賽按钮或消耗 RP 1')
+    if not ctx.ledger.has_enough_rp(need, now=now_local()):
+        raise TimeoutError('未确认 RP 余额')
