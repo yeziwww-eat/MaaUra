@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from maauma.cli.hygiene import check_workspace
-from maauma.tasks.registry import get_plugin, list_plugins
+from maauma.tasks.registry import get_plugin, plugin_ids
 
 
 class HygieneGateTests(unittest.TestCase):
@@ -53,7 +53,7 @@ class HygieneGateTests(unittest.TestCase):
             self.assertIn("AST_EXEC_TEST", rules)
 
     def test_registry_fails_fast_on_unknown_plugin(self) -> None:
-        self.assertEqual(list_plugins(), ())
+        self.assertEqual(plugin_ids(), ('home', 'daily_gifts'))
         with self.assertRaises(KeyError):
             get_plugin("nonexistent")
 

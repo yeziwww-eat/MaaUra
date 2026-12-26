@@ -8,14 +8,12 @@
 from __future__ import annotations
 
 from maauma.tasks._base import TaskPlugin
+from maauma.tasks.daily_gifts import DailyGiftsPlugin
+from maauma.tasks.home import HomePlugin
 
 _PLUGINS: tuple[TaskPlugin, ...] = (
-    # Milestone 5 起按顺序逐个注册已验收插件：
-    # HomePlugin(),
-    # DailyGiftsPlugin(),
-    # TrainPlugin(),
-    # ArenaPlugin(),
-    # ...
+    HomePlugin(),
+    DailyGiftsPlugin(),
 )
 
 
