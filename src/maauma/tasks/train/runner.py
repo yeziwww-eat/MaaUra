@@ -82,6 +82,40 @@ def _confirm(ctx, frame, items, payload):
     return replace(result, payload=payload | result.payload)
 
 
+def _setup(ctx, frame, header, text, footer, seen):
+    # 新版从主页直达上次剧本；一览中只认首行 URA，不能按排序猜测。
+    if ('', '培育') not in seen:
+        return None
+    if ('support', '開始培育！') in seen and '确认載入我的赛程表' in text and '要載入這份我的赛程表' in text:
+        return 'schedule', '決定', (400, 770, 220, 110)
+    if '竞赛預約完畢' in text and '已載入我的赛程表' in text:
+        return 'loaded', '關閉', (260, 770, 200, 105)
+    if '选择劇本' in header and '劇本一覽' in footer:
+        if 'ura' not in text:
+            return 'list', '劇本一覽', (535, 1025, 175, 100)
+        return 'scenario', '繼續', None
+    if ('list', '劇本一覽') in seen and ('ura', '選擇劇本') not in seen:
+        row, _ = s.read(ctx, frame, (60, 130, 550, 200))
+        if 'ura' in row and '決勝系列赛' in row:
+            return 'ura', '選擇劇本', (425, 247, 165, 80)
+    for name, page, previous in (('选择培育赛馬娘', 'character', 'scenario'), ('选择继承赛馬娘', 'inherit', 'character')):
+        if (previous, '繼續') in seen and name in header and '继续' in footer:
+            return page, '繼續', None
+    if '編組支援' in header and ('inherit', '繼續') in seen:
+        return 'support', '開始培育！', (230, 1000, 270, 145)
+
+
+def _advance(ctx, frame, buttons, action, seen):
+    page, label, roi = action
+    if (page, label) in seen:
+        return False
+    targets = buttons if roi is None else s.read(ctx, frame, roi)[1]
+    pos = _button([i for i in targets if i.score >= .90], label)
+    s.tap(ctx, 'train.' + page, pos)
+    seen.add((page, label))
+    return True
+
+
 def _start(ctx, payload):
     expected = (s.TRAIN_PANEL, s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_RANK, s.TRAIN_MODE, COMMON_HOME)
     seen = set()
@@ -99,19 +133,26 @@ def _start(ctx, payload):
         if is_rental_auto_select_dialog(text):
             s.tap(ctx, 'train.rental', s.RENTAL_CANCEL)
             return TaskResult(Status.SKIPPED, '已取消租借')
-        header, _ = s.read(ctx, frame, (0, 0, 720, 130))
+        header, _ = s.read(ctx, frame, (0, 0, 720, 210))
         footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
-        if '最后确认' in (header + text).replace('後', '后') and '开始自主训练培育' in footer:
+        # 预约弹窗淡出时底层确认按钮也能读到，不能把两屏重叠帧当作确认页。
+        if '竞赛預約完畢' not in text and '最后确认' in header.replace('後', '后') and '开始自主训练培育' in footer:
             return _confirm(ctx, frame, buttons, payload)
         if spec != COMMON_HOME and (result := _balance(ctx)):
             return result
+        action = _setup(ctx, frame, header, text, footer, seen)
+        if action:
+            if _advance(ctx, frame, buttons, action, seen):
+                deadline = monotonic() + 20
+            sleep(.15)
+            continue
         if spec == COMMON_HOME:
             label = '培育'
         elif spec == s.TRAIN_MODE:
             label = '決定' if ('', '一般模式') in seen else '一般模式'
         elif '剧本' in header.replace('劇', '剧') and 'ura' in text:
             label = '下一步' if ('', 'URA') in seen else 'URA'
-        elif any(w in header for w in ('培育赛馬娘', '继承', '支援卡')):
+        elif '下一步' in footer and any(w in header for w in ('培育赛馬娘', '继承', '支援卡')):
             label = '下一步'
         else:
             sleep(0.15)
@@ -123,7 +164,7 @@ def _start(ctx, payload):
             expected = (s.TRAIN_PANEL, s.TRAIN_MODE)
             if len(seen) > 10:
                 raise s.Review('开局页面未收敛')
-            deadline = monotonic() + 8
+            deadline = monotonic() + 20
         sleep(0.15)
     raise s.Review('开局后继页未确认')
 

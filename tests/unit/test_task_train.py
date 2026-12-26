@@ -49,6 +49,8 @@ class Replay:
         self.perf.roi_ocr_calls += 1
         if roi == s.TP_LINE:
             return LINE
+        if isinstance(self.screen, dict):
+            return tuple(item(word, 350, roi[1] + 20) for word in self.screen[roi[1]])
         if self.screen == FINAL:
             return (item('開始自主訓練培育', 500, 1170),) if roi[1] > 900 else (item('最後確認'),)
         if self.screen in (COMMON_HOME, s.TRAIN_MODE, 'URA'):
@@ -128,6 +130,18 @@ class TestTrain(TestCase):
         r = self.play(COMMON_HOME, s.TRAIN_MODE, s.TRAIN_MODE, 'URA', 'URA', FINAL)
         self.assertEqual((r.status, r.payload['tp_after'], r.spent_tp), (Status.SKIPPED, 35, 0))
         self.assertEqual(self.engine.clicks, [(360, 300), (360, 300), (360, 955), (360, 300), (360, 955)])
+
+    def test_direct_ura_and_schedule_fade(self):
+        scenario = {0: ['選擇劇本'], 270: ['URA'], 925: ['劇本一覽', '繼續']}
+        character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
+        inherit = {0: ['選擇繼承賽馬娘'], 270: [], 925: ['繼續']}
+        support = {0: ['編組支援'], 270: [], 925: [], 1000: ['開始培育！']}
+        schedule = {0: [], 270: ['確認載入我的賽程表', '要載入這份我的賽程表嗎？'], 925: [], 770: ['決定']}
+        done = {0: [], 270: ['競賽預約完畢', '已載入我的賽程表'], 925: [], 770: ['關閉']}
+        fading = {**done, 0: ['最後確認'], 925: ['開始自主訓練培育']}
+        result = self.play(COMMON_HOME, scenario, character, inherit, support, schedule, done, fading, FINAL)
+        self.assertEqual((result.status, result.spent_tp, self.engine.perf.captures), (Status.SKIPPED, 0, 9))
+        self.assertEqual(self.engine.clicks, [(360, 300)] + [(360, 955)] * 3 + [(360, 1030)] + [(360, 800)] * 2)
 
     def test_missing_tp_and_unverified(self):
         self.assertIsInstance(TrainPlugin(), TaskPlugin)
