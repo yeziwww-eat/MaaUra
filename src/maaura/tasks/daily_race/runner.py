@@ -14,7 +14,7 @@ from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationE
 POPUPS = (s.DATE_CHANGED, s.DAILY_SALE_POPUP)
 ENTRY_BUTTON = (410, 1145, 220, 72)
 ENTRY_CHARS = str.maketrans('參併馬', '参并马')
-FINAL_BUTTON = (397, 908, 220, 54)
+FINAL_BUTTON = (460, 800, 112, 38)
 
 
 def _read(ctx, frame, roi):
@@ -32,6 +32,13 @@ def _read(ctx, frame, roi):
 
 def _tickets(ctx, frame, settings, plugin):
     held, cost = [_read(ctx, frame, roi) for roi in s.TICKET_ROIS]
+    # 小字斜线常被读作 1，禁止直接把 616 替换为 6/6。
+    if re.fullmatch(r'\d1\d', held):
+        left, right, batch, label = [_read(ctx, frame, roi) for roi in (
+            (369, 704, 25, 26), (410, 704, 23, 26), (303, 624, 112, 48), (466, 840, 66, 25))]
+        if not (left == right == cost and batch.replace('／', '/') == f'{left}/{right}' and label == '消耗'):
+            return Status.SKIPPED, '免费票不足或票数不可读'
+        held = batch
     # 只接受同数满票分式，避免把部分余票或箭头后的预估余额当作可用票。
     count = re.fullmatch(r'([1-9][0-9]?)(?:\s*[/／]\s*\1)?', held)
     if not count or not re.fullmatch('[1-9][0-9]?', cost) or int(cost) > int(count[1]):
@@ -40,7 +47,7 @@ def _tickets(ctx, frame, settings, plugin):
         return Status.SKIPPED, 'dry_run 拦截：已核验每日免费票，参赛确认前停手'
     if not settings['enabled'] or not (plugin.verified is True or ctx.allow_unverified is True):
         return Status.SKIPPED, '插件未验证或未启用'
-    if _read(ctx, frame, FINAL_BUTTON) not in ('OK', '確認', '參賽', '一併參賽'):
+    if _read(ctx, frame, FINAL_BUTTON).rstrip('!！') not in ('OK', '確認', '參賽', '一併參賽'):
         return Status.NEEDS_REVIEW, '未核实参赛按钮'
 
 
@@ -93,7 +100,7 @@ def _route(settings):
                    s.DAILY_ENTRY: (None, (s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)),
                    s.DAILY_SELECT: (None, (s.DAILY_BATCH_CONFIRM,)),
                    s.DAILY_BATCH_CONFIRM: (s.center(FINAL_BUTTON), (s.DAILY_SUMMARY,)),
-                   s.DAILY_SUMMARY: (None, (s.DAILY_EVENTS, s.DAILY_HUB, COMMON_HOME))}
+                   s.DAILY_SUMMARY: (None, (s.DAILY_DIFFICULTY, s.DAILY_EVENTS, s.DAILY_HUB, COMMON_HOME))}
     return difficulty, transitions
 
 
@@ -130,6 +137,7 @@ def _navigate(ctx, nav, settings, plugin, payload):
                 if outcome.status != SelectorStatus.SELECTED:
                     payload['alert'] = dict(level='error', message='每日竞赛：'+outcome.reason+'，请检查阵容')
                     return Status.NEEDS_REVIEW, outcome.reason
+                payload['first_card_score'] = outcome.first_card_score
                 nav.wait_for_screen((current,), runtime_root=ctx.runtime_root)
                 pos = s.center(current.anchors[-1].roi)
             elif current == s.DAILY_ENTRY:

@@ -84,6 +84,17 @@ class DailyRaceTest(unittest.TestCase):
             self.assertEqual(self.play(verified=verified, enabled=enabled, dry_run=False).status, Status.SKIPPED)
             self.assertEqual(len(self.clicks), 7)
 
+    def test_split_holdings(self):
+        tickets = ('616', '6', '6', '6', '6／6', '消耗')
+        self.assertIn('dry_run', self.play(tickets=tickets).reason)
+        for i, invalid in [(2, '5'), (3, ''), (4, '616'), (5, '購入')]:
+            bad = (*tickets[:i], invalid, *tickets[i+1:])
+            self.assertIn('票数不可读', self.play(tickets=bad, manual=True, enabled=True, dry_run=False).reason)
+            self.assertEqual(len(self.clicks), 7)
+        self.play((*PATH, s.DAILY_SUMMARY, COMMON_HOME), tickets=tickets, manual=True, enabled=True,
+                  difficulty='extreme', dry_run=False)
+        self.assertEqual(self.clicks[7], (516, 819))
+
     def test_summary_sale_date_home(self):
         frames = (*PATH, s.DAILY_SUMMARY, s.DAILY_SALE_POPUP, s.DATE_CHANGED, s.DAILY_EVENTS, COMMON_HOME)
         result = self.play(frames, verified=True, enabled=True, dry_run=False, event='jupiter', difficulty='very_hard')
@@ -102,6 +113,13 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual(self.play(tickets=('3', '使用寶石購買競賽券')).status, Status.BLOCKED_REDLINE)
         self.engine.dump_failure_frames.assert_called_once()
         self.assertEqual(len(self.clicks), 7)
+
+    def test_sale_returns_to_difficulty_without_reentry(self):
+        frames = (*PATH, s.DAILY_SUMMARY, s.DAILY_SALE_POPUP, s.DAILY_DIFFICULTY, COMMON_HOME)
+        result = self.play(frames, manual=True, enabled=True, dry_run=False, difficulty='extreme')
+        self.assertEqual((result.status, result.next_run), (Status.SUCCESS, RESET))
+        self.assertEqual(self.clicks[-4:], [(516, 819), (360, 1180), (199, 831), (355, 1215)])
+        self.assertEqual(self.clicks.count((516, 819)), 1)
 
     def test_degrade(self):
         self.assertEqual(DIFFICULTIES, ('extreme', 'very_hard', 'hard', 'normal'))
