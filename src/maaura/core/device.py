@@ -63,6 +63,10 @@ def wait_job_bounded(job: Any, *, timeout_s: float = DEFAULT_JOB_TIMEOUT_S,
     return job
 
 
+def _unexpected_landscape(width: int, height: int, expected_resolution: tuple[int, int] | None) -> bool:
+    return width > height and (expected_resolution is None or expected_resolution[0] < expected_resolution[1])
+
+
 def check_frame_health(frame: Any, *, expected_resolution: tuple[int, int] | None = EXPECTED_RESOLUTION
                        ) -> FrameHealth:
     if not isinstance(frame, np.ndarray):
@@ -70,6 +74,10 @@ def check_frame_health(frame: Any, *, expected_resolution: tuple[int, int] | Non
     if frame.ndim != 3 or frame.shape[2] < 3 or 0 in frame.shape:
         return FrameHealth(False, 0, 0, 0, 0, 0, f'frame.shape={frame.shape}，期望非空 BGR 图像')
     height, width = frame.shape[:2]
+    if _unexpected_landscape(width, height, expected_resolution):
+        reason = (f'检测到横屏画面 {(width, height)}（宽 > 高），'
+                  '请将模拟器（如雷电/MuMu）切换为手机版 720×1280 竖屏后重试')
+        return FrameHealth(False, width, height, 0, 0, 0, reason)
     if expected_resolution is not None and (width, height) != expected_resolution:
         reason = f'分辨率为 {(width, height)}，期望 {expected_resolution}'
         return FrameHealth(False, width, height, 0, 0, 0, reason)
@@ -123,9 +131,11 @@ def connect_controller(
             wait_job_bounded(controller.post_connection(), timeout_s=connect_timeout_s, label='connection')
             frame = capture_frame_bounded(controller, timeout_s=screencap_timeout_s)
             health = check_frame_health(frame, expected_resolution=expected_resolution)
-            if not health.ok:
-                raise DeviceConnectionError(health.reason)
-            return ConnectedDevice(controller, target, name, health)
+            if health.ok:
+                return ConnectedDevice(controller, target, name, health)
+            failures.append(f'{name}: {health.reason}')
+            if _unexpected_landscape(health.width, health.height, expected_resolution):
+                break
         except (JobTimeoutError, DeviceConnectionError, RuntimeError, OSError) as exc:
             failures.append(f'{name}: {exc}')
     detail = '; '.join(failures) if failures else '截图方案为空'

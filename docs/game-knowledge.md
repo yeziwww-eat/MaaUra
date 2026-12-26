@@ -10,6 +10,7 @@
 | 项目 | 实测结论 / 事故教训 |
 |---|---|
 | **区服与包名** | 繁中服 `com.komoe.umamusumeofficial`，竖屏 `720×1280`，MuMu 模拟器 + ADB |
+| **横屏防呆（雷电等模拟器）** | 雷电等模拟器常默认使用平板横屏（`width > height`，如 `1280×720`），导致竖屏 ROI 和模板全部失效。`core/device.py` 在竖屏连接时强制拦截横屏，提示切换为手机版 `720×1280` 竖屏后重试。 |
 | **截图方式（血泪坑）** | **必须首选 `RawWithGzip`（~322 ms），兜底 `Default`（~349 ms）**。<br>绝对不要用 `RawByNetcat`：虽快（247 ms），但绿通道会整体爆到 `255`（满值占比 10.6% vs 正常 2.7%），导致模板分数暴跌且 OCR 变脏。健康检查要看 G 相对 R/B 的饱和比例（`g_sat <= 2.0 * max(r_sat, b_sat) + 0.02`），不能单看 `g_sat < 0.05`（亮画面三通道都会 13%~22% 饱和）。 |
 | **MaaFW 死锁坑** | `Job.wait()` 底层无限等待，ADB 断连会永久卡死 Worker。必须改为轮询 `job.done` + 有限睡眠（默认 15s 超时）。 |
 | **MaaFW Agent 坑** | ① `CustomRecognition.analyze` 抛异常会被 MaaFW 当成**已识别（放行）**，必须 `except Exception: return None`；② 回调内调用 `tasker.post_recognition` 会卡死 90s，必须用 `context.run_recognition("Agent_OCR", image, override)`。 |

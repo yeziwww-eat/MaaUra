@@ -59,6 +59,22 @@ class DeviceCoreTests(unittest.TestCase):
         self.assertTrue(health.ok)
         self.assertEqual((health.r_sat, health.g_sat, health.b_sat), (0.2, 0.2, 0.2))
         self.assertFalse(check_frame_health(frame.transpose(1, 0, 2)).ok)
+        mismatch = check_frame_health(np.zeros((1920, 1080, 3), np.uint8))
+        self.assertFalse(mismatch.ok)
+        self.assertEqual(mismatch.reason, '分辨率为 (1080, 1920)，期望 (720, 1280)')
+
+    def test_landscape_stops_before_screencap_fallback(self):
+        for width, height in ((1280, 720), (1600, 900)):
+            with self.subTest(width=width, height=height):
+                frame = np.zeros((height, width, 3), np.uint8)
+                health = check_frame_health(frame)
+                self.assertIs(health.ok, False)
+                self.assertRegex(health.reason, '横屏.*720×1280')
+                self.assertEqual(check_frame_health(frame, expected_resolution=None), health)
+                factory = Mock(return_value=fake_controller(frame))
+                with self.assertRaisesRegex(DeviceConnectionError, '横屏.*720×1280'):
+                    connect_controller(self.config, controller_factory=factory)
+                factory.assert_called_once()
 
     def test_green_pollution_and_exact_limit(self):
         frame = np.zeros((1000, 1, 4), np.uint8)
