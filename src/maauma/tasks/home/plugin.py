@@ -15,14 +15,14 @@ class HomePlugin:
     risk_level = RiskLevel.READ_ONLY
 
     def default_settings(self) -> dict[str, Any]:
-        return dict(enabled=False, max_steps=30, sync_resources=True, auto_launch=True)
+        return dict(enabled=False, max_steps=30, sync_resources=True, auto_launch=True, auto_restart_on_stuck=True)
 
     def validate_settings(self, raw: dict[str, Any]) -> dict[str, Any]:
         defaults = self.default_settings()
-        if not isinstance(raw, dict) or raw.keys() | {'auto_launch'} != defaults.keys():
+        if not isinstance(raw, dict) or raw.keys() | {'auto_launch', 'auto_restart_on_stuck'} != defaults.keys():
             raise ValueError(f'home={raw!r}，期望字段 {tuple(defaults)}')
         raw = defaults | raw
-        for key in ('enabled', 'sync_resources', 'auto_launch'):
+        for key in ('enabled', 'sync_resources', 'auto_launch', 'auto_restart_on_stuck'):
             if type(raw[key]) is not bool:
                 raise ValueError(f'{key}={raw[key]!r}，期望布尔值')
         steps = raw['max_steps']
@@ -35,6 +35,7 @@ class HomePlugin:
             dict(key='enabled', label='启用自动执行', type='bool', help='实机验收后才可自动执行'),
             dict(key='max_steps', label='最大自愈步数', type='int', min=3, max=60, help='达到上限后停手留证'),
             dict(key='auto_launch', label='未启动时自动拉起游戏', type='bool', help='检测到停在模拟器桌面时拉起繁中服客户端'),
+            dict(key='auto_restart_on_stuck', label='画面冻结时重启游戏', type='bool', help='每轮最多重启一次'),
             dict(key='sync_resources', label='到主页后刷新 TP/RP', type='bool', help='只更新成功识别的资源'),
         ]
 

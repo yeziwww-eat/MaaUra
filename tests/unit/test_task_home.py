@@ -85,6 +85,8 @@ class HomeTests(unittest.TestCase):
                               ([None] * 11, ('將使用寶石', '關閉')), ([None] * 11, ('使用道具',))]:
             result = self.simulate(frames, texts)
             self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
+            self.engine.stop_app.assert_not_called()
+            self.engine.start_app.assert_not_called()
             self.engine.tap.assert_not_called()
             self.engine.press_key.assert_not_called()
             self.engine.dump_failure_frames.assert_called_once()
@@ -111,6 +113,26 @@ class HomeTests(unittest.TestCase):
         self.engine.dump_failure_frames.assert_called_once()
         self.engine.tap.assert_not_called()
         self.engine.press_key.assert_not_called()
+
+    def test_frozen_restarts_once(self):
+        result = self.simulate([None] * 44 + [HOME], max_steps=45)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.stop_app.assert_called_once_with(DEFAULT_PACKAGE_NAME)
+        self.engine.start_app.assert_called_once_with(DEFAULT_PACKAGE_NAME)
+        self.engine.tap.assert_not_called()
+        self.engine.press_key.assert_not_called()
+
+    def test_restart_guards(self):
+        result = self.simulate([None] * 30, auto_restart_on_stuck=False)
+        self.assertEqual(result.status, TaskStatus.FAILED)
+        self.engine.stop_app.assert_not_called()
+        self.engine.start_app.assert_not_called()
+        for frames in (['common.gacha'] + [None] * 29, [None] * 22 + ['common.refill_panel']):
+            self.assertEqual(self.simulate(frames).status, TaskStatus.BLOCKED_REDLINE)
+            self.engine.stop_app.assert_not_called()
+            self.engine.start_app.assert_not_called()
+        self.simulate([0] * 22 + [1] * 7 + [HOME])
+        self.engine.stop_app.assert_not_called()
 
     def test_power(self):
         self.assertIs(AwakeGuard, LegacyGuard)
@@ -166,10 +188,13 @@ class HomeTests(unittest.TestCase):
         defaults = plugin.default_settings()
         self.assertEqual(plugin.validate_settings(defaults), defaults)
         legacy = defaults.copy()
+        self.assertTrue(legacy.pop('auto_restart_on_stuck'))
+        self.assertEqual(plugin.validate_settings(legacy), defaults)
+        self.assertEqual({s['key']: s['type'] for s in plugin.settings_schema()}['auto_restart_on_stuck'], 'bool')
         self.assertTrue(legacy.pop('auto_launch'))
         self.assertEqual(plugin.validate_settings(legacy), defaults)
         self.assertEqual(plugin.validate_settings(defaults | {'max_steps': 60})['max_steps'], 60)
         for key, value in [('extra', 1), ('max_steps', 2), ('max_steps', 61), ('max_steps', 3.0),
-                           ('enabled', 1), ('sync_resources', 'false'), ('auto_launch', 1)]:
+                           ('enabled', 1), ('sync_resources', 'false'), ('auto_launch', 1), ('auto_restart_on_stuck', 1)]:
             with self.assertRaisesRegex(ValueError, key):
                 plugin.validate_settings(defaults | {key: value})

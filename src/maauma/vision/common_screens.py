@@ -19,8 +19,12 @@ COMMON_REFILL_CONFIRM = ScreenSpec(
 )
 COMMON_HOME = ScreenSpec(
     "common.home",
-    # 页签楼体有动画；只搜静态字形和下沿，避免礼物盒边框错位命中。
-    anchors=(ScreenAnchor("common/home_tab.png", (315, 1242, 80, 38)),),
+    # 「選擇劇本」底栏仍亮起（0.992），主页中层空载卡死也可能保留页签。
+    # 同帧必须有右侧礼盒；公共模板独立存放，不依赖 daily_gifts 插件资源。
+    anchors=(
+        ScreenAnchor("common/home_tab.png", (315, 1242, 80, 38)),
+        ScreenAnchor("common/home_gift_icon.png", (560, 840, 150, 140)),
+    ),
 )
 
 COMMON_REDLINE_SPECS = (COMMON_GACHA, COMMON_REFILL_PANEL, COMMON_REFILL_CONFIRM)

@@ -20,10 +20,24 @@ class AwakeGuard:
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
 
 
+def _check_delay(name, value):
+    if type(value) not in (int, float) or not 0 <= value < 1:
+        raise ValueError(f'{name}={value!r}，期望 [0, 1) 秒')
+
+
 def launch_game_app(engine, *, package: str = DEFAULT_PACKAGE_NAME, wait_after_s: float = 0.5,
                     sleep_fn: Callable[[float], None] = time.sleep) -> None:
-    if type(wait_after_s) not in (int, float) or not 0 <= wait_after_s < 1:
-        raise ValueError(f'wait_after_s={wait_after_s!r}，期望 [0, 1) 秒')
+    _check_delay('wait_after_s', wait_after_s)
     engine.start_app(package)
     if wait_after_s:
         sleep_fn(wait_after_s)
+
+
+def restart_game_app(engine, *, package: str = DEFAULT_PACKAGE_NAME, wait_after_stop_s: float = 0.5,
+                     wait_after_start_s: float = 0.5, sleep_fn: Callable[[float], None] = time.sleep) -> None:
+    _check_delay('wait_after_stop_s', wait_after_stop_s)
+    _check_delay('wait_after_start_s', wait_after_start_s)
+    engine.stop_app(package)
+    if wait_after_stop_s:
+        sleep_fn(wait_after_stop_s)
+    launch_game_app(engine, package=package, wait_after_s=wait_after_start_s, sleep_fn=sleep_fn)

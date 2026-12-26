@@ -6,6 +6,7 @@ from unittest.mock import Mock, call, patch
 
 from maauma.core.device import DeviceConnectionError
 from maauma.core.paths import ledger_path
+from maauma.runtime import restart_game_app
 from maauma.runtime.context import TaskContext
 from maauma.runtime.ledger import ResourceLedger
 from maauma.runtime.recovery import AwakeGuard, TaskCancelledError, run_with_reconnect_retry
@@ -18,6 +19,17 @@ class RuntimeTests(TestCase):
         self.root = self.enterContext(TemporaryDirectory())
         self.ledger = ResourceLedger(runtime_root=self.root)
         self.start = datetime(2026, 1, 1)
+
+    def test_restart_game_app(self):
+        engine = Mock()
+        for key in ('wait_after_stop_s', 'wait_after_start_s'):
+            for delay in (-.1, 1, True, float('nan'), '0'):
+                with self.assertRaisesRegex(ValueError, key):
+                    restart_game_app(engine, **{key: delay})
+        self.assertEqual(engine.mock_calls, [])
+        restart_game_app(engine, package='test.app', wait_after_stop_s=.2, sleep_fn=engine.sleep)
+        self.assertEqual(engine.mock_calls, [call.stop_app('test.app'), call.sleep(.2),
+                                             call.start_app('test.app'), call.sleep(.5)])
 
     def test_anchors(self):
         ledger, start = self.ledger, self.start

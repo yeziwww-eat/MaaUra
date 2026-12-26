@@ -5,7 +5,7 @@ import numpy as np
 from maauma.core.clock import now_local
 from maauma.core.text_norm import normalize_for_match
 from maauma.runtime.context import TaskContext
-from maauma.runtime.power import launch_game_app
+from maauma.runtime.power import launch_game_app, restart_game_app
 from maauma.tasks._base import TaskResult, TaskStatus
 from maauma.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, LOGIN_SKIP, REDLINES
 from maauma.vision.common_screens import COMMON_GACHA, COMMON_HOME
@@ -68,23 +68,23 @@ def _expected(ctx):
     return tuple(spec for spec in EXPECTED if spec != LOGIN_SKIP)
 
 
+def _finish(ctx, started, status, reason):
+    if status != TaskStatus.SUCCESS:
+        try:
+            ctx.engine.dump_failure_frames(f'home_{status.value}', runtime_root=ctx.runtime_root)
+        except OSError as exc:
+            ctx.log(f'转储失败：{exc}')
+    perf = ctx.navigator.snapshot_perf(started)
+    ctx.log(perf.format_line(ctx.task_id))
+    return ctx.make_result(status, reason, perf=perf)
+
+
 def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monotonic) -> TaskResult:
     engine, nav = ctx.engine, ctx.navigator
     started = nav.reset_perf()
     expected = _expected(ctx)
-
-    def finish(status, reason):
-        if status != TaskStatus.SUCCESS:
-            try:
-                engine.dump_failure_frames(f'home_{status.value}', runtime_root=ctx.runtime_root)
-            except OSError as exc:
-                ctx.log(f'转储失败：{exc}')
-        perf = nav.snapshot_perf(started)
-        ctx.log(perf.format_line(ctx.task_id))
-        return ctx.make_result(status, reason, perf=perf)
-
-    unknown = 0
-    inspected = loading = escaping = launched = False
+    unknown = stagnant = 0
+    inspected = loading = escaping = launched = restarted = False
     for _ in range(ctx.settings['max_steps']):
         ctx.check_cancelled()
         nav.record_step()
@@ -95,18 +95,25 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
             if not unknown:
                 since = monotonic_fn()
             unknown += 1
-            if nav.should_trigger_l3(unknown, monotonic_fn() - since) and (
-                    not inspected or not np.array_equal(frame, last)):
+            # 只累计与已过 L3 安全检查的帧完全相同的连续帧，桌面由自动拉起开关管理。
+            unchanged = inspected and np.array_equal(frame, last)
+            stagnant = stagnant + 1 if unchanged else 0
+            if (stagnant >= 12 and not (escaping or restarted) and action != 'desktop'
+                    and ctx.settings['auto_restart_on_stuck']):
+                restart_game_app(engine, sleep_fn=sleep_fn)
+                restarted = launched = loading = True
+                inspected, stagnant, unknown = False, 0, 0
+            elif not unchanged and nav.should_trigger_l3(unknown, monotonic_fn() - since):
                 inspected, last, unknown = True, frame, 0
                 reason, action = _recover(ctx, frame, starting=loading or launched)
                 if reason:
-                    return finish(TaskStatus.BLOCKED_REDLINE, reason)
+                    return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, reason)
                 loading = action in ('desktop', 'loading', 'advance')
                 if action == 'desktop' and ctx.settings['auto_launch'] and not launched:
                     launch_game_app(engine, sleep_fn=sleep_fn)
                     launched, inspected = True, False
         else:
-            unknown = 0
+            unknown = stagnant = 0
             inspected = loading = False
             sid = hit.screen_id
             if sid == COMMON_GACHA.screen_id:
@@ -116,14 +123,14 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
             elif sid == COMMON_HOME.screen_id:
                 if ctx.settings['sync_resources']:
                     _refresh(ctx, frame)
-                return finish(TaskStatus.SUCCESS, '已回主页')
+                return _finish(ctx, started, TaskStatus.SUCCESS, '已回主页')
             elif sid in (CLOSE.screen_id, BACK.screen_id, LOGIN_SKIP.screen_id):
                 x, y, w, h = hit.matched_roi
                 cy = y + h // 2
                 engine.tap(x + w // 2, cy, asserted_screen=sid, allow_danger_band=DANGER_Y_MIN <= cy <= DANGER_Y_MAX)
             else:
-                return finish(TaskStatus.BLOCKED_REDLINE, f'{sid}：停手询问用户')
+                return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, f'{sid}：停手询问用户')
         sleep_fn(.4 if loading else .15)
     if escaping:
-        return finish(TaskStatus.BLOCKED_REDLINE, '转蛋脱离未确认')
-    return finish(TaskStatus.FAILED, '回主页超过最大步数')
+        return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, '转蛋脱离未确认')
+    return _finish(ctx, started, TaskStatus.FAILED, '回主页超过最大步数')
