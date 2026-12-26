@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 from maaura.core.clock import next_game_month_reset, now_local
 from maaura.runtime.context import TaskContext
-from maaura.tasks._base import TaskStatus as S
+from maaura.tasks._base import RecoveryMode, TaskStatus as S, TaskTier
 from maaura.tasks.monthly_shop import MonthlyShopPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
@@ -98,16 +98,23 @@ class MonthlyShopTest(unittest.TestCase):
                 self.assertEqual(self.engine.tap.call_args.args,(202,918))
 
     def test_verified_gate_and_receipt(self):
+        defaults = self.plugin.default_settings()
+        self.assertIs(defaults['enabled'], False)
+        self.assertIs(defaults['dry_run'], True)
+        self.assertIs(self.plugin.verified, True)
+        self.assertIs(self.plugin.tier, TaskTier.STANDARD)
+        self.assertIs(self.plugin.recovery_mode, RecoveryMode.TRANSACTION_VERIFY)
         self.ctx.settings['dry_run'] = False
-        self.assertFalse(self.plugin.verified)
-        self.assertEqual(self.plugin.run(self.ctx).status,S.SKIPPED)
+        with patch.object(MonthlyShopPlugin, 'verified', False):
+            self.assertEqual(self.plugin.run(self.ctx).status,S.SKIPPED)
+            self.assertEqual(self.engine.tap.call_args.args, (202, 918))
         self.engine.tap.reset_mock()
         self.pages[-1] = {s.RECEIPT:'兌換完畢',s.PAID:'100',(279,710,125,35):'300'}
-        with patch.object(MonthlyShopPlugin,'verified',True):
-            self.assertEqual(self.plugin.run(self.ctx).status,S.SUCCESS)
+        self.assertEqual(self.plugin.run(self.ctx).status,S.SUCCESS)
         self.assertEqual(self.engine.tap.call_args.args,(517,919))
         self.engine.tap.reset_mock()
-        self.assertEqual(self.plugin.run(replace(self.ctx, allow_unverified=True)).status, S.SUCCESS)
+        with patch.object(MonthlyShopPlugin, 'verified', False):
+            self.assertEqual(self.plugin.run(replace(self.ctx, allow_unverified=True)).status, S.SUCCESS)
         self.assertEqual(self.engine.tap.call_args.args,(517,919))
         self.engine.fullscreen_ocr_fallback.assert_not_called()
 

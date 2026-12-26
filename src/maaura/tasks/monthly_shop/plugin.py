@@ -1,12 +1,14 @@
 from maaura.core.clock import game_month_key, next_game_month_reset
-from maaura.tasks._base import RiskLevel, ScheduleDecision
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskTier
 from maaura.tasks.monthly_shop.screens import SHOPS, SPECS
 
 
 class MonthlyShopPlugin:
     id, label = 'monthly_shop', '月度商店'
     help_text = '按月度周期仅使用好友Pt/四叶草/蹄铁等免费代用币兑换白名单转蛋券，绝不花宝石'
-    verified = False
+    verified = True
+    tier = TaskTier.STANDARD
+    recovery_mode = RecoveryMode.TRANSACTION_VERIFY
     risk_level = RiskLevel.FREE_ENERGY
 
     def default_settings(self):
