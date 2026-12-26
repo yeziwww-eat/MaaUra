@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MaaUma · 调度台</title>
+  <link rel="stylesheet" href="./vendor/index.css">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./vendor/vue.global.prod.js"></script>
+  <script defer src="./vendor/index.full.min.js"></script>
+  <script defer src="./api.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+<main id="app" v-cloak>
+  <header>
+    <h1>MaaUma · 调度台</h1>
+    <el-tag :type="online ? 'success' : 'warning'">SSE {{ online ? '已连接' : '连接中' }}</el-tag>
+    <el-button @click="refresh()">刷新</el-button>
+  </header>
+  <template v-if="data">
+    <section class="bar">
+      <label>调度 <el-switch :model-value="data.scheduler.enabled" :disabled="busy"
+        @change="schedule({enabled: $event})"></el-switch></label>
+      <label>轮询（秒） <el-input-number :model-value="data.scheduler.poll_interval_s" :disabled="busy"
+        :min="1" @change="schedule({poll_interval_s: $event})"></el-input-number></label>
+      <span>设备 · {{ data.lease ? data.lease.owner + ' / ' + data.lease.task_id : '空闲' }}</span>
+      <span v-for="k in ['tp','rp']" :key="k">{{ k.toUpperCase() }} 估算 {{ data.ledger[k] ?? '—' }} / {{ data.ledger[k+'_max'] ?? '—' }}</span>
+    </section>
+    <h2>任务插件 · {{ data.plugins.length }}</h2>
+    <div class="grid">
+      <article v-for="p in data.plugins" :key="p.id">
+        <header>
+          <strong>{{ p.label }}</strong>
+          <el-tag :type="p.verified ? 'success' : 'warning'">{{ p.verified ? '已验证' : '未验证 · 运行需确认' }}</el-tag>
+          <el-tag :type="blocked(p) ? 'danger' : 'info'">{{ p.risk_level }}</el-tag>
+        </header>
+        <p>{{ p.help_text }}</p>
+        <p>下次 {{ p.state.next_run ?? '—' }} · 上次 {{ p.state.last_status || '—' }} {{ p.state.last_reason }}</p>
+        <p v-if="blocked(p)" class="danger">仅供查看，禁止运行</p>
+        <el-form label-position="top" :disabled="busy || blocked(p)" @submit.prevent>
+          <el-form-item v-for="f in p.settings_schema" :key="f.key" :label="f.label">
+            <el-switch v-if="f.type === 'bool'" v-model="draft[p.id][f.key]"></el-switch>
+            <el-input-number v-else-if="f.type === 'int'" v-model="draft[p.id][f.key]" :min="f.min" :max="f.max"></el-input-number>
+            <el-select v-else-if="f.type === 'select'" v-model="draft[p.id][f.key]">
+              <el-option v-for="o in f.options" :key="o.value" :label="o.label" :value="o.value"></el-option>
+            </el-select>
+            <el-input v-else-if="f.type === 'str'" v-model="draft[p.id][f.key]"></el-input>
+            <small>{{ f.help }}</small>
+          </el-form-item>
+        </el-form>
+        <footer>
+          <el-button :disabled="busy || blocked(p)" @click="save(p)">保存设置</el-button>
+          <el-button type="primary" :disabled="busy || blocked(p) || !!data.lease || changed(p)" @click="run(p)">手动运行</el-button>
+          <small v-if="changed(p)">运行前请先保存</small>
+        </footer>
+      </article>
+    </div>
+    <h2>最近执行</h2>
+    <el-table :data="data.recent_runs" empty-text="暂无执行记录" stripe>
+      <el-table-column prop="started_at" label="开始时间" width="190"></el-table-column>
+      <el-table-column prop="task_id" label="任务" width="160"></el-table-column>
+      <el-table-column prop="status" label="状态" width="160"></el-table-column>
+      <el-table-column prop="reason" label="原因" min-width="170"></el-table-column>
+      <el-table-column prop="perf_line" label="[perf] 遥测" min-width="320"></el-table-column>
+    </el-table>
+  </template>
+</main>
+</body>
+</html>
