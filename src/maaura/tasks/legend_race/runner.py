@@ -1,6 +1,7 @@
 import re
 
 from maaura.core.clock import next_game_day_reset, now_local
+from maaura.runtime.race_selector import SelectorStatus, select_best_runner
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.legend_race.plugin import LegendRacePlugin
 from maaura.tasks.legend_race.screens import (
@@ -29,6 +30,8 @@ def _guard(ctx, text):
 def _ticket(ctx, page):
     roi = (360, 210, 340, 50) if page.match.screen_id == LEGEND_LIST.screen_id else (330, 956, 360, 54)
     text = ctx.engine.ocr_roi_text(page.frame, roi, only_rec=True)
+    if not text:
+        raise _Skip('免费传奇券不可读')
     _guard(ctx, text)
     if not re.fullmatch(r'(?:今日)?剩[餘余](?:次[數数][:：]?1(?:/1)?|[:：]?1/1)', ''.join(text.split())):
         raise _Skip('免费传奇券不足或无法核验')
@@ -71,7 +74,46 @@ def _hub_target(ctx, page):
     return _locate(items, roi, labels), LEGEND_LIST
 
 
-def _race(ctx, settings, verified):
+def _target(ctx, page, settings, failed):
+    roi = (30, 260, 660, 705)
+    items = [i for i in _items(ctx, page, roi) if i.score >= .9]
+    if settings['mode'] == 'target_name':
+        name = settings['target_name'].strip()
+        if name in failed:
+            raise _Skip('指定赛事已标记跳过')
+        return name, _locate(items, roi, (name,))
+    labels = ('未首通', 'NEW', '可挑戰')
+    rows = []
+    for badge in sorted((i for i in items if i.text.strip() in labels),
+                        key=lambda i: (labels.index(i.text.strip()), i.box[1])):
+        names = {i.text.strip() for i in items if abs(i.box[1]-badge.box[1]) <= 48
+                 and i.text.strip() not in labels and i.text.strip()}
+        if len(names) == 1:
+            rows.append((names.pop(), _locate([badge], roi, labels)))
+    for row in rows:
+        if row[0] not in failed:
+            return row
+    if rows and settings['retry_skipped_on_cycle']:
+        failed.clear()
+        return rows[0]
+    raise _Skip('未找到明确可用的未跳过赛事')
+
+
+def _result(ctx, page, name, failed, payload):
+    text = ctx.engine.ocr_roi_text(page.frame, (50, 110, 620, 390), only_rec=False)
+    _guard(ctx, text or '')
+    text = ''.join(text.split()).upper() if text else ''
+    if re.search(r'LOSE|[敗败]北|(?<!\d)(?:[2-9]|1[0-8])[名着]', text):
+        failed.append(name)
+        message = f'每日传奇竞赛「{name}」跑输，已自动标记下次跳过（可在配置清空重试）'
+        payload.update(lost_target=name, alert=dict(level='warning', message=message))
+    elif not re.search(r'WIN|[勝胜]利|(?<!\d)1[名着]', text):
+        payload['alert'] = dict(level='error', message='每日传奇竞赛胜负不可读，请检查赛果')
+    if 'lost_target' in payload or 'cleared_failed_skip' in payload:
+        payload.update(failed_skip=failed, persist_settings={'failed_skip': ','.join(failed)})
+
+
+def _race(ctx, settings, verified, payload):
     nav = ctx.navigator
     ctx.check_cancelled()
     page = nav.wait_for_screen((DATE_CHANGED, LEGEND_LIST, LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB, COMMON_HOME),
@@ -94,22 +136,30 @@ def _race(ctx, settings, verified):
             pos, target = _hub_target(ctx, page)
             page = tap(pos, target, danger=1090 <= pos[1] <= 1265)
     _ticket(ctx, page)
-    first = settings['mode'] == 'first_new'
-    labels = ('未首通', 'NEW', '可挑戰') if first else (settings['target_name'].strip(),)
-    roi = (30, 260, 660, 705)
-    pos = _locate(_items(ctx, page, roi), roi, labels, first=first)
+    failed = list(dict.fromkeys(n.strip() for n in settings['failed_skip'].split(',') if n.strip()))
+    had_failed = bool(failed)
+    name, pos = _target(ctx, page, settings, failed)
     # 详情与普通每日竞赛共用模板，必须从双锚点传奇列表进入。
     page = tap(pos, LEGEND_ENTRY, LEGEND_SELECT)
     if page.match.screen_id == LEGEND_ENTRY.screen_id:
         _ticket(ctx, page)
-        _authorize(settings, verified)
+        _authorize(settings, verified or ctx.allow_unverified is True)
         roi = (150, 1010, 440, 78)
         pos = _locate(_items(ctx, page, roi), roi, ('出賽', '參賽', '出賽！'))
         page = tap(pos, LEGEND_SELECT, LEGEND_RESULT)
     if page.match.screen_id == LEGEND_SELECT.screen_id:
         _ticket(ctx, page)
-        _authorize(settings, verified)
+        _authorize(settings, verified or ctx.allow_unverified is True)
+        outcome = select_best_runner(ctx, asserted_screen=LEGEND_SELECT.screen_id)
+        if outcome.status != SelectorStatus.SELECTED:
+            payload['alert'] = dict(level='error', message='每日传奇竞赛：'+outcome.reason+'，请检查阵容')
+            return
+        page = nav.wait_for_screen((LEGEND_SELECT,), runtime_root=ctx.runtime_root)
+        _ticket(ctx, page)
         page = tap((360, 1080), LEGEND_RESULT)
+    if had_failed and not failed:
+        payload['cleared_failed_skip'] = True
+    _result(ctx, page, name, failed, payload)
     tap((361, 1182), LEGEND_LIST, COMMON_HOME, danger=True)
 
 
@@ -124,11 +174,14 @@ def run_legend_race(ctx, *, plugin=None):
     plugin = plugin or LegendRacePlugin()
     settings = plugin.validate_settings(ctx.settings)
     start = ctx.navigator.reset_perf()
+    payload = {}
     original = ctx.navigator.redline_specs
     ctx.navigator.redline_specs = tuple(dict.fromkeys((*COMMON_REDLINE_SPECS, *original)))
     try:
-        _race(ctx, settings, plugin.verified)
+        _race(ctx, settings, plugin.verified, payload)
         status, reason = TaskStatus.SUCCESS, '每日传奇竞赛已结束'
+        if 'alert' in payload and payload['alert']['level'] == 'error':
+            status, reason = TaskStatus.NEEDS_REVIEW, payload['alert']['message']
     except _Skip as exc:
         status, reason = TaskStatus.SKIPPED, str(exc)
     except RedlineViolationError as exc:
@@ -140,4 +193,4 @@ def run_legend_race(ctx, *, plugin=None):
     perf = ctx.navigator.snapshot_perf(start)
     ctx.log(perf.format_line(ctx.task_id))
     reset = next_game_day_reset(now_local()) if status in (TaskStatus.SUCCESS, TaskStatus.SKIPPED) else None
-    return TaskResult(status, reason, reset, perf=perf)
+    return TaskResult(status, reason, reset, perf=perf, payload=payload)

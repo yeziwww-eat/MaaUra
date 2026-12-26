@@ -1,5 +1,13 @@
-from maaura.tasks._base import RiskLevel, ScheduleDecision
+from maaura.tasks._base import RecoveryMode, TaskTier, RiskLevel, ScheduleDecision
 from maaura.tasks.daily_race.screens import SCREENS
+
+
+DIFFICULTIES = ('extreme', 'very_hard', 'hard', 'normal')
+
+
+def downgrade_difficulty(current: str) -> str | None:
+    index = DIFFICULTIES.index(current) + 1
+    return DIFFICULTIES[index] if index < len(DIFFICULTIES) else None
 
 
 class DailyRacePlugin:
@@ -7,6 +15,8 @@ class DailyRacePlugin:
     label = '每日竞赛'
     help_text = '仅使用免费每日竞赛券（自动批量挑战，绝不花宝石买票，遇到限时特卖自动取消）'
     verified = False
+    tier = TaskTier.STANDARD
+    recovery_mode = RecoveryMode.SESSION_REENTER
     risk_level = RiskLevel.FREE_ENERGY
 
     def default_settings(self):
@@ -18,7 +28,7 @@ class DailyRacePlugin:
                 dict(key='event', label='赛事', type='select', options=[
                     dict(value='moon', label='月光'), dict(value='jupiter', label='木星')]),
                 dict(key='difficulty', label='难度', type='select', options=[
-                    dict(value='extreme', label='EXTREME'), dict(value='very_hard', label='VERY HARD')])]
+                    dict(value=d, label=d.replace('_', ' ').upper()) for d in DIFFICULTIES])]
 
     def validate_settings(self, raw):
         defaults = self.default_settings()

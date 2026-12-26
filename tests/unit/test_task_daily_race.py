@@ -3,6 +3,9 @@ from datetime import datetime
 from unittest.mock import Mock, patch
 
 from maaura.runtime.context import TaskContext
+from maaura.runtime.race_selector import SelectionOutcome, SelectorStatus
+from maaura.vision.ocr import OcrItem
+from maaura.tasks.daily_race.plugin import DIFFICULTIES, downgrade_difficulty
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.daily_race import DailyRacePlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
@@ -10,15 +13,18 @@ from maaura.vision.matcher import MatchResult
 from maaura.vision.navigator import Navigator
 
 PATH = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB, s.DAILY_EVENTS, s.DAILY_DIFFICULTY,
-        s.DAILY_ENTRY, s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)
+        s.DAILY_ENTRY, s.DAILY_SELECT, s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)
 RESET = datetime(2026, 12, 27, 5)
 
 
 class DailyRaceTest(unittest.TestCase):
-    def play(self, frames=PATH, tickets=('3', '3'), verified=False, entry='一併參賽', button=False, **settings):
+    def play(self, frames=PATH, tickets=('3', '3'), verified=False, entry='一併參賽', button=False,
+             manual=False, result='WIN', selected=SelectorStatus.SELECTED, **settings):
         plugin = DailyRacePlugin()
         engine = self.engine = Mock()
         engine.capture.side_effect = frames
+        engine.ocr_roi.side_effect = lambda frame, roi, **kw: (OcrItem(
+            result if roi == s.SUMMARY_RANKS else settings['difficulty'].upper(), .99, (90, 1010, 100, 25)),)
         engine.ocr_roi_text.side_effect = (*tickets, '確認') if button else (entry, *tickets, '確認')
         self.clicks = []
         engine.tap.side_effect = lambda x, y, **kw: self.clicks.append((x, y))
@@ -34,8 +40,9 @@ class DailyRaceTest(unittest.TestCase):
         engine.match.side_effect = match
         engine.perf.fullscreen_ocr_calls = 0
         nav = Navigator(engine, redline_specs=COMMON_REDLINE_SPECS, sleep_fn=lambda _: None)
-        ctx = TaskContext(plugin.id, plugin.default_settings() | settings, engine, nav, None)
-        with patch.object(DailyRacePlugin, 'verified', verified), patch('maaura.tasks.daily_race.runner.now_local',
+        ctx = TaskContext(plugin.id, plugin.default_settings() | settings, engine, nav, None, allow_unverified=manual)
+        selector = patch('maaura.tasks.daily_race.runner.select_best_runner', return_value=SelectionOutcome(selected, None))
+        with selector as self.select, patch.object(DailyRacePlugin, 'verified', verified), patch('maaura.tasks.daily_race.runner.now_local',
                                                              return_value=datetime(2026, 12, 26, 12)):
             return plugin.run(ctx)
 
@@ -96,6 +103,20 @@ class DailyRaceTest(unittest.TestCase):
         self.engine.dump_failure_frames.assert_called_once()
         self.assertEqual(len(self.clicks), 7)
 
+    def test_degrade(self):
+        self.assertEqual(DIFFICULTIES, ('extreme', 'very_hard', 'hard', 'normal'))
+        for d, lower in zip(DIFFICULTIES, (*DIFFICULTIES[1:], None)):
+            self.assertEqual(downgrade_difficulty(d), lower)
+            result = self.play((*PATH, s.DAILY_SUMMARY, COMMON_HOME), manual=True, enabled=True,
+                               dry_run=False, difficulty=d, result='第2名')
+            self.select.assert_called_once()
+            self.assertEqual(result.status, Status.SUCCESS if lower else Status.NEEDS_REVIEW)
+            self.assertEqual(result.payload['alert']['level'], 'warning' if lower else 'error')
+            if lower:
+                self.assertEqual(result.payload['persist_settings'], {'difficulty': lower})
+        result = self.play(selected=SelectorStatus.NO_QUALIFIED_RUNNER)
+        self.assertEqual((result.status, result.payload['alert']['level']), (Status.NEEDS_REVIEW, 'error'))
+
     def test_schema(self):
         plugin = DailyRacePlugin()
         raw = plugin.default_settings()
@@ -103,6 +124,6 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual({f['key']: f['type'] for f in plugin.settings_schema()},
                          dict(enabled='bool', dry_run='bool', event='select', difficulty='select'))
         for bad in [None, {}, raw | dict(enabled=1), raw | dict(dry_run='false'), raw | dict(extra=True),
-                    raw | dict(event='mars'), raw | dict(difficulty='hard')]:
+                    raw | dict(event='mars'), raw | dict(difficulty='easy')]:
             with self.assertRaises(ValueError):
                 plugin.validate_settings(bad)

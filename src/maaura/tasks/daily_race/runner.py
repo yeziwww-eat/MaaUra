@@ -5,7 +5,8 @@ from maaura.core.clock import next_game_day_reset, now_local
 from maaura.core.text_norm import normalize_for_match
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.daily_race import screens as s
-from maaura.tasks.daily_race.plugin import DailyRacePlugin
+from maaura.runtime.race_selector import SelectorStatus, select_best_runner
+from maaura.tasks.daily_race.plugin import DailyRacePlugin, downgrade_difficulty
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.navigator import NavigationTimeoutError, Navigator
 from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard
@@ -37,7 +38,7 @@ def _tickets(ctx, frame, settings, plugin):
         return Status.SKIPPED, '免费票不足或票数不可读'
     if settings['dry_run']:
         return Status.SKIPPED, 'dry_run 拦截：已核验每日免费票，参赛确认前停手'
-    if plugin.verified is not True or settings['enabled'] is not True:
+    if not settings['enabled'] or not (plugin.verified is True or ctx.allow_unverified is True):
         return Status.SKIPPED, '插件未验证或未启用'
     if _read(ctx, frame, FINAL_BUTTON) not in ('OK', '確認', '參賽', '一併參賽'):
         return Status.NEEDS_REVIEW, '未核实参赛按钮'
@@ -55,15 +56,35 @@ def _entry_button(ctx, frame):
         return s.center(ENTRY_BUTTON)
 
 
-def _navigate(ctx, nav, settings, plugin):
+def _items(ctx, frame, roi):
+    items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
+    verdict = check_spend_guard(' '.join(i.text for i in items))
+    if verdict.blocked:
+        raise RedlineViolationError(verdict)
+    return [i for i in items if i.score >= .9]
+
+
+def _summary(ctx, frame, difficulty, payload):
+    loss = r'LOSE|[敗败]北|未[達达]成第1名|(?<!\d)(?:[2-9]|1[0-8])[名着]'
+    if not any(re.search(loss, ''.join(i.text.split()), re.I) for i in _items(ctx, frame, s.SUMMARY_RANKS)):
+        return
+    lower = downgrade_difficulty(difficulty)
+    if lower:
+        message = f'每日竞赛 {difficulty.upper()} 跑输，已自动降级为 {lower.upper()} 继续挂机（可随时在配置改回）'
+        payload.update(downgraded_from=difficulty, downgraded_to=lower, persist_settings={'difficulty': lower})
+    else:
+        message = '每日竞赛 NORMAL 跑输，请检查阵容'
+    payload['alert'] = dict(level='warning' if lower else 'error', message=message)
+
+
+def _route(settings):
     difficulty = s.DAILY_DIFFICULTY
     extreme, hard = difficulty.alternatives
-    if settings['difficulty'] == 'very_hard':
+    if settings['difficulty'] != 'extreme':
         difficulty = replace(difficulty, anchors=(hard,), alternatives=())
     else:
         difficulty = replace(difficulty, alternatives=(extreme,))
     event = s.DAILY_EVENTS.anchors[int(settings['event'] == 'jupiter')]
-    targets = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB)
     transitions = {COMMON_HOME: ((545, 1215), (s.RACE_HUB,)),
                    s.RACE_HUB: (None, (s.DAILY_HUB, s.DAILY_EVENTS)),
                    s.DAILY_HUB: (None, (s.DAILY_EVENTS,)),
@@ -73,6 +94,12 @@ def _navigate(ctx, nav, settings, plugin):
                    s.DAILY_SELECT: (None, (s.DAILY_BATCH_CONFIRM,)),
                    s.DAILY_BATCH_CONFIRM: (s.center(FINAL_BUTTON), (s.DAILY_SUMMARY,)),
                    s.DAILY_SUMMARY: (None, (s.DAILY_EVENTS, s.DAILY_HUB, COMMON_HOME))}
+    return difficulty, transitions
+
+
+def _navigate(ctx, nav, settings, plugin, payload):
+    difficulty, transitions = _route(settings)
+    targets = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB)
     settled = False
     ctx.check_cancelled()
     hit = nav.wait_for_screen((*POPUPS, *targets), runtime_root=ctx.runtime_root)
@@ -82,6 +109,8 @@ def _navigate(ctx, nav, settings, plugin):
             pos = s.center(current.anchors[-1].roi)
         elif settled:
             if current == COMMON_HOME:
+                if 'alert' in payload and payload['alert']['level'] == 'error':
+                    return Status.NEEDS_REVIEW, payload['alert']['message']
                 return Status.SUCCESS, '每日竞赛已结算并回主页'
             pos, targets = (355, 1215), (COMMON_HOME,)
         else:
@@ -90,11 +119,26 @@ def _navigate(ctx, nav, settings, plugin):
                     return stop
             settled = current == s.DAILY_SUMMARY
             pos, targets = transitions[current]
-            if current == s.DAILY_ENTRY:
+            if current == difficulty and settings['difficulty'] in ('hard', 'normal'):
+                hits = [s.center(i.box) for i in _items(ctx, hit.frame, s.LOWER_ROWS)
+                        if i.text.strip().lower() == settings['difficulty']]
+                if len(hits) != 1 or not (50 <= hits[0][0] < 260 and 929 <= hits[0][1] < 1189):
+                    return Status.NEEDS_REVIEW, '未核实难度按钮'
+                pos = hits[0]
+            elif current == s.DAILY_SELECT:
+                outcome = select_best_runner(ctx, asserted_screen=current.screen_id)
+                if outcome.status != SelectorStatus.SELECTED:
+                    payload['alert'] = dict(level='error', message='每日竞赛：'+outcome.reason+'，请检查阵容')
+                    return Status.NEEDS_REVIEW, outcome.reason
+                nav.wait_for_screen((current,), runtime_root=ctx.runtime_root)
+                pos = s.center(current.anchors[-1].roi)
+            elif current == s.DAILY_ENTRY:
                 pos = _entry_button(ctx, hit.frame)
                 if not pos:
                     return Status.NEEDS_REVIEW, '未核实竞赛详情按钮'
             elif not pos:
+                if settled:
+                    _summary(ctx, hit.frame, settings['difficulty'], payload)
                 pos = s.center(hit.match.matched_roi if current == difficulty else current.anchors[-1].roi)
         ctx.check_cancelled()
         expected = tuple(t for t in (*POPUPS, *targets) if t != current)
@@ -111,9 +155,10 @@ def run_daily_race(ctx):
     if not set(COMMON_REDLINE_SPECS).issubset(nav.redline_specs):
         nav = Navigator(ctx.engine, redline_specs=(*COMMON_REDLINE_SPECS, *nav.redline_specs))
     started = nav.reset_perf()
+    payload = {}
     try:
         try:
-            status, reason = _navigate(ctx, nav, settings, plugin)
+            status, reason = _navigate(ctx, nav, settings, plugin, payload)
         except NavigationTimeoutError as exc:
             frame = ctx.engine.capture(tag='daily_race_unknown')
             red = ctx.engine.match(frame, (), redline_specs=nav.redline_specs)
@@ -131,4 +176,4 @@ def run_daily_race(ctx):
     perf = nav.snapshot_perf(started)
     ctx.log(perf.format_line(plugin.id))
     reset = next_game_day_reset(now_local()) if status in (Status.SUCCESS, Status.SKIPPED) else None
-    return ctx.make_result(status, reason, next_run=reset, perf=perf)
+    return ctx.make_result(status, reason, next_run=reset, perf=perf, payload=payload)

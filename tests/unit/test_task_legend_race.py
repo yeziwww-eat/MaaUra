@@ -1,9 +1,11 @@
 import unittest
 import numpy as np
 from datetime import datetime
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 from maaura.runtime.context import TaskContext
+from maaura.runtime.race_selector import SelectionOutcome, SelectorStatus
 from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.legend_race import LegendRacePlugin
 from maaura.tasks.legend_race.screens import DAILY_CARD, LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB
@@ -19,6 +21,8 @@ class LegendRaceTests(unittest.TestCase):
     def setUp(self):
         self.plugin = LegendRacePlugin()
         self.engine = Mock(perf=PerfCounter())
+        self.select = self.enterContext(patch('maaura.tasks.legend_race.runner.select_best_runner',
+                                             return_value=SelectionOutcome(SelectorStatus.SELECTED, None)))
         self.engine.match.side_effect = self.match
         self.engine.ocr_roi_text.return_value = '剩餘 1/1'
         self.engine.ocr_roi.side_effect = [
@@ -95,8 +99,8 @@ class LegendRaceTests(unittest.TestCase):
 
     def finish(self, target, **settings):
         with patch.object(self.plugin, 'verified', True):
-            self.engine.ocr_roi_text.return_value = '今日剩餘次數 1'
-            result = self.play(LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_RESULT, LEGEND_LIST,
+            self.engine.ocr_roi_text.side_effect = ['今日剩餘次數 1']*4 + ['WIN']
+            result = self.play(LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT, LEGEND_RESULT, LEGEND_LIST,
                                enabled=True, dry_run=False, **settings)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list],
@@ -148,16 +152,45 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(self.engine.tap.call_count, 1)
         self.engine.dump_failure_frames.assert_called_once()
 
+    def test_rotation(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        rows = tuple(OcrItem(t, .99, (x, y, 80, 30)) for y, n in [(300, '皇帝'), (500, '美浦波旁')]
+                     for x, t in [(80, 'NEW'), (200, n)])
+        for failed, y, result in [('', 315, 'LOSE'), ('皇帝', 515, '第2名'), ('皇帝,美浦波旁', 315, '1着')]:
+            self.engine.ocr_roi.side_effect = [rows]
+            self.engine.ocr_roi_text.side_effect = ['剩餘 1/1']*3 + [result]
+            r = self.play(LEGEND_LIST, LEGEND_SELECT, LEGEND_SELECT, LEGEND_RESULT, LEGEND_LIST,
+                          enabled=True, dry_run=False, failed_skip=failed)
+            self.assertEqual(self.engine.tap.call_args_list[-3].args, (120, y))
+            self.assertEqual(r.status, TaskStatus.SUCCESS)
+            if result == '1着':
+                self.assertTrue(r.payload['cleared_failed_skip'])
+                self.assertEqual(r.payload['persist_settings']['failed_skip'], '')
+            else:
+                self.assertEqual(r.payload['alert']['level'], 'warning')
+                self.assertEqual(r.payload['persist_settings']['failed_skip'], '皇帝,美浦波旁' if failed else '皇帝')
+        self.assertEqual(self.select.call_count, 3)
+
+    def test_no_runner(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        self.select.return_value = SelectionOutcome(SelectorStatus.NO_QUALIFIED_RUNNER, None)
+        r = self.play(LEGEND_LIST, LEGEND_SELECT, enabled=True, dry_run=False)
+        self.assertEqual((r.status, r.payload['alert']['level']), (TaskStatus.NEEDS_REVIEW, 'error'))
+
     def test_settings(self):
         p = self.plugin
         self.assertIsInstance(p, TaskPlugin)
         self.assertIs(p.verified, False)
-        self.assertEqual(p.default_settings(), dict(enabled=False, dry_run=True, mode='first_new', target_name=''))
+        old = dict(enabled=False, dry_run=True, mode='first_new', target_name='')
+        self.assertEqual(p.default_settings(), old | dict(failed_skip='', retry_skipped_on_cycle=True))
+        self.assertEqual(p.validate_settings(old), p.default_settings())
         schema = p.settings_schema()
         self.assertEqual({f['key']: f['type'] for f in schema},
-                         dict(enabled='bool', dry_run='bool', mode='select', target_name='str'))
+                         dict(enabled='bool', dry_run='bool', mode='select', target_name='str',
+                              failed_skip='str', retry_skipped_on_cycle='bool'))
         self.assertEqual([o['value'] for o in schema[2]['options']], ['first_new', 'target_name'])
         for bad in (dict(mode='target_name'), dict(mode='target_name', target_name=' '), dict(mode='x'),
-                    dict(enabled=1), dict(dry_run=0), dict(target_name=None), dict(extra=True)):
+                    dict(enabled=1), dict(dry_run=0), dict(target_name=None), dict(extra=True),
+                    dict(failed_skip=[]), dict(retry_skipped_on_cycle=1)):
             with self.assertRaises(ValueError):
                 p.validate_settings(p.default_settings() | bad)

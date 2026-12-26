@@ -1,4 +1,4 @@
-from maaura.tasks._base import RiskLevel, ScheduleDecision, TaskPlugin
+from maaura.tasks._base import RecoveryMode, TaskTier, RiskLevel, ScheduleDecision, TaskPlugin
 from maaura.tasks.legend_race.screens import SCREENS
 
 
@@ -7,13 +7,18 @@ class LegendRacePlugin(TaskPlugin):
     label = '每日传奇竞赛'
     help_text = '仅使用免费每日传奇竞赛券，支持优先首个或按名称定向挑战'
     verified = False
+    tier = TaskTier.STANDARD
+    recovery_mode = RecoveryMode.SESSION_REENTER
     risk_level = RiskLevel.FREE_ENERGY
 
     def default_settings(self):
-        return dict(enabled=False, dry_run=True, mode='first_new', target_name='')
+        return dict(enabled=False, dry_run=True, mode='first_new', target_name='',
+                    failed_skip='', retry_skipped_on_cycle=True)
 
     def validate_settings(self, raw):
         defaults = self.default_settings()
+        if isinstance(raw, dict):
+            raw = {k: defaults[k] for k in ('failed_skip', 'retry_skipped_on_cycle')} | raw
         if not isinstance(raw, dict) or raw.keys() != defaults.keys():
             raise ValueError(f'legend_race={raw!r}，期望字段 {tuple(defaults)}')
         for key, value in defaults.items():
@@ -30,7 +35,9 @@ class LegendRacePlugin(TaskPlugin):
                 dict(key='dry_run', type='bool', label='演练', help='出赛确认前停手'),
                 dict(key='mode', type='select', label='挑战模式', help='仅查找当前可见列表', options=[
                     dict(value='first_new', label='优先未首通'), dict(value='target_name', label='指定名称')]),
-                dict(key='target_name', type='str', label='目标名称', help='指定名称时须精确匹配')]
+                dict(key='target_name', type='str', label='目标名称', help='指定名称时须精确匹配'),
+                {'key': 'failed_skip', 'type': 'str', 'label': '败北自动跳过清单（清空即可立即重试）', 'help': '英文逗号分隔'},
+                {'key': 'retry_skipped_on_cycle', 'type': 'bool', 'label': '轮换结束后重试', 'help': '清空跳过清单'}]
 
     def screens(self):
         return SCREENS

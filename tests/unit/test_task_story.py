@@ -5,6 +5,7 @@ import numpy as np
 
 from maaura.core.clock import next_game_day_reset, now_local
 from maaura.runtime.context import TaskContext
+from maaura.runtime.race_selector import SelectionOutcome, SelectorStatus
 from maaura.tasks._base import TaskPlugin, TaskStatus as Status
 from maaura.tasks.story import StoryPlugin, screens as s
 from maaura.vision.common_screens import COMMON_GACHA, COMMON_REDLINE_SPECS
@@ -44,6 +45,8 @@ class StoryTests(unittest.TestCase):
 
         def read(frame, roi, *, only_rec):
             self.engine.perf.count_ocr(False)
+            if isinstance(self.text, dict):
+                return (OcrItem(self.text[roi], .99, roi),) if roi in self.text else ()
             if only_rec:
                 score = .64 if '低' in self.text else .65
                 return tuple(OcrItem(t, score if t.startswith('跳') else .99, roi)
@@ -131,6 +134,31 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(self.replay((s.CONNECTION_LOST, '')).status, Status.NEEDS_REVIEW)
         self.engine.dump_failure_frames.assert_called_once()
         self.assertEqual(self.taps, [(360, 436)]*6)
+
+    @patch('maaura.tasks.story.runner.select_best_runner')
+    def test_ex(self, select):
+        detail = {s.EX_TITLE: '競賽詳情', s.EX_NAME: 'EX 練習賽', s.EX_TRACK: '草地 一哩',
+                  s.EX_REQUIREMENT: '第2話開放條件：第1名', s.EX_ENTRY: '參賽'}
+        choose = (None, {s.EX_SELECT: '篩選', s.EX_DECIDE: '決定'})
+        finish = {s.EX_TITLE: '競賽結果', s.EX_RESULT: '第2名', s.EX_CLOSE: '結束'}
+        self.assertEqual(self.replay(LIST, (None, detail)).status, Status.SKIPPED)
+        select.assert_not_called()
+        self.cfg.update(enabled=True, dry_run=False, mute_voice=False)
+        select.return_value = SelectionOutcome(SelectorStatus.NO_QUALIFIED_RUNNER, None)
+        r = self.replay(LIST, (None, detail), choose, allow_unverified=True)
+        self.assertEqual((r.status, r.payload['alert']['level']), (Status.NEEDS_REVIEW, 'error'))
+        select.return_value = SelectionOutcome(SelectorStatus.SELECTED, None)
+        for threshold, rank in [('第1名', 1), ('前3名', 3), ('第3名以內', 3)]:
+            detail[s.EX_REQUIREMENT] = '第2話開放條件：'+threshold
+            r = self.replay(LIST, (None, detail), choose, choose, (None, {**finish, s.EX_RESULT: '第4名'}),
+                            allow_unverified=True)
+            self.assertEqual((r.status, r.payload['alert']['level']), (Status.NEEDS_REVIEW, 'error'))
+            self.assertEqual((r.payload['required_rank'], r.payload['actual_rank']), (rank, 4))
+        r = self.replay(LIST, (None, detail), choose, choose, (None, {s.EX_VIEW: '觀看結果'}), (None, finish),
+                        (s.EPISODES_LIST, 'NEW 第二話'), PLAY, PLAYER, MENU, REWARD, LIST, allow_unverified=True)
+        self.assertEqual(r.status, Status.SUCCESS)
+        self.assertIn((518, 834), self.taps)
+        self.assertEqual(select.call_args.kwargs['asserted_screen'], 'story.ex_select')
 
     def test_schema(self):
         self.assertIsInstance(self.plugin, TaskPlugin)

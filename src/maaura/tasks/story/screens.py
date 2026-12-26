@@ -1,6 +1,19 @@
 from maaura.tasks._base import ScreenAnchor, ScreenSpec
 
 
+EX_TITLE = (225, 25, 270, 85)
+EX_NAME = (40, 110, 640, 200)
+EX_REQUIREMENT = (36, 310, 648, 650)
+EX_TRACK = (30, 90, 660, 260)
+EX_ENTRY = (400, 1120, 250, 110)
+EX_CANCEL = (60, 1120, 250, 110)
+EX_SELECT = (20, 70, 680, 100)
+EX_DECIDE = (220, 1040, 280, 72)
+EX_VIEW = (340, 1000, 350, 230)
+EX_RESULT = (40, 110, 640, 480)
+EX_CLOSE = (220, 1120, 280, 100)
+
+
 def _anchor(name, x, y, w, h):
     return ScreenAnchor(f'story/{name}.png', (x-6, y-6, w+12, h+12), 0.92)
 

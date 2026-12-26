@@ -1,4 +1,4 @@
-from maaura.tasks._base import RiskLevel, ScheduleDecision
+from maaura.tasks._base import RecoveryMode, TaskTier, RiskLevel, ScheduleDecision
 from maaura.tasks.story.screens import SCREENS
 
 
@@ -7,6 +7,8 @@ class StoryPlugin:
     label = '剧情阅读与领奖'
     help_text = '零消耗：自动阅读已解锁的免费主线/角色剧情并跳过领取首读宝石奖励，绝不付费解锁'
     verified = False
+    tier = TaskTier.CORE_SAFE
+    recovery_mode = RecoveryMode.SESSION_REENTER
     risk_level = RiskLevel.READ_ONLY
 
     def default_settings(self):
