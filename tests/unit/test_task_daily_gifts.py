@@ -47,7 +47,9 @@ class DailyGiftsTests(TestCase):
         return result
 
     def test_home_icon_search_contains_live_bounds(self):
-        for spec, bounds in ((GIFT_ICON, (626, 892, 36, 42)), (MISSION_ICON, (629, 802, 38, 43))):
+        for spec, bounds in ((GIFT_ICON, (626, 892, 36, 42)), (MISSION_ICON, (629, 802, 38, 43)),
+                             (MISSION_BACK, (12, 1040, 140, 66)),
+                             (GIFT_RESULT_CLOSE, (218, 1138, 282, 84))):
             with self.subTest(screen=spec.screen_id):
                 x, y, w, h = spec.anchors[0].roi
                 left, top, width, height = bounds

@@ -19,7 +19,8 @@ COMMON_REFILL_CONFIRM = ScreenSpec(
 )
 COMMON_HOME = ScreenSpec(
     "common.home",
-    anchors=(ScreenAnchor("common/home_tab.png", (240, 1160, 240, 120)),),
+    # 页签楼体有动画；只搜静态字形和下沿，避免礼物盒边框错位命中。
+    anchors=(ScreenAnchor("common/home_tab.png", (315, 1242, 80, 38)),),
 )
 
 COMMON_REDLINE_SPECS = (COMMON_GACHA, COMMON_REFILL_PANEL, COMMON_REFILL_CONFIRM)

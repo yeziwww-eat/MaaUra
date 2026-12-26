@@ -17,7 +17,7 @@ class CommonScreensTest(unittest.TestCase):
             (COMMON_GACHA, "common.gacha", "common/gacha_banner.png", (0, 0, 260, 78)),
             (COMMON_REFILL_PANEL, "common.refill_panel", "common/refill_panel.png", (128, 126, 110, 96)),
             (COMMON_REFILL_CONFIRM, "common.refill_confirm", "common/refill_confirm.png", (40, 845, 650, 110)),
-            (COMMON_HOME, "common.home", "common/home_tab.png", (240, 1160, 240, 120)),
+            (COMMON_HOME, "common.home", "common/home_tab.png", (315, 1242, 80, 38)),
         )
         for spec, screen_id, template, roi in cases:
             with self.subTest(screen_id=screen_id):

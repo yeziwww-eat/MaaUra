@@ -8,6 +8,7 @@ from maauma.runtime.recovery import AwakeGuard as LegacyGuard
 from maauma.tasks._base import TaskPlugin, TaskStatus
 from maauma.tasks.home import HomePlugin
 from maauma.tasks.home.runner import run_home
+from maauma.tasks.home.screens import BACK
 from maauma.vision.common_screens import COMMON_REDLINE_SPECS
 from maauma.vision.engine import PerfCounter
 from maauma.vision.matcher import MatchResult
@@ -64,6 +65,11 @@ class HomeTests(unittest.TestCase):
         self.simulate([HOME], tp=None)
         self.ledger.observe_tp.assert_not_called()
         self.ledger.observe_rp.assert_called_once()
+
+    def test_back_contains_live_mission_button(self):
+        x, y, w, h = BACK.anchors[0].roi
+        self.assertTrue(x <= 12 and x + w >= 152)
+        self.assertTrue(y <= 1040 and y + h >= 1106)
 
     def test_buttons(self):
         ids = ['home.close_white', 'home.back']

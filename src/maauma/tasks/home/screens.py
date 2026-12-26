@@ -9,7 +9,7 @@ CLOSE = ScreenSpec('home.close_white', (
     ScreenAnchor('home/common_btn_close_white.png', (195, 765, 330, 135), .95),
 ), alternatives=(ScreenAnchor('home/common_btn_close_white.png', (195, 1100, 330, 150), .95),))
 BACK = ScreenSpec('home.back', (
-    ScreenAnchor('home/common_btn_back.png', (0, 1110, 175, 125)),
+    ScreenAnchor('home/common_btn_back.png', (0, 1025, 175, 210)),
 ), alternatives=(ScreenAnchor('home/common_btn_back.png', (0, 0, 175, 105)),))
 LOGIN_SKIP = ScreenSpec('home.login_skip', (
     ScreenAnchor('home/login_reward_skip.png', (560, 1080, 160, 170), .96),))
