@@ -10,7 +10,12 @@ from __future__ import annotations
 from maauma.tasks._base import TaskPlugin
 from maauma.tasks.arena import ArenaPlugin
 from maauma.tasks.daily_gifts import DailyGiftsPlugin
+from maauma.tasks.daily_race import DailyRacePlugin
 from maauma.tasks.home import HomePlugin
+from maauma.tasks.legend_race import LegendRacePlugin
+from maauma.tasks.monthly_shop import MonthlyShopPlugin
+from maauma.tasks.nationwide_tour import NationwideTourPlugin
+from maauma.tasks.story import StoryPlugin
 from maauma.tasks.train import TrainPlugin
 
 _PLUGINS: tuple[TaskPlugin, ...] = (
@@ -18,6 +23,11 @@ _PLUGINS: tuple[TaskPlugin, ...] = (
     DailyGiftsPlugin(),
     TrainPlugin(),
     ArenaPlugin(),
+    DailyRacePlugin(),
+    LegendRacePlugin(),
+    MonthlyShopPlugin(),
+    NationwideTourPlugin(),
+    StoryPlugin(),
 )
 
 

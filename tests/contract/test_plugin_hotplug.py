@@ -11,7 +11,7 @@ from maauma.webui.server import WebUIServer
 
 
 class PluginHotplugTests(unittest.TestCase):
-    def test_removal_archives_settings_and_state_without_affecting_home(self):
+    def test_removal_archives_settings_and_state_without_affecting_others(self):
         for plugin in list_plugins():
             with self.subTest(removed=plugin.id):
                 self.check_removal(plugin.id)
@@ -29,6 +29,7 @@ class PluginHotplugTests(unittest.TestCase):
             before = json.loads(old.path.read_text(encoding='utf-8'))
 
             remaining = tuple(p for p in list_plugins() if p.id != removed)
+            self.assertEqual(len(remaining), 8)
             api = WebApi(runtime_root=root, plugins=remaining)
             api.store.load()
             after = json.loads(old.path.read_text(encoding='utf-8'))
@@ -42,7 +43,8 @@ class PluginHotplugTests(unittest.TestCase):
                     self.assertEqual(response.status, 200)
                     state = json.load(response)
                 self.assertEqual([p['id'] for p in state['plugins']], [p.id for p in remaining])
-                for plugin in state['plugins']:
+                for plugin, expected in zip(state['plugins'], remaining, strict=True):
+                    self.assertEqual(plugin['settings_schema'], expected.settings_schema())
                     self.assertEqual(plugin['settings'], before['tasks'][plugin['id']])
                     self.assertEqual(plugin['state'], before['task_states'][plugin['id']])
             finally:

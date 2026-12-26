@@ -52,8 +52,22 @@ class HygieneGateTests(unittest.TestCase):
             self.assertIn("WORKSPACE_TRASH", rules)
             self.assertIn("AST_EXEC_TEST", rules)
 
+    def test_registry_order_and_safe_defaults(self) -> None:
+        self.assertEqual(plugin_ids(), (
+            'home', 'daily_gifts', 'train', 'arena', 'daily_race',
+            'legend_race', 'monthly_shop', 'nationwide_tour', 'story',
+        ))
+        for task_id in plugin_ids():
+            with self.subTest(task_id=task_id):
+                plugin = get_plugin(task_id)
+                verified = task_id in ('home', 'daily_gifts')
+                self.assertIs(plugin.verified, verified)
+                if not verified:
+                    settings = plugin.default_settings()
+                    self.assertIs(settings['enabled'], False)
+                    self.assertIs(settings['dry_run'], True)
+
     def test_registry_fails_fast_on_unknown_plugin(self) -> None:
-        self.assertEqual(plugin_ids(), ('home', 'daily_gifts', 'train', 'arena'))
         with self.assertRaises(KeyError):
             get_plugin("nonexistent")
 
