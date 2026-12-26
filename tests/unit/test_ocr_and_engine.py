@@ -61,15 +61,37 @@ class VisionTests(unittest.TestCase):
 
     def test_resources(self):
         self.result.side_effect = [Mock(all_results=[OcrItem(t, 1, (0, 0, 1, 1))])
-                                   for t in ('量利05:1826/100', '11/100', '3/5', '', '', '')] + [None, object()]
+                                   for t in ('量利05:1826/100', '11/100', '3/5', '', '', '', '')] + [None, object()]
         self.assertEqual(self.engine.read_tp(self.frame), (26, 100))
         self.assertEqual(self.engine.read_rp(self.frame), (3, 5))
         self.assertFalse(self.post.call_args.args[1].only_rec)
         self.assertIsNone(self.engine.read_tp(self.frame))
         self.assertIsNone(self.engine.read_rp(self.frame))
-        self.assertEqual(self.engine.perf.roi_ocr_calls, 6)
+        self.assertEqual(self.engine.perf.roi_ocr_calls, 7)
+        self.assertEqual(self.engine.perf.fullscreen_ocr_calls, 0)
         self.assertEqual(self.engine.ocr_roi(self.frame, (1, 1, 10, 10)), ())
         self.assertEqual(self.engine.fullscreen_ocr_fallback(self.frame, reason='未知弹窗'), ())
+
+    def test_resource_upscale_and_retry(self):
+        for read, ratio, bad, narrow, wide in (
+            (self.engine.read_tp, (42, 100), '42/10', (116, 200), (132, 256)),
+            (self.engine.read_rp, (2, 5), '還剩0:14:56275', (38, 74), (128, 420)),
+        ):
+            good = '%d/%d' % ratio
+            for texts, expected in [([good], ratio), ([bad, good], ratio), ([bad, bad], None)]:
+                with self.subTest(texts=texts):
+                    self.post.reset_mock()
+                    self.result.side_effect = [SimpleNamespace(all_results=[OcrItem(t, 1, (0, 0, 4, 6))])
+                                               for t in texts]
+                    self.assertEqual(read(self.frame), expected)
+                    self.assertEqual(self.post.call_count, len(texts))
+                    for i, call in enumerate(self.post.call_args_list):
+                        _, params, crop = call.args
+                        self.assertIs(params.only_rec, i == 0)
+                        self.assertEqual(crop.shape, (narrow, wide)[i] + (3,))
+                        self.assertTrue(crop.flags.c_contiguous)
+        self.assertEqual(self.engine.perf.roi_ocr_calls, 10)
+        self.assertEqual(self.engine.perf.fullscreen_ocr_calls, 0)
 
     def test_reuse_and_dump(self):
         e = self.engine

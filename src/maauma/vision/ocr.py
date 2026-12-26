@@ -4,13 +4,16 @@ from typing import Any
 
 import numpy as np
 from maa.pipeline import JOCR, JRecognitionType
+from PIL import Image
 
 from maauma.core.device import DEFAULT_JOB_TIMEOUT_S, wait_job_bounded
 from maauma.core.text_norm import parse_ratio
 
 ROI = tuple[int, int, int, int]
 TP_ROI = (268, 22, 100, 58)
-RP_ROI = (508, 22, 95, 58)
+TP_WIDE_ROI = (256, 18, 128, 66)
+# 排除左侧倒计时末位、右侧加号及下方进度条，避免单行识别混入杂字。
+RP_ROI = (521, 36, 37, 19)
 RP_WIDE_ROI = (420, 18, 210, 64)
 GOLD_GEM_ROI = (190, 75, 480, 45)
 
@@ -27,7 +30,7 @@ class OcrRunner:
                  on_call: Callable[[bool], None] | None = None):
         self._tasker, self._timeout, self._on_call = tasker, timeout_s, on_call
 
-    def _run(self, image, x, y, *, only_rec, fullscreen, expected=None, model=''):
+    def _run(self, image, x, y, *, only_rec, fullscreen, expected=None, model='', scale=1):
         h, w = image.shape[:2]
         params = JOCR(roi=(0, 0, w, h), only_rec=only_rec, expected=expected or [], model=model)
         if self._on_call is not None:
@@ -46,19 +49,24 @@ class OcrRunner:
         items = []
         for result in detail.all_results:
             if text := result.text.strip():
-                dx, dy, width, height = result.box
+                dx, dy, width, height = (n // scale for n in result.box)
                 items.append(OcrItem(text, result.score, (x + dx, y + dy, width, height)))
         return tuple(items)
 
-    def ocr_roi(self, frame: np.ndarray, roi: ROI, *, only_rec: bool = True,
-                expected: list[str] | None = None, model: str = '') -> tuple[OcrItem, ...]:
+    @staticmethod
+    def _crop(frame: np.ndarray, roi: ROI) -> np.ndarray:
         x, y, w, h = roi
         if (any(type(i) is not int for i in roi) or min(x, y) < 0 or min(w, h) <= 0
                 or x+w > frame.shape[1] or y+h > frame.shape[0]):
             raise ValueError(f'roi={roi!r}，期望正尺寸整数框且位于 frame.shape={frame.shape} 内')
         if (h, w) == frame.shape[:2]:
             raise ValueError(f'roi={roi!r} 覆盖全帧，须显式调用 fullscreen_ocr_fallback 并提供 reason')
-        crop = np.ascontiguousarray(frame[y:y+h, x:x+w])
+        return np.ascontiguousarray(frame[y:y+h, x:x+w])
+
+    def ocr_roi(self, frame: np.ndarray, roi: ROI, *, only_rec: bool = True,
+                expected: list[str] | None = None, model: str = '') -> tuple[OcrItem, ...]:
+        crop = self._crop(frame, roi)
+        x, y = roi[:2]
         return self._run(crop, x, y, only_rec=only_rec, fullscreen=False, expected=expected, model=model)
 
     def ocr_roi_text(self, frame: np.ndarray, roi: ROI, *, only_rec: bool = True) -> str:
@@ -73,12 +81,19 @@ class OcrRunner:
         self.validate_reason(reason)
         return self._run(frame, 0, 0, only_rec=False, fullscreen=True)
 
-    def read_tp(self, frame: np.ndarray) -> tuple[int, int] | None:
-        return parse_ratio(self.ocr_roi_text(frame, TP_ROI), min_denominator=100, max_denominator=100)
-
-    def read_rp(self, frame: np.ndarray) -> tuple[int, int] | None:
-        for roi in (RP_ROI, RP_WIDE_ROI):
-            text = self.ocr_roi_text(frame, roi, only_rec=roi == RP_ROI)
-            if ratio := parse_ratio(text, min_denominator=5, max_denominator=5):
+    def _read_ratio(self, frame: np.ndarray, narrow: ROI, wide: ROI, cap: int) -> tuple[int, int] | None:
+        # 原尺寸容易丢失分母末位或把斜线读成 7，宽框检测可将倒计时与数值分开。
+        for roi, only_rec in ((narrow, True), (wide, False)):
+            x, y, w, h = roi
+            image = Image.fromarray(self._crop(frame, roi)).resize((w * 2, h * 2), Image.Resampling.BICUBIC)
+            items = self._run(np.ascontiguousarray(image), x, y, only_rec=only_rec, fullscreen=False, scale=2)
+            text = ' '.join(item.text for item in items)
+            if ratio := parse_ratio(text, min_denominator=cap, max_denominator=cap):
                 return ratio
         return None
+
+    def read_tp(self, frame: np.ndarray) -> tuple[int, int] | None:
+        return self._read_ratio(frame, TP_ROI, TP_WIDE_ROI, 100)
+
+    def read_rp(self, frame: np.ndarray) -> tuple[int, int] | None:
+        return self._read_ratio(frame, RP_ROI, RP_WIDE_ROI, 5)
