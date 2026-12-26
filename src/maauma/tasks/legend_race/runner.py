@@ -4,7 +4,7 @@ from maauma.core.clock import next_game_day_reset, now_local
 from maauma.tasks._base import TaskResult, TaskStatus
 from maauma.tasks.legend_race.plugin import LegendRacePlugin
 from maauma.tasks.legend_race.screens import (
-    DATE_CHANGED, LEGEND_ENTRY, LEGEND_LIST, LEGEND_RACE_HUB, LEGEND_RESULT, LEGEND_SELECT,
+    DATE_CHANGED, LEGEND_CHALLENGE_HUB, LEGEND_ENTRY, LEGEND_LIST, LEGEND_RACE_HUB, LEGEND_RESULT, LEGEND_SELECT,
 )
 from maauma.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maauma.vision.navigator import NavigationTimeoutError
@@ -33,10 +33,14 @@ def _ticket(ctx, page):
         raise _Skip('免费传奇券不足或无法核验')
 
 
-def _locate(ctx, page, roi, labels, *, first=False):
+def _items(ctx, page, roi):
     # 多行必须检测文字框，单行识别不提供可点击的行坐标。
     items = ctx.engine.ocr_roi(page.frame, roi, only_rec=False)
     _guard(ctx, ' '.join(i.text for i in items))
+    return items
+
+
+def _locate(items, roi, labels, *, first=False):
     hits = [i for i in items if i.score >= .9 and i.text.strip() in labels]
     if not hits or (not first and len(hits) != 1):
         raise _Skip('未找到明确可用目标或按钮')
@@ -48,10 +52,20 @@ def _locate(ctx, page, roi, labels, *, first=False):
     return x + w//2, y + h//2
 
 
+def _hub_target(ctx, page):
+    # 左下卡片文字跨过旧搜索框下缘，不能只截到字的上半部分。
+    roi = (40, 245, 640, 865)
+    items = _items(ctx, page, roi)
+    labels = ('每日傳奇競賽', '傳奇競賽')
+    if page.match.screen_id == LEGEND_RACE_HUB.screen_id and not any(i.text.strip() in labels for i in items):
+        return _locate(items, roi, ('每日挑戰內容', '每日挑战内容')), LEGEND_CHALLENGE_HUB
+    return _locate(items, roi, labels), LEGEND_LIST
+
+
 def _race(ctx, settings, verified):
     nav = ctx.navigator
     ctx.check_cancelled()
-    page = nav.wait_for_screen((DATE_CHANGED, LEGEND_LIST, LEGEND_RACE_HUB, COMMON_HOME),
+    page = nav.wait_for_screen((DATE_CHANGED, LEGEND_LIST, LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB, COMMON_HOME),
                                runtime_root=ctx.runtime_root)
 
     def tap(pos, *targets, danger=False):
@@ -66,19 +80,22 @@ def _race(ctx, settings, verified):
         raise _Skip('日期已变更，停止本轮')
     if page.match.screen_id == COMMON_HOME.screen_id:
         page = tap((545, 1215), LEGEND_RACE_HUB, danger=True)
-    if page.match.screen_id == LEGEND_RACE_HUB.screen_id:
-        pos = _locate(ctx, page, (40, 245, 640, 840), ('每日傳奇競賽', '傳奇競賽'))
-        page = tap(pos, LEGEND_LIST)
+    for hub in (LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB):
+        if page.match.screen_id == hub.screen_id:
+            pos, target = _hub_target(ctx, page)
+            page = tap(pos, target, danger=1090 <= pos[1] <= 1265)
     _ticket(ctx, page)
     first = settings['mode'] == 'first_new'
     labels = ('未首通', 'NEW', '可挑戰') if first else (settings['target_name'].strip(),)
-    pos = _locate(ctx, page, (30, 260, 660, 705), labels, first=first)
+    roi = (30, 260, 660, 705)
+    pos = _locate(_items(ctx, page, roi), roi, labels, first=first)
     # 详情与普通每日竞赛共用模板，必须从双锚点传奇列表进入。
     page = tap(pos, LEGEND_ENTRY, LEGEND_SELECT)
     if page.match.screen_id == LEGEND_ENTRY.screen_id:
         _ticket(ctx, page)
         _authorize(settings, verified)
-        pos = _locate(ctx, page, (150, 1010, 440, 78), ('出賽', '參賽', '出賽！'))
+        roi = (150, 1010, 440, 78)
+        pos = _locate(_items(ctx, page, roi), roi, ('出賽', '參賽', '出賽！'))
         page = tap(pos, LEGEND_SELECT, LEGEND_RESULT)
     if page.match.screen_id == LEGEND_SELECT.screen_id:
         _ticket(ctx, page)

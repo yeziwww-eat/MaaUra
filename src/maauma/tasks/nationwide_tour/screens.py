@@ -1,9 +1,11 @@
-from maauma.tasks._base import ScreenSpec
+from maauma.tasks._base import ScreenAnchor, ScreenSpec
 
-TEMPLATES: tuple[ScreenSpec, ...] = ()
+TOUR_HOME_ENTRY = ScreenSpec('nationwide_tour.home_entry', (
+    ScreenAnchor('nationwide_tour/home_tour_icon.png', (303, 1057, 55, 65)),))
+TEMPLATES = (TOUR_HOME_ENTRY,)
 VENUES = ('札幌', '函館', '盛岡', '新潟', '福島', '中山')
 HUB, MAP, OPTIONS, TEAM, CONFIRM = '全國巡演', '選擇賽場', '選擇巡演', '選擇參加的賽馬娘', '巡演開始確認'
-HEADER, ENTRY = (5, 5, 220, 50), (275, 1080, 125, 85)
+HEADER = (5, 5, 220, 50)
 POPUP = ((190, 300, 340, 56), (95, 495, 530, 50), (95, 555, 530, 50))
 # 只允许点左侧完成横幅或中央空位；右侧缩时区永远不作为动作目标。
 SLOTS = tuple(((40, 580+d, 205, 65), (270, 615+d, 180, 50), (440, 600+d, 170, 42))

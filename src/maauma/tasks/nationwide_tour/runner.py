@@ -34,16 +34,22 @@ class Tour:
         while time.monotonic() < deadline:
             self.ctx.check_cancelled()
             self.frame = self.engine.capture(tag='nationwide_tour')
-            hit = self.engine.match(self.frame, (COMMON_HOME, *s.TEMPLATES), redline_specs=COMMON_REDLINE_SPECS)
+            hit = self.engine.match(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS)
             if hit and hit.is_redline:
                 raise Stop(hit.screen_id, Status.BLOCKED_REDLINE)
             for roi in s.POPUP:
                 self.read(roi)
+            if not expected and hit and hit.screen_id == COMMON_HOME.screen_id:
+                icon = self.engine.match(self.frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
+                if not icon:
+                    raise Stop('未核实主页巡演入口')
+                if icon.is_redline:
+                    raise Stop(icon.screen_id, Status.BLOCKED_REDLINE)
+                self.page, self.entry = 'home', icon.matched_roi
+                return
             self.page = self.read(s.HEADER)
             if expected == '巡演完成' and self.read(s.RESULT).rstrip('!/') == expected:
                 self.page = expected
-            if not expected and hit and hit.screen_id == COMMON_HOME.screen_id and self.read(s.ENTRY) == s.HUB:
-                self.page = 'home'
             if not expected or (self.page == expected and (not detail or self.read(s.DETAIL) == detail)):
                 return
             time.sleep(.12)
@@ -52,8 +58,9 @@ class Tour:
     def advance(self, roi, target, detail=None):
         self.ctx.check_cancelled()
         x, y, w, h = roi
-        self.engine.tap(x+w//2, y+h//2, asserted_screen='nationwide_tour.' + self.page,
-                        allow_danger_band=roi in (s.ENTRY, s.CLOSE, s.RETURN))
+        home = self.page == 'home'
+        self.engine.tap(x+w//2, y+h//2, asserted_screen=COMMON_HOME.screen_id if home else 'nationwide_tour.' + self.page,
+                        allow_danger_band=home or roi in (s.CLOSE, s.RETURN))
         self.ctx.navigator.record_step()
         self.observe(target, detail)
 
@@ -114,7 +121,7 @@ class Tour:
     def run(self):
         self.observe()
         if self.page == 'home':
-            self.advance(s.ENTRY, s.HUB)
+            self.advance(self.entry, s.HUB)
         if self.page == s.CONFIRM and self.cfg['dry_run']:
             self.commit_guard()
         if self.page != s.HUB:

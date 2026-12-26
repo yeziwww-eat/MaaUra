@@ -2,6 +2,7 @@ import re
 from dataclasses import replace
 
 from maauma.core.clock import next_game_day_reset, now_local
+from maauma.core.text_norm import normalize_for_match
 from maauma.tasks._base import TaskStatus as Status
 from maauma.tasks.daily_race import screens as s
 from maauma.tasks.daily_race.plugin import DailyRacePlugin
@@ -10,7 +11,8 @@ from maauma.vision.navigator import NavigationTimeoutError, Navigator
 from maauma.vision.redline import RedlineViolationError, check_spend_guard
 
 POPUPS = (s.DATE_CHANGED, s.DAILY_SALE_POPUP)
-ENTRY_BUTTON = (373, 1050, 265, 59)
+ENTRY_BUTTON = (410, 1145, 220, 72)
+ENTRY_CHARS = str.maketrans('參併馬', '参并马')
 FINAL_BUTTON = (397, 908, 220, 54)
 
 
@@ -69,8 +71,10 @@ def _navigate(ctx, nav, settings, plugin):
                 return Status.SUCCESS, '每日竞赛已结算并回主页'
             pos, targets = (355, 1215), (COMMON_HOME,)
         else:
-            if current == s.DAILY_ENTRY and _read(ctx, hit.frame, ENTRY_BUTTON) not in ('參賽', '一併參賽', '選擇賽馬娘'):
-                return Status.NEEDS_REVIEW, '未核实竞赛详情按钮'
+            if current == s.DAILY_ENTRY:
+                label = normalize_for_match(_read(ctx, hit.frame, ENTRY_BUTTON)).translate(ENTRY_CHARS)
+                if label.rstrip('!！') not in ('参赛', '一并参赛', '选择赛马娘'):
+                    return Status.NEEDS_REVIEW, '未核实竞赛详情按钮'
             if current == s.DAILY_BATCH_CONFIRM:
                 if stop := _tickets(ctx, hit.frame, settings, plugin):
                     return stop

@@ -15,11 +15,11 @@ RESET = datetime(2026, 12, 27, 5)
 
 
 class DailyRaceTest(unittest.TestCase):
-    def play(self, frames=PATH, tickets=('3', '3'), verified=False, **settings):
+    def play(self, frames=PATH, tickets=('3', '3'), verified=False, entry='一併參賽', **settings):
         plugin = DailyRacePlugin()
         engine = self.engine = Mock()
         engine.capture.side_effect = frames
-        engine.ocr_roi_text.side_effect = ('一併參賽', *tickets, '確認')
+        engine.ocr_roi_text.side_effect = (entry, *tickets, '確認')
         self.clicks = []
         engine.tap.side_effect = lambda x, y, **kw: self.clicks.append((x, y))
 
@@ -43,6 +43,15 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual(len(self.clicks), 7)
         self.assertEqual([c.args for c in self.engine.ocr_roi_text.call_args_list[1:]],
                          [(s.DAILY_BATCH_CONFIRM, roi) for roi in s.TICKET_ROIS])
+
+    def test_entry_button(self):
+        for label in ('參賽！', '选择赛马娘', '一併參賽!'):
+            self.assertEqual(self.play(entry=label).status, Status.SKIPPED)
+            self.engine.ocr_roi_text.assert_any_call(s.DAILY_ENTRY, (410, 1145, 220, 72), only_rec=True)
+            self.engine.tap.assert_any_call(520, 1181, asserted_screen=s.DAILY_ENTRY.screen_id, allow_danger_band=True)
+        for label in ('取消', '一併參賽:ON', ''):
+            self.assertEqual(self.play(entry=label).status, Status.NEEDS_REVIEW)
+            self.assertEqual(len(self.clicks), 5)
 
     def test_ticket_gate(self):
         for tickets in [('0', '1'), (None, '1'), ('1', ''), ('2', '3'), ('3', '0'), ('1/3', '1')]:

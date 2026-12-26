@@ -2,7 +2,8 @@ import numpy as np
 from maauma.tasks._base import ScreenAnchor, ScreenSpec
 from maauma.vision.matcher import color_ratio_in_roi, match_template_zncc, to_gray_f32
 
-HOME = (215, 1108, 70, 40)
+SHOP_HOME_ENTRY = ScreenSpec('monthly_shop.home_entry', (
+    ScreenAnchor('monthly_shop/home_shop_icon.png', (214, 1060, 68, 62)),))
 HEADER, BALANCE = (5, 4, 90, 50), (525, 9, 147, 34)
 LIST = (140, 460, 415, 560)
 HEADING, TITLE = (280, 305, 165, 50), (210, 496, 300, 40)
@@ -20,6 +21,7 @@ def _currency(key):
 
 SPECS = {key: _currency(key) for key in SHOPS if key != 'friend_pt'}
 SHOP_CLOVER, SHOP_RAINBOW_HOOF, SHOP_GOLD_HOOF, SHOP_SILVER_HOOF = SPECS.values()
+SPECS['home_entry'] = SHOP_HOME_ENTRY
 
 def friend_icon(frame):
     return color_ratio_in_roi(frame, (485, 10, 31, 30), lambda b,g,r: (r > g+35) & (b > g+15)) > .4

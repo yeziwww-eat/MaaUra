@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from maauma.runtime.context import TaskContext
 from maauma.tasks._base import TaskPlugin, TaskStatus
 from maauma.tasks.legend_race import LegendRacePlugin
+from maauma.tasks.legend_race.screens import LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB
 from maauma.tasks.legend_race.screens import LEGEND_ENTRY, LEGEND_LIST, LEGEND_RESULT, LEGEND_SELECT
 from maauma.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
 from maauma.vision.engine import PerfCounter
@@ -47,6 +48,21 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(result.reason, 'dry_run 拦截：已核验免费传奇券，出赛确认前停手')
         self.assertEqual(self.engine.tap.call_count, 1)
         self.assertEqual(self.engine.ocr_roi_text.call_count, 2)
+
+    def test_challenge_hub(self):
+        self.engine.ocr_roi.side_effect = [
+            (OcrItem('每日挑戰內容', .99, (120, 1068, 160, 28)),),
+            (OcrItem('每日傳奇競賽', .99, (430, 988, 150, 30)),), *self.engine.ocr_roi.side_effect]
+        result = self.play(LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
+        self.assertIn('dry_run', result.reason)
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list[:2]], [(200, 1082), (505, 1003)])
+
+    def test_direct_legend(self):
+        self.engine.ocr_roi.side_effect = [
+            (OcrItem('每日挑战内容', .99, (120, 1068, 160, 28)), OcrItem('傳奇競賽', .99, (400, 900, 120, 30))),
+            *self.engine.ocr_roi.side_effect]
+        self.assertIn('dry_run', self.play(LEGEND_RACE_HUB, LEGEND_LIST, LEGEND_ENTRY).reason)
+        self.assertEqual(self.engine.tap.call_args_list[0].args, (460, 915))
 
     def test_ticket_closed(self):
         for text in ('剩餘 0/1', '', '剩餘 1', '剩餘 11/1', '今日剩餘次數 0'):

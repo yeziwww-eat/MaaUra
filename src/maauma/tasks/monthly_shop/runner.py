@@ -1,5 +1,6 @@
 import re
 import time
+from dataclasses import replace
 from maauma.core.clock import game_month_key, next_game_month_reset, now_local
 from maauma.core.text_norm import normalize_for_match as norm, parse_int
 from maauma.tasks._base import TaskResult, TaskStatus as Status
@@ -31,16 +32,20 @@ class _Shop:
         text = self.read(roi).strip()
         return parse_int(text) if re.fullmatch(r'[0-9,]+', text) else None
 
+    def match(self, specs):
+        hit = self.engine.match(self.frame, specs, redline_specs=COMMON_REDLINE_SPECS)
+        if hit and hit.is_redline:
+            raise _Stop(hit.screen_id, Status.BLOCKED_REDLINE)
+        return hit
+
     def wait(self, ready, specs=()):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             self.ctx.check_cancelled()
             self.frame = self.engine.capture(tag='monthly_shop')
-            hit = self.engine.match(self.frame, specs, redline_specs=COMMON_REDLINE_SPECS)
-            if hit and hit.is_redline:
-                raise _Stop(hit.screen_id, Status.BLOCKED_REDLINE)
-            if (not specs or hit) and ready():
-                return
+            hit = self.match(specs)
+            if (not specs or hit) and (result := ready()):
+                return result
             time.sleep(.12)
         raise _Stop('未核实预期商店页面，禁止重试扣款')
 
@@ -51,8 +56,8 @@ class _Shop:
         self.ctx.navigator.record_step()
 
     def enter(self):
-        self.wait(lambda: self.read(s.HOME) in ('商店', '特設商店'), (COMMON_HOME,))
-        self.tap(s.HOME, COMMON_HOME.screen_id)
+        icon = self.wait(lambda: self.match((s.SHOP_HOME_ENTRY,)), (COMMON_HOME,))
+        self.tap(icon.matched_roi, COMMON_HOME.screen_id)
         hoof = self.key.endswith('_hoof')
         entry, label = ((135,670,150,55), '蹄鐵兌換') if hoof else (self.entry, self.currency+'兌換')
         self.wait(lambda: self.read(s.HEADER) == '商店' and norm(self.read(entry)) == norm(label))
@@ -146,8 +151,12 @@ class _Shop:
 
 
 def run_monthly_shop(ctx):
+    started = ctx.navigator.reset_perf()
     shop = _Shop(ctx)
     try:
-        return shop.run()
+        result = shop.run()
     except _Stop as stop:
-        return TaskResult(stop.status, stop.reason, payload=shop.data)
+        result = TaskResult(stop.status, stop.reason, payload=shop.data)
+    perf = ctx.navigator.snapshot_perf(started)
+    ctx.log(perf.format_line('monthly_shop'))
+    return replace(result, perf=perf)

@@ -6,24 +6,28 @@ from maauma.core.clock import next_game_month_reset, now_local
 from maauma.runtime.context import TaskContext
 from maauma.tasks._base import TaskStatus as S
 from maauma.tasks.monthly_shop import MonthlyShopPlugin, screens as s
-from maauma.vision.common_screens import COMMON_REDLINE_SPECS
+from maauma.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maauma.vision.engine import PerfCounter
+from maauma.vision.navigator import Navigator
 
 
 class MonthlyShopTest(unittest.TestCase):
     def setUp(self):
         self.plugin = MonthlyShopPlugin()
-        self.engine = e = Mock()
-        self.ctx = TaskContext(self.plugin.id, self.plugin.default_settings(), e, Mock(), None)
+        self.engine = e = Mock(perf=PerfCounter())
+        self.ctx = TaskContext(self.plugin.id, self.plugin.default_settings(), e, Navigator(e), None)
         self.ctx.settings.update(shop='clover', whitelist='彩虹結晶片', enabled=True)
         self.row = {s.HEADER:'商店', s.BALANCE:'300', (556,516,110,60):'兌換', (260,537,120,38):'200'}
         self.dialog = {s.HEADING:'確認兌換', s.TITLE:'彩虹結晶片', s.BEFORE:'300', s.AFTER:'100', s.QTY:'1',
                        s.COST:'確定要使用四葉草兌換選擇的道具嗎？', s.CANCEL:'取消', s.CONFIRM:'兌換'}
-        self.pages = [{s.HOME:'商店'}, {s.HEADER:'商店', s.SHOPS['clover'][1]:'四葉草兌換'}, self.row,
+        self.pages = [{}, {s.HEADER:'商店', s.SHOPS['clover'][1]:'四葉草兌換'}, self.row,
                       self.dialog, self.row]
         frame = np.zeros((1280,720,3), np.uint8)
         frame[12:38,487:514] = frame[540:566,212:239] = np.arange(27)[None,:,None]
         e.capture.return_value = frame
-        e.match.side_effect = lambda f, specs, redline_specs: Obj(is_redline=False) if specs else None
+        e.match.side_effect = lambda f, specs, redline_specs: (
+            Obj(is_redline=False, matched_roi=(224, 1069, 52, 46)) if specs == (s.SHOP_HOME_ENTRY,)
+            else specs[0] if specs else None)
         e.ocr_roi.side_effect = self.ocr
 
     def ocr(self, frame, roi, *, only_rec):
@@ -34,6 +38,10 @@ class MonthlyShopTest(unittest.TestCase):
 
     def test_preview_crystal(self):
         result = self.plugin.run(self.ctx)
+        self.assertIsNotNone(result.perf)
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
+        self.assertEqual(self.engine.match.call_args_list[0].args[1], (COMMON_HOME,))
+        self.engine.tap.assert_any_call(250, 1092, asserted_screen=COMMON_HOME.screen_id, allow_danger_band=True)
         self.assertEqual((result.status,result.payload['after'],result.payload['balance']), (S.SKIPPED,100,300))
         self.assertEqual(self.engine.tap.call_args.args, (202,918))
         self.assertTrue(all(c.kwargs['redline_specs'] == COMMON_REDLINE_SPECS for c in self.engine.match.call_args_list))
@@ -41,7 +49,9 @@ class MonthlyShopTest(unittest.TestCase):
 
     def test_redline_preempts_home(self):
         self.engine.match.side_effect = [COMMON_REDLINE_SPECS[0]]
-        self.assertEqual(self.plugin.run(self.ctx).status, S.BLOCKED_REDLINE)
+        result = self.plugin.run(self.ctx)
+        self.assertEqual(result.status, S.BLOCKED_REDLINE)
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
         self.engine.tap.assert_not_called()
 
     def test_reset(self):

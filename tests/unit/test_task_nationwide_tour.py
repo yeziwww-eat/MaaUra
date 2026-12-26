@@ -5,7 +5,8 @@ from unittest.mock import Mock, patch
 from maauma.runtime.context import TaskContext
 from maauma.tasks._base import TaskStatus as S
 from maauma.tasks.nationwide_tour import NationwideTourPlugin as Plugin, screens as s
-from maauma.vision.common_screens import COMMON_REDLINE_SPECS
+from maauma.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maauma.vision.matcher import MatchResult
 from maauma.vision.engine import PerfCounter
 from maauma.vision.navigator import Navigator
 from maauma.vision.ocr import OcrItem
@@ -23,19 +24,30 @@ CONFIRM = {s.HEADER: s.CONFIRM, s.NAME: NAME, s.QUESTION: '要以此內容開始
 
 
 class TourTests(TestCase):
-    def play(self, *frames, hit=None, **settings):
+    def play(self, *frames, hit=None, icon=None, **settings):
         plugin = Plugin()
         engine = Mock(spec=['capture', 'match', 'tap', 'ocr_roi'], perf=PerfCounter())
         engine.capture.side_effect = frames
         engine.match.return_value = hit
+        if hit == COMMON_HOME:
+            engine.match.side_effect = [hit, icon, None]
         engine.ocr_roi.side_effect = lambda f, r, only_rec: (OcrItem(f[r], .99, r),) if r in f else ()
         cfg = plugin.default_settings() | {'enabled': True} | settings
         result = plugin.run(TaskContext(plugin.id, cfg, engine, Navigator(engine), None))
-        self.assertEqual(len(frames), engine.match.call_count)
+        self.assertEqual(len(frames) + int(hit == COMMON_HOME), engine.match.call_count)
+        if hit == COMMON_HOME:
+            self.assertEqual(engine.match.call_args_list[1].args[1], (s.TOUR_HOME_ENTRY,))
         for call in engine.match.call_args_list:
             self.assertEqual(call.kwargs['redline_specs'], COMMON_REDLINE_SPECS)
         self.taps = [c.args for c in engine.tap.call_args_list]
         return result
+
+    def test_home_icon(self):
+        icon = MatchResult(s.TOUR_HOME_ENTRY.screen_id, 1, (312, 1067, 39, 49), 1, False)
+        self.assertEqual(self.play({}, BUSY, hit=COMMON_HOME, icon=icon).status, S.WAITING)
+        self.assertEqual(self.taps, [(331, 1091)])
+        self.assertEqual(self.play({}, hit=COMMON_HOME).status, S.NEEDS_REVIEW)
+        self.assertFalse(self.taps)
 
     def test_wait(self):
         now = datetime.now().astimezone()

@@ -6,6 +6,7 @@ def _anchor(name, x, y, w, h):
 
 
 LEGEND_RACE_HUB = ScreenSpec('legend_race.hub', (_anchor('race_heading', 53, 168, 78, 37),))
+LEGEND_CHALLENGE_HUB = ScreenSpec('legend_race.challenge_hub', (_anchor('hub_heading', 326, 770, 170, 28),))
 LEGEND_LIST = ScreenSpec('legend_race.list', (
     _anchor('legend_heading', 378, 143, 255, 66), _anchor('legend_sort', 419, 978, 128, 27)))
 LEGEND_ENTRY = ScreenSpec('legend_race.entry', (_anchor('entry_title', 296, 50, 128, 32),))
@@ -15,4 +16,4 @@ LEGEND_RESULT = ScreenSpec('legend_race.result', (
     _anchor('race_result_heading', 265, 42, 193, 48), _anchor('race_result_end', 325, 1162, 72, 40)))
 DATE_CHANGED = ScreenSpec('legend_race.date_changed', (
     _anchor('date_changed_title', 296, 398, 128, 34), _anchor('date_changed_ok', 330, 816, 60, 34)))
-SCREENS = (LEGEND_RACE_HUB, LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_RESULT, DATE_CHANGED)
+SCREENS = (LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_RESULT, DATE_CHANGED)
