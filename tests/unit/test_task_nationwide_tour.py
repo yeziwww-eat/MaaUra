@@ -73,6 +73,9 @@ class TourTests(TestCase):
             self.assertFalse(self.taps)
         self.assertEqual(self.play(*PATH, TEAM, CONFIRM).status, S.SKIPPED)
         self.assertEqual(len(self.taps), 5)
+
+    @patch.object(Plugin, 'verified', False)
+    def test_unverified_blocks_auto_claim(self):
         self.assertEqual(self.play(DUE, dry_run=False).status, S.SKIPPED)
         self.assertFalse(self.taps)
 
@@ -133,7 +136,6 @@ class TourTests(TestCase):
         self.assertEqual(self.play(DUE, hit=COMMON_REDLINE_SPECS[0]).status, S.BLOCKED_REDLINE)
         self.assertFalse(self.taps)
 
-    @patch.object(Plugin, 'verified', True)
     def test_cycle(self):
         reward = {s.RESULT: '巡演完成', s.CLOSE: '繼續', s.ITEMS: '獲得道具'}
         back = {s.RESULT: '巡演完成', s.RETURN: '全國巡演首頁'}
@@ -146,6 +148,8 @@ class TourTests(TestCase):
         self.assertIs(Plugin.tier, TaskTier.STANDARD)
         self.assertIs(Plugin.recovery_mode, RecoveryMode.SESSION_REENTER)
         cfg = Plugin().default_settings()
+        self.assertIs(cfg['enabled'], False)
+        self.assertIs(cfg['dry_run'], True)
         schema = {f['key']: f['type'] for f in Plugin().settings_schema()}
         self.assertEqual(schema, {k: 'select' if k == 'venue' else 'bool' for k in cfg})
         for raw in ({}, cfg | {'x': 1}, cfg | {'dry_run': 1}, cfg | {'venue': '东京'}):

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 
 from maaura.runtime.context import TaskContext
-from maaura.tasks._base import RiskLevel, ScheduleDecision, ScreenSpec, TaskResult
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, ScreenSpec, TaskResult, TaskTier
 from maaura.tasks.home.runner import run_home
 from maaura.tasks.home.screens import SCREENS
 
@@ -13,6 +13,8 @@ class HomePlugin:
     help_text = '零消耗：清理常见关闭弹窗并回到主页面，同时刷新 TP/RP 估算账本'
     verified = True
     risk_level = RiskLevel.READ_ONLY
+    tier = TaskTier.CORE_SAFE
+    recovery_mode = RecoveryMode.SESSION_REENTER
 
     def default_settings(self) -> dict[str, Any]:
         return dict(enabled=False, max_steps=30, sync_resources=True, auto_launch=True, auto_restart_on_stuck=True)

@@ -1,4 +1,4 @@
-from maaura.tasks._base import RiskLevel, ScheduleDecision
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskTier
 from maaura.tasks.arena import screens as s
 
 LIMITS = {'target_count': ('目标场次', 1, 5), 'reserve_rp': ('保留 RP', 0, 4),
@@ -10,6 +10,8 @@ class ArenaPlugin:
     help_text = '每场消耗 1 RP，不使用道具；演练在参赛前停手。'
     verified = True
     risk_level = RiskLevel.FREE_ENERGY
+    tier = TaskTier.STANDARD
+    recovery_mode = RecoveryMode.SESSION_REENTER
 
     def default_settings(self):
         return dict(enabled=False, dry_run=True, mode='count', target_count=1, reserve_rp=0, opponent_slot=3)

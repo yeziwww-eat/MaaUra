@@ -60,7 +60,7 @@ class HygieneGateTests(unittest.TestCase):
         for task_id in plugin_ids():
             with self.subTest(task_id=task_id):
                 plugin = get_plugin(task_id)
-                verified = task_id in ('home', 'daily_gifts', 'arena', 'monthly_shop')
+                verified = task_id in ('home', 'daily_gifts', 'arena', 'monthly_shop', 'nationwide_tour')
                 self.assertIs(plugin.verified, verified)
                 if not verified:
                     settings = plugin.default_settings()

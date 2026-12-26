@@ -1,4 +1,4 @@
-from maaura.tasks._base import RiskLevel, ScheduleDecision, TaskPlugin
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskPlugin, TaskTier
 from maaura.tasks.daily_gifts.runner import run_daily_gifts
 from maaura.tasks.daily_gifts.screens import MISSION_TABS, SCREENS
 
@@ -9,6 +9,8 @@ class DailyGiftsPlugin(TaskPlugin):
     help_text = '零消耗：在主页面一键领取礼物箱与任务奖励'
     verified = True
     risk_level = RiskLevel.READ_ONLY
+    tier = TaskTier.CORE_SAFE
+    recovery_mode = RecoveryMode.SESSION_REENTER
 
     def default_settings(self):
         return dict(enabled=False, claim_gifts=True, claim_missions=True,
