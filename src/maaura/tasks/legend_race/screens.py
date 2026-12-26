@@ -5,6 +5,11 @@ def _anchor(name, x, y, w, h):
     return ScreenAnchor(f'legend_race/{name}.png', (x - 12, y - 12, w + 24, h + 24))
 
 
+# 右上红色「刪除資料」(540, 465, 123, 50) 是禁区，绝不作为点击目标。
+RESUME_TITLE_ROI = (288, 392, 144, 44)
+RESUME_RACE_ROI = (30, 466, 500, 50)
+RESUME_BTN_ROI = (377, 797, 282, 74)
+
 LEGEND_RACE_HUB = ScreenSpec('legend_race.hub', (_anchor('race_heading', 53, 168, 78, 37),))
 DAILY_CARD = ScreenSpec('legend_race.daily_card', (
     ScreenAnchor('legend_race/race_daily_card.png', (117, 1015, 260, 86), .92),))

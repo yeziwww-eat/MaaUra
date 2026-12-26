@@ -37,6 +37,8 @@ class LegendRaceTests(unittest.TestCase):
         if candidates == (DAILY_CARD,) and frame not in redline_specs:
             self.assertIs(frame, LEGEND_RACE_HUB)
             return self.card
+        if frame in ('resume', 'watch'):
+            return None
         self.assertIn(frame, (*redline_specs, *candidates))
         return MatchResult(frame.screen_id, 1, frame.anchors[0].roi, 1, frame.is_redline)
 
@@ -49,6 +51,45 @@ class LegendRaceTests(unittest.TestCase):
         if result.status in (TaskStatus.SUCCESS, TaskStatus.SKIPPED):
             self.assertEqual(result.next_run, datetime(2026, 12, 27, 5))
         return result
+
+    def resume(self, *pages, dry=False, result='WIN', hub=False):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        items = [(OcrItem('繼續', .99, (475, 810, 80, 40)),)]
+        if hub:
+            items.insert(0, (OcrItem('每日傳奇競賽', .99, (430, 988, 150, 30)),))
+        if 'watch' in pages:
+            items.append((OcrItem('觀看結果', .99, (300, 1150, 120, 40)),))
+        self.engine.ocr_roi.side_effect = [*items, *self.engine.ocr_roi.side_effect]
+        tickets = ['剩餘 1/1']*4 + ['WIN'] if pages.count(LEGEND_RESULT) == 2 else ['剩餘 0/1']
+        spent = ['剩餘 0/1']*2 if pages[0:1] == (LEGEND_SELECT,) else []
+        self.engine.ocr_roi_text.side_effect = ['繼續競賽', '東京優駿 HARD', *spent, result, *tickets]
+        start = (LEGEND_CHALLENGE_HUB, 'resume') if hub else ('resume',)
+        r = self.play(*start, *pages, enabled=True, dry_run=dry)
+        self.assertEqual(r.payload['resumed_race'], '東京優駿 HARD')
+        self.assertEqual(r.status, TaskStatus.SKIPPED if dry else TaskStatus.SUCCESS)
+        return r
+
+    def test_resume_dry(self):
+        self.assertEqual(self.resume(dry=True).reason, 'dry_run 拦截：检测到传奇竞赛中断存档，续赛前停手')
+        self.engine.tap.assert_not_called()
+
+    def test_resume_no_ticket(self):
+        r = self.resume('watch', LEGEND_RESULT, LEGEND_LIST, hub=True)
+        self.assertEqual(r.reason, '已接管完成传奇竞赛中断存档')
+        calls = self.engine.tap.call_args_list
+        self.assertEqual([c.args for c in calls], [(505, 1003), (518, 834), (360, 1170), (361, 1182)])
+        self.assertEqual(calls[1].kwargs['asserted_screen'], 'legend_race.resume')
+
+    def test_resume_then_daily(self):
+        self.resume(LEGEND_RESULT, LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT, LEGEND_RESULT, LEGEND_LIST)
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list],
+                         [(518, 834), (361, 1182), (110, 515), (360, 1040), (360, 1080), (361, 1182)])
+
+    def test_resume_loss(self):
+        r = self.resume(LEGEND_SELECT, LEGEND_SELECT, LEGEND_RESULT, LEGEND_LIST, result='敗北')
+        self.select.assert_called_once()
+        self.assertEqual(r.payload['persist_settings']['failed_skip'], '東京優駿 HARD')
+        self.assertEqual(r.payload['alert']['level'], 'warning')
 
     def test_dry_run(self):
         result = self.play(LEGEND_LIST, LEGEND_ENTRY)
