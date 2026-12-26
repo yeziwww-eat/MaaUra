@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -64,11 +65,18 @@ class ArenaTests(TestCase):
         self.assertNotIn((190, 1179), self.taps)
 
     def test_dry_run_and_unverified(self):
+        self.assertIs(self.ctx.allow_unverified, False)
         for dry in (True, False):
             result = self.play(START + ROUND[:3], dry_run=dry)
             self.assertEqual((result.status, result.spent_rp), (Status.SKIPPED, 0))
             self.assertEqual('dry_run' in result.reason, dry)
             self.assertNotIn((505, 905), self.taps)
+
+    def test_manual_approval(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        result = self.play(START + ROUND)
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertIn((505, 905), self.taps)
 
     def test_no_rp(self):
         self.engine.read_rp.return_value = None

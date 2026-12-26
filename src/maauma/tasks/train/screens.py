@@ -21,6 +21,9 @@ TRAIN_AWAKEN = _spec('awaken', 'awaken_warn', (190, 1092, 350, 44))
 TRAIN_RANK = _spec('rank', 'train_rank', (300, 640, 400, 110), 0.78)
 SCREENS = (TRAIN_MODE, TRAIN_PANEL, TRAIN_HISTORY, TRAIN_END, SKILL_PAGE, TRAIN_EVO, TRAIN_AWAKEN, TRAIN_RANK)
 REMAINING = (200, 700, 470, 90)
+# 三横线无文字锚点，只能在同帧核实训练中后阶梯微偏点击。
+MENU_ICON_POINTS = ((638, 1225), (638, 1218), (634, 1230), (642, 1222))
+DEFAULT_AUTO_TRAIN_MINUTES = 50
 PLUS = (630, 555, 44, 460)
 # TP 在 (236–246,1093) 附近，禁止扩到上行金币余额。
 TP_LINE = (220, 1065, 320, 60)

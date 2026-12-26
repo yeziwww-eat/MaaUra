@@ -8,7 +8,7 @@ from maauma.runtime.recovery import TaskCancelledError
 from maauma.tasks._base import TaskResult, TaskStatus
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class TaskContext:
     task_id: str
     settings: dict[str, Any]
@@ -18,6 +18,7 @@ class TaskContext:
     runtime_root: Path | None = None
     cancel_event: Event | None = None
     log_sink: Callable[[str], None] | None = None
+    allow_unverified: bool = False
 
     def is_cancelled(self) -> bool:
         return self.cancel_event is not None and self.cancel_event.is_set()

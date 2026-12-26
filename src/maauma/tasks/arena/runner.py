@@ -120,7 +120,7 @@ def run_arena(ctx):
             elif page == s.ARENA_ITEM_SELECT:
                 if cfg['dry_run']:
                     return finish(Status.SKIPPED, 'dry_run 拦截：已到达選擇道具页，扣 RP 前停手')
-                if ArenaPlugin.verified is not True or cfg['enabled'] is not True:
+                if cfg['enabled'] is not True or not (ArenaPlugin.verified is True or ctx.allow_unverified is True):
                     return finish(Status.SKIPPED, '未验收或未启用，禁止扣 RP')
                 _confirm(ctx, reserve + spent + 1, frame)
             elif page == s.ARENA_RESULT:

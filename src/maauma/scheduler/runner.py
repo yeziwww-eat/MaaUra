@@ -1,8 +1,10 @@
 import logging
+from dataclasses import replace
 from threading import Event, Lock, Thread, current_thread
 from uuid import uuid4
 from maauma.core.clock import now_local
 from maauma.core.device_lease import DeviceLease
+from maauma.runtime.context import TaskContext
 from maauma.scheduler.policy import compute_next_state, pick_next_due_task, refusal
 from maauma.scheduler.store import SchedulerStore
 from maauma.tasks._base import TaskResult, TaskStatus
@@ -57,7 +59,10 @@ class SchedulerRunner:
         with DeviceLease('scheduler', runtime_root=self.store.runtime_root, task_id=key):
             self._emit('started', {'task_id': key, 'run_id': run_id})
             try:
-                result = plugin.run(self.context_factory(key, cfg.tasks[key], state))
+                ctx = self.context_factory(key, cfg.tasks[key], state)
+                if isinstance(ctx, TaskContext):
+                    ctx = replace(ctx, allow_unverified=allow is True)
+                result = plugin.run(ctx)
             except RedlineViolationError as exc:
                 result = TaskResult(TaskStatus.BLOCKED_REDLINE, str(exc))
             except Exception as exc:

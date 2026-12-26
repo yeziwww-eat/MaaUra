@@ -10,11 +10,13 @@ from maauma.tasks.train.guards import (is_hall_of_fame_limit_dialog, is_rental_a
                                       parse_panel_remaining, parse_tp_cost_line)
 from maauma.tasks.train.skill_buy import buy_skills, resolve_evolutions
 from maauma.vision.common_screens import COMMON_HOME
+from maauma.vision.matcher import frame_diff_score
 from maauma.vision.redline import RedlineViolationError
 
 
 def _button(items, label):
-    boxes = [i.box for i in items if normalize_for_match(i.text) == normalize_for_match(label)]
+    target = normalize_for_match(label).rstrip('!！')
+    boxes = [i.box for i in items if normalize_for_match(i.text).rstrip('!！') == target]
     if len(boxes) != 1:
         raise s.Review(f'{label} 按钮不唯一')
     x, y, w, h = boxes[0]
@@ -61,6 +63,50 @@ def _settle(ctx, spec, frame=None):
     raise s.Review('评价页未退出')
 
 
+def _running(ctx, frame, *, menu=False):
+    top, header = s.read(ctx, frame, (0, 0, 720, 320))
+    if '最后确认' in top.replace('後', '后'):
+        return (), ()
+    middle, items = s.read(ctx, frame, (90, 320, 540, 605))
+    text = top + middle
+    running = any(i.score >= .90 and any(w in normalize_for_match(i.text) for w in ('自主训练中', '剩余时间'))
+                  for i in (*header, *items))
+    if not running and not menu:
+        return (), ()
+    footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
+    if '最后确认' in text.replace('後', '后') or '开始自主训练培育' in text + footer:
+        return (), ()
+    return ((top, middle) if running else ()), (*header, *items, *buttons)
+
+
+def _background(ctx, text, items, payload):
+    rem = next((n for n in map(parse_panel_remaining, text) if n is not None), None)
+    delay = rem + 15 if rem and rem > 0 else s.DEFAULT_AUTO_TRAIN_MINUTES * 60
+    payload['backgrounded'] = False
+    points = iter(s.MENU_ICON_POINTS)
+    for _ in range(len(s.MENU_ICON_POINTS) + 3):
+        home = [i for i in items if normalize_for_match(i.text) == '前往主頁面']
+        if len(home) == 1 and home[0].score >= .90:
+            s.tap(ctx, 'train.auto_menu', _button(home, '前往主頁面'))
+            try:
+                s.wait(ctx, (COMMON_HOME,), timeout=5)
+                payload['backgrounded'] = True
+            except s.Review:
+                break
+            break
+        if text and not home and (point := next(points, None)):
+            s.tap(ctx, 'train.auto_running', point)
+        sleep(.15)
+        frame, spec = s.observe(ctx, (COMMON_HOME,))
+        if spec == COMMON_HOME:
+            payload['backgrounded'] = True
+            break
+        text, items = _running(ctx, frame, menu=True)
+    reason = '自主训练已启动并放后台' if payload['backgrounded'] else '自主训练已启动（待人工回主页）'
+    return TaskResult(Status.WAITING, reason, now_local() + timedelta(seconds=delay),
+                      spent_tp=ctx.settings['tp_cost'], payload=payload)
+
+
 def _confirm(ctx, frame, items, payload):
     if result := _balance(ctx):
         return result
@@ -72,14 +118,22 @@ def _confirm(ctx, frame, items, payload):
     payload.update(tp_before=pair[0], tp_after=pair[1])
     if ctx.settings['dry_run']:
         return TaskResult(Status.SKIPPED, 'dry_run 拦截：到达扣 TP 确认前已停手', payload=payload)
-    if TrainPlugin.verified is not True or ctx.settings['enabled'] is not True:
+    if ctx.settings['enabled'] is not True or not (TrainPlugin.verified is True or ctx.allow_unverified is True):
         return TaskResult(Status.SKIPPED, '未验收或未启用，禁止扣费')
     # 进入独立只读等待态，不再分派开局事件，超时也不重试。
     s.tap(ctx, 'train.final_confirm', pos)
     payload['confirm_clicked'] = True
-    panel, _ = s.wait(ctx, (s.TRAIN_PANEL,), timeout=ctx.settings['confirm_grace_s'])
-    result = _panel(ctx, panel, ctx.settings['tp_cost'])
-    return replace(result, payload=payload | result.payload)
+    deadline = monotonic() + ctx.settings['confirm_grace_s']
+    while monotonic() < deadline:
+        frame, spec = s.observe(ctx, (s.TRAIN_PANEL,))
+        if spec == s.TRAIN_PANEL:
+            result = _panel(ctx, frame, spent=ctx.settings['tp_cost'])
+            return replace(result, payload=payload | result.payload)
+        text, items = _running(ctx, frame)
+        if text:
+            return _background(ctx, text, items, payload)
+        sleep(.15)
+    raise s.Review('确认后未核实进入自主训练（严禁重试扣 TP）')
 
 
 def _setup(ctx, frame, header, text, footer, seen):
@@ -119,6 +173,7 @@ def _advance(ctx, frame, buttons, action, seen):
 def _start(ctx, payload):
     expected = (s.TRAIN_PANEL, s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_RANK, s.TRAIN_MODE, COMMON_HOME)
     seen = set()
+    prev_frame, last_action = None, float('-inf')
     deadline = monotonic() + 12
     while monotonic() < deadline:
         frame, spec = s.observe(ctx, expected)
@@ -126,6 +181,10 @@ def _start(ctx, payload):
             return _panel(ctx, frame)
         if spec in (s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_RANK):
             return _settle(ctx, spec, frame)
+        previous, prev_frame = prev_frame, frame
+        if previous is not None and monotonic() - last_action < .8 and frame_diff_score(previous, frame) < .012:
+            sleep(.15)
+            continue
         text, items = s.read(ctx, frame, (45, 270, 630, 650))
         if is_hall_of_fame_limit_dialog(text):
             skip = ctx.settings['hall_limit_policy'] == 'skip'
@@ -143,7 +202,8 @@ def _start(ctx, payload):
         action = _setup(ctx, frame, header, text, footer, seen)
         if action:
             if _advance(ctx, frame, buttons, action, seen):
-                deadline = monotonic() + 20
+                last_action = monotonic()
+                deadline = last_action + 20
             sleep(.15)
             continue
         if spec == COMMON_HOME:
@@ -164,7 +224,8 @@ def _start(ctx, payload):
             expected = (s.TRAIN_PANEL, s.TRAIN_MODE)
             if len(seen) > 10:
                 raise s.Review('开局页面未收敛')
-            deadline = monotonic() + 20
+            last_action = monotonic()
+            deadline = last_action + 20
         sleep(0.15)
     raise s.Review('开局后继页未确认')
 
@@ -186,4 +247,6 @@ def run_train(ctx):
             ctx.log(f'留证失败：{exc}')
     perf = ctx.navigator.snapshot_perf(started)
     ctx.log(perf.format_line('train'))
-    return replace(result, perf=perf)
+    # 训练已启动后即使菜单阶段触发红线也不能丢账。
+    spent = ctx.settings['tp_cost'] if 'backgrounded' in payload else result.spent_tp
+    return replace(result, perf=perf, spent_tp=spent)

@@ -24,6 +24,8 @@ def item(t, x=240, y=1093):
 
 LINE = (item('ＴＰ'), item('35', 460), item('50', 320), item('999', 559, 1070))
 FINAL = '最後確認開始自主訓練培育'
+RUNNING = {0: ['自主訓練中'], 320: [], 925: []}
+MENU = {0: [], 320: ['前往主頁面'], 925: []}
 
 
 class Replay:
@@ -34,7 +36,9 @@ class Replay:
     def capture(self, *, tag):
         self.perf.captures += 1
         self.screen = next(self.frames)
-        frame = np.zeros((1280, 720, 3), np.uint8)
+        # 连续主页模拟静止残影，其余帧模拟页面或选中状态变化。
+        shade = 0 if self.screen == COMMON_HOME else self.perf.captures * 8 % 255
+        frame = np.full((1280, 720, 3), shade, np.uint8)
         if self.screen == s.SKILL_PAGE:
             frame[600:630, 635:665, 1] = 210
         return frame
@@ -51,8 +55,8 @@ class Replay:
             return LINE
         if isinstance(self.screen, dict):
             return tuple(item(word, 350, roi[1] + 20) for word in self.screen[roi[1]])
-        if self.screen == FINAL:
-            return (item('開始自主訓練培育', 500, 1170),) if roi[1] > 900 else (item('最後確認'),)
+        if self.screen in (FINAL, FINAL + '！', FINAL + '!'):
+            return (item(self.screen[4:], 500, 1170),) if roi[1] > 900 else (item('最後確認'),)
         if self.screen in (COMMON_HOME, s.TRAIN_MODE, 'URA'):
             words = {COMMON_HOME: ('', '培育', ''), s.TRAIN_MODE: ('選擇培育模式', '一般模式', '決定'),
                      'URA': ('選擇劇本', 'URA', '下一步')}
@@ -73,14 +77,15 @@ class Replay:
 
 
 class TestTrain(TestCase):
-    def play(self, *frames, tp=50, **options):
+    def play(self, *frames, tp=50, allow_unverified=False, **options):
         root = Path(self.enterContext(TemporaryDirectory()))
         ledger = ResourceLedger(runtime_root=root)
         if tp is not None:
             ledger.observe_tp(tp, now=now_local())
         self.engine = Replay(frames)
         plugin = TrainPlugin()
-        ctx = TaskContext('train', plugin.validate_settings(options), self.engine, Navigator(self.engine), ledger, root)
+        ctx = TaskContext('train', plugin.validate_settings(options), self.engine, Navigator(self.engine), ledger, root,
+                          allow_unverified=allow_unverified)
         return plugin.run(ctx)
 
     def test_settings_schema(self):
@@ -160,7 +165,44 @@ class TestTrain(TestCase):
             self.assertEqual(self.engine.clicks, [(510, 1180)])
             r = self.play(*([FINAL] * 12), enabled=True, dry_run=False, confirm_grace_s=1)
             self.assertEqual(r.status, Status.NEEDS_REVIEW)
+            self.assertEqual(r.reason, '确认后未核实进入自主训练（严禁重试扣 TP）')
             self.assertEqual(self.engine.clicks, [(510, 1180)])
+
+    def test_manual_background(self):
+        now = now_local()
+        for mark, points in [('！', [(638, 1225)]), ('!', [(638, 1225), (638, 1218)])]:
+            with patch('maauma.tasks.train.runner.now_local', return_value=now):
+                r = self.play(FINAL + mark, FINAL, 'Connecting', *([RUNNING] * len(points)), MENU, COMMON_HOME,
+                              enabled=True, dry_run=False, allow_unverified=True)
+            self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(minutes=50)))
+            self.assertEqual(r.payload, dict(confirm_clicked=True, backgrounded=True, tp_before=50, tp_after=35))
+            self.assertEqual(self.engine.clicks, [(510, 1180), *points, (360, 350)])
+
+    def test_manual_gates(self):
+        for enabled, dry in [(False, False), (True, True)]:
+            r = self.play(FINAL, enabled=enabled, dry_run=dry, allow_unverified=True)
+            self.assertEqual((r.status, r.spent_tp, self.engine.clicks), (Status.SKIPPED, 0, []))
+
+    def test_menu_failure_keeps_spend(self):
+        now = now_local()
+        with patch('maauma.tasks.train.runner.now_local', return_value=now):
+            r = self.play(FINAL, {**RUNNING, 320: ['剩餘時間 0：02：03']}, *([RUNNING] * 7),
+                          enabled=True, dry_run=False, allow_unverified=True)
+        self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(seconds=138)))
+        self.assertFalse(r.payload['backgrounded'])
+        self.assertEqual(self.engine.clicks, [(510, 1180), *s.MENU_ICON_POINTS])
+
+    def test_static_transition(self):
+        with patch('maauma.tasks.train.runner.sleep'):
+            r = self.play(*([COMMON_HOME] * 5), FINAL)
+        self.assertEqual((r.perf.captures, r.perf.roi_ocr_calls), (6, 7))
+        self.assertEqual(self.engine.clicks, [(360, 300)])
+
+    def test_running_redline_and_fading_confirm(self):
+        fading = {**RUNNING, 925: ['開始自主訓練培育！']}
+        r = self.play(FINAL, fading, RUNNING, COMMON_REFILL_PANEL, enabled=True, dry_run=False, allow_unverified=True)
+        self.assertEqual((r.status, r.spent_tp), (Status.BLOCKED_REDLINE, 15))
+        self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225)])
 
     def test_wait(self):
         now = now_local()
