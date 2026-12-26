@@ -10,8 +10,8 @@
 | ID | 模块 | 目标行数 | 状态 | 验收判据 | 当前阻塞点 |
 |---|---|---|---|---|---|
 | **M0** | 洁净骨架 + 宪法 + L1 门禁 | ~300 | ✅ 已完成 | `hygiene.py` & 基础单测全绿，Git 洁净基线 | 无 |
-| **M1** | `core/` 底座（paths/device/lease/atomic_io/text_norm/clock） | ~350 | ⬜ 未开始 | 设备连接+`RawWithGzip`+有界等待+排他锁+原子写单测全绿 | 待 Neon 派单 |
-| **M2** | `vision/` 高速引擎（常驻 Engine + L0/L1/L2/L3 + 内存帧缓冲 + 四道闸） | ~500 | ⬜ 未开始 | 实机冒烟：1 秒内 L1 认屏 + L2 读 TP/RP + `full_ocr=0` | 依赖 M1 |
+| **M1** | `core/` 底座（paths/device/lease/atomic_io/text_norm/clock） | ~663 | ✅ 已完成 | 设备连接+`RawWithGzip`+有界等待+排他锁+原子写单测全绿（L1=0，34/34） | 无 |
+| **M2** | `vision/` 高速引擎（常驻 Engine + L0/L1/L2/L3 + 内存帧缓冲 + 四道闸） | ~500 | ⬜ 未开始 | 实机冒烟：1 秒内 L1 认屏 + L2 读 TP/RP + `full_ocr=0` | 待 Neon 派单 |
 | **M3** | `runtime/` + `scheduler/`（插件宿主 + NextRun + 双锚点账本 + 电源/通知） | ~550 | ⬜ 未开始 | 零业务名硬编码、额度/跨日/断连/账本 L2 单测全绿 | 依赖 M1, M2 |
 | **M4** | `webui/`（极薄后端 + SSE + 拆分单一离线前端） | ~450 | ⬜ 未开始 | 页面可启动、`/api/state` 零截屏、按 schema 渲染配置 | 依赖 M3 |
 
