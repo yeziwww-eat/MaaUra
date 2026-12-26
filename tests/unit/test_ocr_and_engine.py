@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from maauma.core.device import DeviceConnectionError
+from maauma.core.device import DEFAULT_PACKAGE_NAME, DeviceConnectionError, JobTimeoutError
 from maauma.tasks._base import PerfMetrics
 from maauma.vision.engine import VisionEngine
 from maauma.vision.ocr import OcrItem
@@ -84,6 +84,25 @@ class VisionTests(unittest.TestCase):
         self.assertFalse(e.is_connected)
         self.tasker.bind.return_value = False
         self.assertRaises(DeviceConnectionError, e.connect)
+
+    def test_app_lifecycle(self):
+        for action in (self.engine.start_app, self.engine.stop_app):
+            for bad in (None, 0, '', ' \t'):
+                with self.assertRaisesRegex(ValueError, 'package'):
+                    action(bad)
+        self.assertFalse(self.engine.is_connected)
+        self.engine.start_app()
+        self.controller.post_start_app.assert_called_once_with(DEFAULT_PACKAGE_NAME)
+        self.controller.post_start_app.return_value.wait.assert_not_called()
+        self.controller.post_stop_app.return_value.succeeded = False
+        with self.assertRaisesRegex(RuntimeError, 'stop_app'):
+            self.engine.stop_app('test.app')
+        self.controller.post_stop_app.assert_called_once_with('test.app')
+        self.controller.post_stop_app.return_value.wait.assert_not_called()
+        engine = VisionEngine(controller=self.controller, resource=self.resource, tasker=self.tasker,
+                              matcher=Mock(), job_timeout_s=.001)
+        self.controller.post_start_app.return_value.done = False
+        self.assertRaises(JobTimeoutError, engine.start_app)
 
     def test_actions(self):
         e = self.engine

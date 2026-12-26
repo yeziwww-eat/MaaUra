@@ -1,7 +1,10 @@
 import unittest
 from unittest.mock import ANY, Mock, call
 
+from maauma.core.device import DEFAULT_PACKAGE_NAME
+from maauma.runtime import AwakeGuard, launch_game_app
 from maauma.runtime.context import TaskContext
+from maauma.runtime.recovery import AwakeGuard as LegacyGuard
 from maauma.tasks._base import TaskPlugin, TaskStatus
 from maauma.tasks.home import HomePlugin
 from maauma.tasks.home.runner import run_home
@@ -15,9 +18,10 @@ HOME = 'common.home'
 
 
 class HomeTests(unittest.TestCase):
-    def simulate(self, frames, texts=(), tp=(26, 100), **settings):
+    def simulate(self, frames, texts=(), tp=(26, 100), box=(300, 800, 120, 60), has_skip=True, **settings):
         plugin = HomePlugin()
         engine = self.engine = Mock(perf=PerfCounter())
+        engine.matcher.templates_root.joinpath.return_value.is_file.return_value = has_skip
         self.ledger = Mock()
         self.ms = 0
 
@@ -39,7 +43,8 @@ class HomeTests(unittest.TestCase):
             self.assertGreaterEqual(self.ms, 1500)
             self.assertGreaterEqual(engine.perf.captures, 3)
             engine.perf.fullscreen_ocr_calls += 1
-            return [OcrItem(t, .99, (300, 800, 120, 60)) for t in texts]
+            lines = texts[frame] if isinstance(texts, dict) else texts
+            return [OcrItem(t, .99, box) for t in lines]
 
         engine.capture.side_effect = capture
         engine.match.side_effect = match
@@ -94,12 +99,59 @@ class HomeTests(unittest.TestCase):
         self.engine.press_key.assert_called_once_with(4)
 
     def test_loading_timeout(self):
-        result = self.simulate([None] * 20, ('Connecting', '關閉'))
+        result = self.simulate([None] * 20, ('Connecting', '關閉'), max_steps=20)
         self.assertEqual(result.status, TaskStatus.FAILED)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 1)
         self.engine.dump_failure_frames.assert_called_once()
         self.engine.tap.assert_not_called()
         self.engine.press_key.assert_not_called()
+
+    def test_power(self):
+        self.assertIs(AwakeGuard, LegacyGuard)
+        engine, sleep = Mock(), Mock()
+        for delay in (-1, 1, True, float('nan')):
+            self.assertRaises(ValueError, launch_game_app, engine, wait_after_s=delay)
+        engine.start_app.assert_not_called()
+        launch_game_app(engine, package='test.app', sleep_fn=sleep)
+        engine.start_app.assert_called_once_with('test.app')
+        sleep.assert_called_once_with(.5)
+
+    def test_cold_start(self):
+        frames = [0] * 11 + [1] * 6 + [2] * 6 + ['home.login_skip', HOME]
+        result = self.simulate(frames, {0: ['系統應用'], 1: ['Loading'], 2: ['Tap To Start']})
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 3)
+        self.engine.start_app.assert_called_once_with(DEFAULT_PACKAGE_NAME)
+        self.engine.press_key.assert_not_called()
+        self.assertEqual(self.engine.tap.call_args_list, [
+            call(360, 640, asserted_screen='home.title_screen', allow_danger_band=False),
+            call(341, 1142, asserted_screen='home.login_skip', allow_danger_band=True)])
+
+    def test_desktop_loop(self):
+        for enabled in (True, False):
+            result = self.simulate([None] * 30, ['游戏中心'], auto_launch=enabled)
+            self.assertEqual(result.status, TaskStatus.FAILED)
+            self.assertEqual(self.engine.start_app.call_count, int(enabled))
+            self.engine.tap.assert_not_called()
+            self.engine.press_key.assert_not_called()
+
+    def test_legacy_templates(self):
+        result = self.simulate(['home.login_skip', HOME], has_skip=False)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.tap.assert_not_called()
+
+    def test_startup_guards(self):
+        for text in ('點選畫面', '遊戲開始', '点击画面'):
+            self.simulate([None] * 11 + [HOME], [text])
+            self.engine.tap.assert_called_once_with(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
+        for text in ('消耗', '使用道具', '購買寶石'):
+            self.simulate([None] * 11 + [HOME], [text, 'SKIP', '游戏开始', '游戏中心'])
+            self.engine.start_app.assert_not_called()
+            self.engine.tap.assert_not_called()
+        self.simulate([None] * 11 + [HOME], ['公告', 'SKIP'])
+        self.engine.tap.assert_called_once_with(360, 830, asserted_screen='home.close_ocr', allow_danger_band=False)
+        self.simulate([None] * 11 + [HOME], ['SKIP', '游戏开始'], box=(300, 1080, 120, 60))
+        self.engine.tap.assert_not_called()
 
     def test_settings(self):
         plugin = HomePlugin()
@@ -107,7 +159,11 @@ class HomeTests(unittest.TestCase):
         self.assertIs(plugin.verified, False)
         defaults = plugin.default_settings()
         self.assertEqual(plugin.validate_settings(defaults), defaults)
-        for key, value in [('extra', 1), ('max_steps', 2), ('max_steps', 31), ('max_steps', 3.0),
-                           ('enabled', 1), ('sync_resources', 'false')]:
+        legacy = defaults.copy()
+        self.assertTrue(legacy.pop('auto_launch'))
+        self.assertEqual(plugin.validate_settings(legacy), defaults)
+        self.assertEqual(plugin.validate_settings(defaults | {'max_steps': 60})['max_steps'], 60)
+        for key, value in [('extra', 1), ('max_steps', 2), ('max_steps', 61), ('max_steps', 3.0),
+                           ('enabled', 1), ('sync_resources', 'false'), ('auto_launch', 1)]:
             with self.assertRaisesRegex(ValueError, key):
                 plugin.validate_settings(defaults | {key: value})

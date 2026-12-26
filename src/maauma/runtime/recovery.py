@@ -1,27 +1,13 @@
-import ctypes
-import sys
 import time
 from typing import Any, Callable, TypeVar
 
 from maauma.core.device import DeviceConnectionError, JobTimeoutError
+from maauma.runtime.power import AwakeGuard as AwakeGuard
 
 T = TypeVar('T')
 
 class TaskCancelledError(RuntimeError):
     pass
-
-class AwakeGuard:
-    def __init__(self, enabled: bool = True):
-        self.enabled = enabled and sys.platform == 'win32'
-
-    def __enter__(self):
-        if self.enabled and not ctypes.windll.kernel32.SetThreadExecutionState(0x80000001):
-            raise OSError('无法设置系统保活')
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        if self.enabled:
-            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
 
 def run_with_reconnect_retry(fn: Callable[[], T], *, engine: Any, max_retries: int = 1,
                              retry_delay_s: float = 0.5, sleep_fn: Callable[[float], None] = time.sleep) -> T:

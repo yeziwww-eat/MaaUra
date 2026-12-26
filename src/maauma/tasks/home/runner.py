@@ -1,10 +1,13 @@
 import time
 
+import numpy as np
+
 from maauma.core.clock import now_local
 from maauma.core.text_norm import normalize_for_match
 from maauma.runtime.context import TaskContext
+from maauma.runtime.power import launch_game_app
 from maauma.tasks._base import TaskResult, TaskStatus
-from maauma.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, REDLINES
+from maauma.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, LOGIN_SKIP, REDLINES
 from maauma.vision.common_screens import COMMON_GACHA, COMMON_HOME
 from maauma.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS,
                                    check_gem_screen, check_spend_guard)
@@ -18,29 +21,57 @@ def _refresh(ctx, frame):
         ctx.ledger.observe_rp(rp[0], maximum=rp[1], now=now)
 
 
-def _recover(ctx, frame):
+DESKTOP = ('游戏中心', '遊戲中心', '每日新发现', '每日新發現', '系统应用', '系統應用', '应用商店', '應用商店')
+TITLE = tuple(map(normalize_for_match, ('tap to start', '點選畫面', '点选画面', '點擊畫面', '点击画面', '遊戲開始', '游戏开始')))
+
+
+def _recover(ctx, frame, *, starting):
     items = ctx.engine.fullscreen_ocr_fallback(frame, reason='home_unknown')
+    ctx.check_cancelled()
     text = normalize_for_match(''.join(i.text for i in items))
     for guard in (check_gem_screen, check_spend_guard):
         if (verdict := guard(text)).blocked:
-            return verdict.reason, False
-    if any(word in text for word in ('connecting', 'loading', '下載中', '下载中')):
-        return None, True
+            return verdict.reason, 'blocked'
+    if not text or any(word in text for word in ('connecting', 'loading', '下載中', '下载中')):
+        return None, 'loading'
+    if any(v in text for v in GEM_SPEND_VERBS):
+        return None, 'hold'
+    if any(word in text for word in DESKTOP):
+        return None, 'desktop'
     # 消耗 TP 或宝石的确认框也叫「確定」或「確認」，绝不能作为通用关闭项。
-    buttons = [i for i in items if normalize_for_match(i.text) == '关闭' and i.score >= .9]
-    ctx.check_cancelled()
-    if len(buttons) == 1 and not any(v in text for v in GEM_SPEND_VERBS):
+    buttons = [i for i in items if normalize_for_match(i.text) in ('关闭', 'skip')]
+    if buttons:
+        if len(buttons) != 1 or not buttons[0].score >= .9:
+            return None, 'hold'
         x, y, w, h = buttons[0].box
         if w > 0 and h > 0 and 0 <= y < y + h <= DANGER_Y_MIN and 0 <= x < x + w <= 720:
             ctx.engine.tap(x + w // 2, y + h // 2, asserted_screen='home.close_ocr', allow_danger_band=False)
-            return None, False
+            return None, 'advance'
+        return None, 'hold'
+    prompt = ''.join(normalize_for_match(i.text) for i in items if i.score >= .9)
+    if not any(w in text for w in ('确定', '确认')) and any(word in prompt for word in TITLE):
+        ctx.engine.tap(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
+        return None, 'advance'
+    # 冷启动的厂商标志和过场动画也会有文字，返回键可能直接退出客户端。
+    if starting:
+        return None, 'loading'
     ctx.engine.press_key(BACK_KEY)
-    return None, False
+    return None, 'hold'
+
+
+def _expected(ctx):
+    # 旧版资源包缺登录奖励图标，不能因此阻断后面的主页匹配，也不能改靠坐标盲点。
+    template = LOGIN_SKIP.anchors[0].template
+    if ctx.engine.matcher.templates_root.joinpath(template).is_file():
+        return EXPECTED
+    ctx.log(f'缺少 {template}，本轮禁用登录奖励图标跳过')
+    return tuple(spec for spec in EXPECTED if spec != LOGIN_SKIP)
 
 
 def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monotonic) -> TaskResult:
     engine, nav = ctx.engine, ctx.navigator
     started = nav.reset_perf()
+    expected = _expected(ctx)
 
     def finish(status, reason):
         if status != TaskStatus.SUCCESS:
@@ -53,22 +84,27 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
         return ctx.make_result(status, reason, perf=perf)
 
     unknown = 0
-    inspected = loading = escaping = False
+    inspected = loading = escaping = launched = False
     for _ in range(ctx.settings['max_steps']):
         ctx.check_cancelled()
         nav.record_step()
         frame = engine.capture(tag='home')
-        hit = engine.match(frame, EXPECTED, redline_specs=REDLINES)
+        hit = engine.match(frame, expected, redline_specs=REDLINES)
         ctx.check_cancelled()
         if hit is None:
             if not unknown:
                 since = monotonic_fn()
             unknown += 1
-            if not inspected and nav.should_trigger_l3(unknown, monotonic_fn() - since):
-                inspected = True
-                reason, loading = _recover(ctx, frame)
+            if nav.should_trigger_l3(unknown, monotonic_fn() - since) and (
+                    not inspected or not np.array_equal(frame, last)):
+                inspected, last, unknown = True, frame, 0
+                reason, action = _recover(ctx, frame, starting=loading or launched)
                 if reason:
                     return finish(TaskStatus.BLOCKED_REDLINE, reason)
+                loading = action in ('desktop', 'loading', 'advance')
+                if action == 'desktop' and ctx.settings['auto_launch'] and not launched:
+                    launch_game_app(engine, sleep_fn=sleep_fn)
+                    launched, inspected = True, False
         else:
             unknown = 0
             inspected = loading = False
@@ -81,7 +117,7 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                 if ctx.settings['sync_resources']:
                     _refresh(ctx, frame)
                 return finish(TaskStatus.SUCCESS, '已回主页')
-            elif sid in (CLOSE.screen_id, BACK.screen_id):
+            elif sid in (CLOSE.screen_id, BACK.screen_id, LOGIN_SKIP.screen_id):
                 x, y, w, h = hit.matched_roi
                 cy = y + h // 2
                 engine.tap(x + w // 2, cy, asserted_screen=sid, allow_danger_band=DANGER_Y_MIN <= cy <= DANGER_Y_MAX)

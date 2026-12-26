@@ -15,24 +15,26 @@ class HomePlugin:
     risk_level = RiskLevel.READ_ONLY
 
     def default_settings(self) -> dict[str, Any]:
-        return dict(enabled=False, max_steps=20, sync_resources=True)
+        return dict(enabled=False, max_steps=30, sync_resources=True, auto_launch=True)
 
     def validate_settings(self, raw: dict[str, Any]) -> dict[str, Any]:
         defaults = self.default_settings()
-        if not isinstance(raw, dict) or raw.keys() != defaults.keys():
+        if not isinstance(raw, dict) or raw.keys() | {'auto_launch'} != defaults.keys():
             raise ValueError(f'home={raw!r}，期望字段 {tuple(defaults)}')
-        for key in ('enabled', 'sync_resources'):
+        raw = defaults | raw
+        for key in ('enabled', 'sync_resources', 'auto_launch'):
             if type(raw[key]) is not bool:
                 raise ValueError(f'{key}={raw[key]!r}，期望布尔值')
         steps = raw['max_steps']
-        if type(steps) is not int or not 3 <= steps <= 30:
-            raise ValueError(f'max_steps={steps!r}，期望 3~30 的整数')
-        return raw.copy()
+        if type(steps) is not int or not 3 <= steps <= 60:
+            raise ValueError(f'max_steps={steps!r}，期望 3~60 的整数')
+        return raw
 
     def settings_schema(self) -> list[dict[str, Any]]:
         return [
             dict(key='enabled', label='启用自动执行', type='bool', help='实机验收后才可自动执行'),
-            dict(key='max_steps', label='最大自愈步数', type='int', min=3, max=30, help='达到上限后停手留证'),
+            dict(key='max_steps', label='最大自愈步数', type='int', min=3, max=60, help='达到上限后停手留证'),
+            dict(key='auto_launch', label='未启动时自动拉起游戏', type='bool', help='检测到停在模拟器桌面时拉起繁中服客户端'),
             dict(key='sync_resources', label='到主页后刷新 TP/RP', type='bool', help='只更新成功识别的资源'),
         ]
 

@@ -8,7 +8,7 @@ from maa.resource import Resource
 from maa.tasker import Tasker
 
 from maauma.core import paths
-from maauma.core.device import (DEFAULT_JOB_TIMEOUT_S, ConnectedDevice, DeviceConnectionError,
+from maauma.core.device import (DEFAULT_JOB_TIMEOUT_S, DEFAULT_PACKAGE_NAME, ConnectedDevice, DeviceConnectionError,
                                 capture_frame_bounded, check_frame_health, connect_controller, wait_job_bounded)
 from maauma.core.device_config import DeviceConfig, load_device_config
 from maauma.tasks._base import PerfMetrics, ScreenSpec
@@ -129,6 +129,16 @@ class VisionEngine:
             assert_safe_click(x, y, asserted_screen=asserted_screen, allow_danger_band=allow_danger_band)
         job = self.connect().controller.post_swipe(x1, y1, x2, y2, duration_ms)
         wait_job_bounded(job, timeout_s=self._timeout, label='swipe')
+
+    def start_app(self, package: str = DEFAULT_PACKAGE_NAME) -> None:
+        if not isinstance(package, str) or not package.strip():
+            raise ValueError(f'package={package!r}，期望非空白字符串')
+        wait_job_bounded(self.connect().controller.post_start_app(package), timeout_s=self._timeout, label='start_app')
+
+    def stop_app(self, package: str = DEFAULT_PACKAGE_NAME) -> None:
+        if not isinstance(package, str) or not package.strip():
+            raise ValueError(f'package={package!r}，期望非空白字符串')
+        wait_job_bounded(self.connect().controller.post_stop_app(package), timeout_s=self._timeout, label='stop_app')
 
     def press_key(self, keycode: int) -> None:
         wait_job_bounded(self.connect().controller.post_click_key(keycode), timeout_s=self._timeout, label='key')
