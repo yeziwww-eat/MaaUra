@@ -53,7 +53,7 @@ class HygieneGateTests(unittest.TestCase):
             self.assertIn("AST_EXEC_TEST", rules)
 
     def test_registry_fails_fast_on_unknown_plugin(self) -> None:
-        self.assertEqual(plugin_ids(), ('home', 'daily_gifts'))
+        self.assertEqual(plugin_ids(), ('home', 'daily_gifts', 'train', 'arena'))
         with self.assertRaises(KeyError):
             get_plugin("nonexistent")
 

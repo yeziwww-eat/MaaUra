@@ -5,13 +5,18 @@ from pathlib import Path
 from urllib.request import urlopen
 
 from maauma.scheduler.store import SchedulerStore
-from maauma.tasks.registry import get_plugin, list_plugins
+from maauma.tasks.registry import list_plugins
 from maauma.webui.routes import WebApi
 from maauma.webui.server import WebUIServer
 
 
 class PluginHotplugTests(unittest.TestCase):
     def test_removal_archives_settings_and_state_without_affecting_home(self):
+        for plugin in list_plugins():
+            with self.subTest(removed=plugin.id):
+                self.check_removal(plugin.id)
+
+    def check_removal(self, removed):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             old = SchedulerStore(list_plugins(), runtime_root=root)
@@ -23,21 +28,22 @@ class PluginHotplugTests(unittest.TestCase):
             old.save(cfg)
             before = json.loads(old.path.read_text(encoding='utf-8'))
 
-            api = WebApi(runtime_root=root, plugins=(get_plugin('home'),))
+            remaining = tuple(p for p in list_plugins() if p.id != removed)
+            api = WebApi(runtime_root=root, plugins=remaining)
             api.store.load()
             after = json.loads(old.path.read_text(encoding='utf-8'))
             for key in ('tasks', 'task_states'):
-                self.assertEqual(after[key], {'home': before[key]['home']})
-                self.assertEqual(after['_orphaned']['daily_gifts'][key], before[key]['daily_gifts'])
+                self.assertEqual(after[key], {p.id: before[key][p.id] for p in remaining})
+                self.assertEqual(after['_orphaned'][removed][key], before[key][removed])
 
             server = WebUIServer(api, port=0).start()
             try:
                 with urlopen(server.url + '/api/state', timeout=5) as response:
                     self.assertEqual(response.status, 200)
                     state = json.load(response)
-                self.assertEqual([p['id'] for p in state['plugins']], ['home'])
-                home = state['plugins'][0]
-                self.assertEqual(home['settings'], before['tasks']['home'])
-                self.assertEqual(home['state'], before['task_states']['home'])
+                self.assertEqual([p['id'] for p in state['plugins']], [p.id for p in remaining])
+                for plugin in state['plugins']:
+                    self.assertEqual(plugin['settings'], before['tasks'][plugin['id']])
+                    self.assertEqual(plugin['state'], before['task_states'][plugin['id']])
             finally:
                 server.stop()

@@ -46,6 +46,14 @@ class DailyGiftsTests(TestCase):
         self.assertEqual(engine.capture.call_count, len(frames))
         return result
 
+    def test_home_icon_search_contains_live_bounds(self):
+        for spec, bounds in ((GIFT_ICON, (626, 892, 36, 42)), (MISSION_ICON, (629, 802, 38, 43))):
+            with self.subTest(screen=spec.screen_id):
+                x, y, w, h = spec.anchors[0].roi
+                left, top, width, height = bounds
+                self.assertTrue(x <= left and left + width <= x + w)
+                self.assertTrue(y <= top and top + height <= y + h)
+
     def test_complete(self):
         result = self.play(GIFTS + MISSIONS)
         self.assertEqual(result.status, TaskStatus.SUCCESS)

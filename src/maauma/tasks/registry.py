@@ -8,12 +8,16 @@
 from __future__ import annotations
 
 from maauma.tasks._base import TaskPlugin
+from maauma.tasks.arena import ArenaPlugin
 from maauma.tasks.daily_gifts import DailyGiftsPlugin
 from maauma.tasks.home import HomePlugin
+from maauma.tasks.train import TrainPlugin
 
 _PLUGINS: tuple[TaskPlugin, ...] = (
     HomePlugin(),
     DailyGiftsPlugin(),
+    TrainPlugin(),
+    ArenaPlugin(),
 )
 
 
