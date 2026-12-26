@@ -325,17 +325,36 @@ class TestTrain(TestCase):
         self.assertEqual(self.play(s.TRAIN_RANK, reroll).status, Status.NEEDS_REVIEW)
         self.assertEqual(self.engine.clicks, [(362, 1175)])
 
+    def test_island_factor_fee_only_on_left(self):
+        f = [item('因子獲得', 180, 10), item('再次獲得因子', 118, 1145),
+             item('TP 消耗30', 145, 1183), item('確定因子', 452, 1160)]
+        self.assertEqual(self.play(s.TRAIN_RANK, f, COMMON_HOME).status, Status.SUCCESS)
+        self.assertEqual(self.engine.clicks, [(362, 1175), (512, 1178)])
+        self.assertEqual(self.play(s.TRAIN_RANK, [*f, item('消耗TP', 420, 790)]).status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.engine.clicks, [(362, 1175)])
+
+    def test_island_factor_full_height_confirmation(self):
+        dialog = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050),
+                  item('確定後將無法再次獲得因子', 236, 1095), item('確定', 478, 1160)]
+        stale = [item('再次獲得因子', 118, 1145), item('TP 消耗30', 145, 1183), item('確定因子', 452, 1160)]
+        self.assertEqual(self.play(s.TRAIN_RANK, dialog, dialog, stale, COMMON_HOME).status, Status.SUCCESS)
+        self.assertEqual(self.engine.clicks, [(362, 1175), (488, 1170)])
+
     def test_finished_dialog_home(self):
         early = [item('再次培育', 510, 860)]
         end = [*early, item('前往主頁面', 170, 860)]
         r = self.play(s.TRAIN_RANK, early, end, COMMON_HOME)
         self.assertEqual(r.status, Status.SUCCESS)
         self.assertEqual(self.engine.clicks, [(362, 1175), (180, 870)])
+        island = [item('培育結束', 295, 312), item('前往主頁面', 138, 906), item('再次培育', 465, 906)]
+        self.assertEqual(self.play(s.TRAIN_RANK, island, COMMON_HOME).status, Status.SUCCESS)
+        self.assertEqual(self.engine.clicks, [(362, 1175), (148, 916)])
 
     def test_early_factor_and_missing_template(self):
         r = self.play(s.TRAIN_END, '結束', [item('因子獲得', 220, 80)], COMMON_HOME, buy_skills=False)
         self.assertEqual((r.status, r.payload['score']), (Status.SUCCESS, None))
-        self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (512, 1178)])
+        # 只有标题时按钮尚未出现，不能提前点危险带。
+        self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783)])
         with patch.object(TemplateMatcher, 'match_anchor', side_effect=FileNotFoundError):
             r = self.play(s.TRAIN_END, '結束', s.TRAIN_EVO, buy_skills=False)
         self.assertEqual(r.status, Status.NEEDS_REVIEW)

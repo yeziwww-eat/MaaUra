@@ -68,7 +68,8 @@ def is_grade(items):
 
 def settlement(ctx, frame):
     # 奖励标题和宝石数量可能分在两块，必须合并后检查消费动词。
-    return read(ctx, frame, (0, 0, 720, 205), (45, 350, 630, 555), (25, 925, 670, 330))
+    # 无人岛结尾的按钮跨过 y=905，分割会同时截断「前往主頁面」与「再次培育」。
+    return read(ctx, frame, (0, 0, 720, 205), (45, 300, 630, 665), (25, 965, 670, 290))
 
 
 def tap(ctx, spec, pos):

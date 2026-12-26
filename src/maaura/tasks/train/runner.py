@@ -54,32 +54,62 @@ def _settle(ctx, spec, frame=None):
         s.tap(ctx, 'train.end_dialog', (527, 783))
         frame, spec = resolve_evolutions(ctx)
     score = None
+    sent = set()
     for step in range(26):
         if spec == COMMON_HOME:
             return TaskResult(Status.SUCCESS, '育成结算完成', payload={'score': score})
         if step == 25:
             break
         text, items = s.settlement(ctx, frame)
+        if score is None and '赛馬娘詳情' in text and '培育資訊' in text:
+            score = parse_int(ctx.engine.ocr_roi_text(frame, (91, 265, 104, 27)).replace(',', ''))
         if score is None and s.is_grade(items):
             values = [i.text for i in items if i.score >= .9 and 320 <= i.box[0] <= 400 and 600 <= i.box[1] <= 660]
             if len(values) == 1:
                 score = parse_int(values[0].replace(',', ''))
         if spec == s.TRAIN_RANK and score is None:
             score = parse_int(ctx.engine.ocr_roi_text(frame, (300, 525, 390, 110)))
-        if action := _result_action(spec, text, items):
+        # 确定后 Connecting 会短暂透出带 TP 的旧因子页，只等待，不重复确认。
+        stale = ('train.factor_confirm' in sent and '再次获得因子' in text and '确定因子' in text
+                 and '确定要' not in text)
+        if not stale and (action := _result_action(spec, text, items)) and action[0] not in sent:
             s.tap(ctx, *action)
+            if action[0] in ('train.factor', 'train.factor_confirm'):
+                sent.add(action[0])
         sleep(.2)
         frame, spec = s.observe(ctx, (s.TRAIN_RANK, COMMON_HOME))
     raise s.Review('结算未回到主页')
 
 
+def _factor_ready(items):
+    def has(labels, left, right, top, bottom):
+        return any(i.score >= .9 and i.text in labels and left <= i.box[0] < right
+                   and top <= i.box[1] < bottom for i in items)
+    return (has(('因子獲得',), 140, 270, 0, 100)
+            and has(('再次獲得因子', '再次獲得'), 70, 230, 1130, 1190)
+            and has(('確定因子', '確定'), 417, 544, 1140, 1195))
+
+
 def _result_action(spec, text, items):
     # 因子左键会额外扣 TP，二次确认还可能透出底页标题。
+    if _factor_ready(items) and '确定要' not in text:
+        # 只排除完全落在左键内的费用行，其他区域出现消耗仍拦截。
+        other = ''.join(i.text for i in items if not (
+            70 <= i.box[0] and i.box[0]+i.box[2] <= 342 and 1178 <= i.box[1] < 1215
+            and normalize_for_match(i.text) == 'tp消耗30'))
+        if not any(t in normalize_for_match(other) for t in ('tp', '消耗', '使用', '花费')):
+            return 'train.factor', (512, 1178)
     if '确定要再次获得' in text or ('tp' in text and any(t in text for t in ('消耗', '使用', '花费'))):
         raise s.Review('疑似再次获得因子，停止结算')
     if '确定要获得此因子' in text:
         if '消耗' not in text and '再次获得此因子' not in text:
-            return 'train.factor_confirm', (527, 783)
+            if '确认获得因子' in text and '确定後将無法再次获得因子' in text:
+                return 'train.factor_confirm', _button([i for i in items if i.score >= .9 and
+                    440 <= i.box[0] < 550 and 1140 <= i.box[1] < 1200], '確定')
+            if any(i.score >= .9 and i.text == '確認' and 410 <= i.box[0] < 560 and
+                   740 <= i.box[1] < 805 for i in items):
+                return 'train.factor_confirm', (527, 783)
+            return None
         raise s.Review('因子确认疑似扣费')
     footer = [i for i in items if i.score >= .9 and i.box[1] >= 925]
     if any(t in text for t in ('前往主頁面', '前往主页面', '再次培育', '开放赛馬娘故事', '培育结束')):
@@ -90,7 +120,7 @@ def _result_action(spec, text, items):
         pos = _button(targets, targets[0].text) if len(targets) == 1 else None
         return ('train.finished', pos) if pos is not None else None
     if '因子获得' in text:
-        return 'train.factor', (512, 1178)
+        return None
     if '再次获得' in text:
         return None
     if spec or s.is_grade(items) or any(t in text for t in ('詳情', '详情', '历代', '获得', '報酬', '报酬', '已領取', '已领取', '新增粉絲', 'rank')):
@@ -264,6 +294,10 @@ def _start(ctx, payload):
             sleep(.15)
             continue
         text, items = s.read(ctx, frame, (45, 270, 630, 650))
+        if spec is None and '培育结束' in text:
+            final, _ = s.settlement(ctx, frame)
+            if '再次培育' in final and '前往主頁面' in final:
+                return _settle(ctx, None, frame)
         if is_hall_of_fame_limit_dialog(text):
             skip = ctx.settings['hall_limit_policy'] == 'skip'
             return TaskResult(Status.SKIPPED if skip else Status.NEEDS_REVIEW, '殿堂上限，停止育成')
@@ -271,6 +305,12 @@ def _start(ctx, payload):
             s.tap(ctx, 'train.rental', s.RENTAL_CANCEL)
             return TaskResult(Status.SKIPPED, '已取消租借')
         header, _ = s.read(ctx, frame, (0, 0, 720, 210))
+        if spec is None and '赛馬娘詳情' in header and '培育資訊' in text and (
+                ctx.engine.ocr_roi_text(frame, (349, 203, 190, 33)) == '自主訓練賽馬娘'):
+            return _settle(ctx, None, frame)
+        if spec is None and ('确认获得因子' in header or
+                             '因子获得' in header and _factor_ready(s.settlement(ctx, frame)[1])):
+            return _settle(ctx, None, frame)
         footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
         # 预约弹窗淡出时底层确认按钮也能读到，不能把两屏重叠帧当作确认页。
         if '竞赛預約完畢' not in text and '最后确认' in header.replace('後', '后') and '开始自主训练培育' in footer:
