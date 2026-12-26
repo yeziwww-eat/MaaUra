@@ -139,14 +139,16 @@ class StoryTests(unittest.TestCase):
     def test_ex(self, select):
         detail = {s.EX_TITLE: '競賽詳情', s.EX_NAME: 'EX 練習賽', s.EX_TRACK: '草地 一哩',
                   s.EX_REQUIREMENT: '第2話開放條件：第1名', s.EX_ENTRY: '參賽'}
-        choose = (None, {s.EX_SELECT: '篩選', s.EX_DECIDE: '決定'})
+        choose = (None, {s.EX_SELECT: '選擇參賽賽馬娘', s.EX_DECIDE: '決定'})
         finish = {s.EX_TITLE: '競賽結果', s.EX_RESULT: '第2名', s.EX_CLOSE: '結束'}
         self.assertEqual(self.replay(LIST, (None, detail)).status, Status.SKIPPED)
         select.assert_not_called()
+        detail[(45, 400, 399, 48)] = '京都草地3200m（長距離）順·外'
         self.cfg.update(enabled=True, dry_run=False, mute_voice=False)
         select.return_value = SelectionOutcome(SelectorStatus.NO_QUALIFIED_RUNNER, None)
         r = self.replay(LIST, (None, detail), choose, allow_unverified=True)
         self.assertEqual((r.status, r.payload['alert']['level']), (Status.NEEDS_REVIEW, 'error'))
+        self.assertEqual(select.call_args.kwargs['condition'].distance, '長距離')
         select.return_value = SelectionOutcome(SelectorStatus.SELECTED, None)
         for threshold, rank in [('第1名', 1), ('前3名', 3), ('第3名以內', 3)]:
             detail[s.EX_REQUIREMENT] = '第2話開放條件：'+threshold
@@ -159,6 +161,17 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(r.status, Status.SUCCESS)
         self.assertIn((518, 834), self.taps)
         self.assertEqual(select.call_args.kwargs['asserted_screen'], 'story.ex_select')
+        lineup = (None, {s.EX_LINEUP: '練習賽', s.EX_NEXT: '繼續'})
+        paddock = (None, {s.EX_PADDOCK: '練習賽', s.EX_FORWARD: '前往競賽'})
+        start = (None, {s.EX_LINEUP: '練習賽', s.EX_NEXT: '參賽！'})
+        self.taps.clear()
+        win = (None, {s.EX_WIN: '恭喜獲得勝利！', s.EX_RANK: '第1', s.EX_WIN_NEXT: '繼續'})
+        r = self.replay(LIST, (None, detail), choose, choose, lineup, lineup, paddock, start,
+                        win, REWARD, (s.EPISODES_LIST, 'NEW 第二話'), PLAY, PLAYER, MENU,
+                        REWARD, LIST, allow_unverified=True)
+        self.assertEqual(r.status, Status.SUCCESS)
+        self.assertEqual(self.taps[3:6], [(363, 1174), (359, 1173), (363, 1174)])
+        self.assertEqual(r.payload['actual_rank'], 1)
 
     def test_schema(self):
         self.assertIsInstance(self.plugin, TaskPlugin)

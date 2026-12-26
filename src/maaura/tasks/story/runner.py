@@ -100,6 +100,20 @@ def _ex_reader(ctx, frame):
     return read
 
 
+def _pre_race(ctx, frame, phase, read):
+    if phase == 'ex_result':
+        if read(s.EX_LINEUP) == '練習賽' and (btn := read(s.EX_NEXT, '繼續')):
+            return btn, 'ex_paddock'
+        if view := read(s.EX_VIEW, '觀看結果'):
+            return view, 'ex_finish'
+    if phase == 'ex_paddock' and _has(ctx, frame, s.EX_PADDOCK, '練習賽', exact=True, threshold=.85):
+        if btn := read(s.EX_FORWARD, '前往競賽'):
+            return btn, 'ex_start'
+    if phase == 'ex_start' and read(s.EX_LINEUP) == '練習賽' and (btn := read(s.EX_NEXT, '參賽')):
+        return btn, 'ex_live'
+    return None, phase
+
+
 def _ex(ctx, frame, phase, cfg, race, payload):
     read = _ex_reader(ctx, frame)
 
@@ -124,20 +138,30 @@ def _ex(ctx, frame, phase, cfg, race, payload):
             return Status.NEEDS_REVIEW, '主线 EX 赛道不可读'
         return entry, 'ex_select'
     if phase in ('ex_select', 'ex_decide'):
-        if not re.search('篩選|顯示設定|選擇賽馬娘', read(s.EX_SELECT)) or read(s.EX_DECIDE) != '決定':
+        if not _has(ctx, frame, s.EX_SELECT, '選擇參賽賽馬娘', exact=True, threshold=.85) or read(s.EX_DECIDE) != '決定':
             return None, phase
         if phase == 'ex_decide':
             return (360, 1076), 'ex_result'
         outcome = select_best_runner(ctx, condition=race['track'], asserted_screen='story.ex_select')
         if outcome.status == SelectorStatus.SELECTED:
+            payload['first_card_score'] = outcome.first_card_score
             return None, 'ex_decide'
         reason = outcome.reason
         if outcome.status == SelectorStatus.NO_QUALIFIED_RUNNER:
             reason = '当前符合该赛道资质的最高评分马娘缺失，请检查阵容'
             payload['alert'] = dict(level='error', message='主线剧情 EX 練習賽：当前赛道无符合资质的候补赛马娘，请检查阵容')
         return Status.NEEDS_REVIEW, reason
-    if phase == 'ex_result' and (view := read(s.EX_VIEW, '觀看結果')):
-        return view, 'ex_finish'
+    if phase in ('ex_result', 'ex_paddock', 'ex_start'):
+        pos, target = _pre_race(ctx, frame, phase, read)
+        if pos or phase != 'ex_result':
+            return pos, target
+    if phase == 'ex_live' and read(s.EX_WIN) == '恭喜獲得勝利！' and read(s.EX_RANK) == '第1':
+        if btn := read(s.EX_WIN_NEXT, '繼續'):
+            payload.update(actual_rank=1, required_rank=race['required_rank'])
+            return btn, 'ex_reward'
+    if phase == 'ex_reward':
+        pos, _ = _player(ctx, frame, 'reward')
+        return pos, 'return' if pos else phase
     if read(s.EX_TITLE) not in ('競賽結果', '競賽結算') or not (close := read(s.EX_CLOSE, '關閉', '結束', '下一步')):
         return None, phase
     result, required = read(s.EX_RESULT), race['required_rank']
@@ -155,6 +179,11 @@ def _ex(ctx, frame, phase, cfg, race, payload):
 
 def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
     character = cfg['category'] == 'character'
+    if phase == 'ex_live' and not sid:
+        # 播放期间没有可操作区，不对每帧动画做大面积文字检测。
+        if not _has(ctx, frame, s.EX_WIN, '恭喜獲得勝利', threshold=.9):
+            return None, phase
+        return _ex(ctx, frame, phase, cfg, race, payload)
     def read(roi):
         return ctx.engine.ocr_roi(frame, roi, only_rec=False)
 
@@ -243,7 +272,7 @@ def run_story(ctx):
             ctx.check_cancelled()
             ctx.engine.tap(*pos, asserted_screen=sid or f'story.{phase}',
                            allow_danger_band=sid == COMMON_HOME.screen_id or phase == 'playing' or
-                           target == 'ex_select' or phase in ('ex_result', 'ex_finish'))
+                           target == 'ex_select' or phase in ('ex_result', 'ex_paddock', 'ex_start', 'ex_finish', 'ex_live'))
             ctx.navigator.record_step()
             if target == 'cancelled':
                 status, reason = Status.SKIPPED, 'dry_run 拦截：已核验免费未读话数，开播前停手'
@@ -253,10 +282,12 @@ def run_story(ctx):
                 dispatched.append(pos)
             elif target == 'ex_select':
                 dispatched.pop()
-            phase, deadline = target, monotonic() + (25 if target == 'play' else 20 if target == 'playing' else 15)
+            # 首次练习赛没有观看结果按钮，3200 米全程播放超过三分钟。
+            budget = {'play': 25, 'playing': 20, 'ex_live': 330, 'ex_start': 35}
+            phase, deadline = target, monotonic() + budget.get(target, 15)
         elif target == 'ex_decide':
             phase = target
-        sleep(.12)
+        sleep(.5 if phase == 'ex_live' else .12)
     else:
         status, reason = Status.NEEDS_REVIEW, f'等待剧情 {phase} 超时'
     if status == Status.NEEDS_REVIEW:
