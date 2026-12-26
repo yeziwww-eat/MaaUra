@@ -15,16 +15,19 @@ RESET = datetime(2026, 12, 27, 5)
 
 
 class DailyRaceTest(unittest.TestCase):
-    def play(self, frames=PATH, tickets=('3', '3'), verified=False, entry='一併參賽', **settings):
+    def play(self, frames=PATH, tickets=('3', '3'), verified=False, entry='一併參賽', button=False, **settings):
         plugin = DailyRacePlugin()
         engine = self.engine = Mock()
         engine.capture.side_effect = frames
-        engine.ocr_roi_text.side_effect = (entry, *tickets, '確認')
+        engine.ocr_roi_text.side_effect = (*tickets, '確認') if button else (entry, *tickets, '確認')
         self.clicks = []
         engine.tap.side_effect = lambda x, y, **kw: self.clicks.append((x, y))
 
         def match(frame, candidates, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+            if candidates == (s.ENTRY_RACE_BUTTON,):
+                self.assertIs(frame, s.DAILY_ENTRY)
+                return MatchResult(candidates[0].screen_id, 1, (468, 1163, 100, 38), 1, False) if button else None
             spec = next(t for t in (*redline_specs, *candidates) if t.screen_id == frame.screen_id)
             return MatchResult(spec.screen_id, 1, spec.anchors[0].roi, 1, spec.is_redline)
 
@@ -43,6 +46,11 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual(len(self.clicks), 7)
         self.assertEqual([c.args for c in self.engine.ocr_roi_text.call_args_list[1:]],
                          [(s.DAILY_BATCH_CONFIRM, roi) for roi in s.TICKET_ROIS])
+
+    def test_entry_template(self):
+        self.assertIn('dry_run', self.play(button=True).reason)
+        self.engine.tap.assert_any_call(518, 1182, asserted_screen=s.DAILY_ENTRY.screen_id, allow_danger_band=True)
+        self.assertEqual(self.engine.ocr_roi_text.call_count, 2)
 
     def test_entry_button(self):
         for label in ('參賽！', '选择赛马娘', '一併參賽!'):

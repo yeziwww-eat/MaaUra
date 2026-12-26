@@ -20,6 +20,7 @@ DAILY_DIFFICULTY = ScreenSpec('daily_race.difficulty', (
     _anchor('difficulty_extreme_available', 89, 680, 109, 28),), (
     _anchor('difficulty_extreme', 93, 726, 106, 22), _anchor('difficulty_very_hard', 84, 870, 121, 24)))
 DAILY_ENTRY = ScreenSpec('daily_race.entry', (_anchor('entry_title', 296, 50, 128, 32),))
+ENTRY_RACE_BUTTON = ScreenSpec('daily_race.entry_button', (_anchor('entry_race_btn', 468, 1163, 100, 38),))
 DAILY_SELECT = ScreenSpec('daily_race.select', (
     _anchor('selection_instruction', 40, 90, 450, 28), _anchor('selection_decide', 238, 1062, 245, 37)))
 DAILY_BATCH_CONFIRM = ScreenSpec('daily_race.batch_confirm', (

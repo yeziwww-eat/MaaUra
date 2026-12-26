@@ -8,7 +8,7 @@ from maaura.tasks.daily_race import screens as s
 from maaura.tasks.daily_race.plugin import DailyRacePlugin
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.navigator import NavigationTimeoutError, Navigator
-from maaura.vision.redline import RedlineViolationError, check_spend_guard
+from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard
 
 POPUPS = (s.DATE_CHANGED, s.DAILY_SALE_POPUP)
 ENTRY_BUTTON = (410, 1145, 220, 72)
@@ -41,6 +41,18 @@ def _tickets(ctx, frame, settings, plugin):
         return Status.NEEDS_REVIEW, '未核实参赛按钮'
 
 
+def _entry_button(ctx, frame):
+    hit = ctx.engine.match(frame, (s.ENTRY_RACE_BUTTON,), redline_specs=COMMON_REDLINE_SPECS)
+    if hit and hit.is_redline:
+        raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN,
+                                                  (hit.screen_id,), hit.screen_id))
+    if hit:
+        return s.center(hit.matched_roi)
+    label = normalize_for_match(_read(ctx, frame, ENTRY_BUTTON)).translate(ENTRY_CHARS)
+    if label.rstrip('!！') in ('参赛', '一并参赛', '选择赛马娘'):
+        return s.center(ENTRY_BUTTON)
+
+
 def _navigate(ctx, nav, settings, plugin):
     difficulty = s.DAILY_DIFFICULTY
     extreme, hard = difficulty.alternatives
@@ -55,7 +67,7 @@ def _navigate(ctx, nav, settings, plugin):
                    s.DAILY_HUB: (None, (s.DAILY_EVENTS,)),
                    s.DAILY_EVENTS: (s.center(event.roi), (difficulty,)),
                    difficulty: (None, (s.DAILY_ENTRY,)),
-                   s.DAILY_ENTRY: (s.center(ENTRY_BUTTON), (s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)),
+                   s.DAILY_ENTRY: (None, (s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)),
                    s.DAILY_SELECT: (None, (s.DAILY_BATCH_CONFIRM,)),
                    s.DAILY_BATCH_CONFIRM: (s.center(FINAL_BUTTON), (s.DAILY_SUMMARY,)),
                    s.DAILY_SUMMARY: (None, (s.DAILY_EVENTS, s.DAILY_HUB, COMMON_HOME))}
@@ -71,16 +83,16 @@ def _navigate(ctx, nav, settings, plugin):
                 return Status.SUCCESS, '每日竞赛已结算并回主页'
             pos, targets = (355, 1215), (COMMON_HOME,)
         else:
-            if current == s.DAILY_ENTRY:
-                label = normalize_for_match(_read(ctx, hit.frame, ENTRY_BUTTON)).translate(ENTRY_CHARS)
-                if label.rstrip('!！') not in ('参赛', '一并参赛', '选择赛马娘'):
-                    return Status.NEEDS_REVIEW, '未核实竞赛详情按钮'
             if current == s.DAILY_BATCH_CONFIRM:
                 if stop := _tickets(ctx, hit.frame, settings, plugin):
                     return stop
             settled = current == s.DAILY_SUMMARY
             pos, targets = transitions[current]
-            if not pos:
+            if current == s.DAILY_ENTRY:
+                pos = _entry_button(ctx, hit.frame)
+                if not pos:
+                    return Status.NEEDS_REVIEW, '未核实竞赛详情按钮'
+            elif not pos:
                 pos = s.center(hit.match.matched_roi if current == difficulty else current.anchors[-1].roi)
         ctx.check_cancelled()
         expected = tuple(t for t in (*POPUPS, *targets) if t != current)

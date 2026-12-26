@@ -6,6 +6,8 @@ def _anchor(name, x, y, w, h):
 
 
 LEGEND_RACE_HUB = ScreenSpec('legend_race.hub', (_anchor('race_heading', 53, 168, 78, 37),))
+DAILY_CARD = ScreenSpec('legend_race.daily_card', (
+    ScreenAnchor('legend_race/race_daily_card.png', (117, 1059, 260, 42), .92),))
 LEGEND_CHALLENGE_HUB = ScreenSpec('legend_race.challenge_hub', (_anchor('hub_heading', 326, 770, 170, 28),))
 LEGEND_LIST = ScreenSpec('legend_race.list', (
     _anchor('legend_heading', 378, 143, 255, 66), _anchor('legend_sort', 419, 978, 128, 27)))

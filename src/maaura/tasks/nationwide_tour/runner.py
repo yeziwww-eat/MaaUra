@@ -29,8 +29,9 @@ class Tour:
             return normalize_text(items[0].text)
         return ''
 
-    def observe(self, expected=None, detail=None):
-        deadline = time.monotonic() + 6
+    def observe(self, expected=None, detail=None, *, timeout_s=25.0):
+        # 实测进巡演的连接与漫画加载耗时 7～15 秒，旧的 6 秒上限会误判超时。
+        deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             self.ctx.check_cancelled()
             self.frame = self.engine.capture(tag='nationwide_tour')
@@ -52,7 +53,7 @@ class Tour:
                 self.page = expected
             if not expected or (self.page == expected and (not detail or self.read(s.DETAIL) == detail)):
                 return
-            time.sleep(.12)
+            time.sleep(.15)
         raise Stop(f'等待 {expected} 超时，不重放输入')
 
     def advance(self, roi, target, detail=None):

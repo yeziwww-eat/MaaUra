@@ -4,11 +4,12 @@ from maaura.core.clock import next_game_day_reset, now_local
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.legend_race.plugin import LegendRacePlugin
 from maaura.tasks.legend_race.screens import (
+    DAILY_CARD,
     DATE_CHANGED, LEGEND_CHALLENGE_HUB, LEGEND_ENTRY, LEGEND_LIST, LEGEND_RACE_HUB, LEGEND_RESULT, LEGEND_SELECT,
 )
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.navigator import NavigationTimeoutError
-from maaura.vision.redline import RedlineViolationError, check_spend_guard
+from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard
 
 
 class _Skip(Exception):
@@ -57,7 +58,15 @@ def _hub_target(ctx, page):
     roi = (40, 245, 640, 865)
     items = _items(ctx, page, roi)
     labels = ('每日傳奇競賽', '傳奇競賽')
-    if page.match.screen_id == LEGEND_RACE_HUB.screen_id and not any(i.text.strip() in labels for i in items):
+    if page.match.screen_id == LEGEND_RACE_HUB.screen_id and not any(i.score >= .9 and i.text.strip() in labels for i in items):
+        hit = ctx.engine.match(page.frame, (DAILY_CARD,), redline_specs=COMMON_REDLINE_SPECS)
+        if hit and hit.is_redline:
+            raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN,
+                                                      (hit.screen_id,), hit.screen_id))
+        if hit:
+            # 模板右端包含箭头和卡片边缘，取左侧文字中心。
+            x, y, _, _ = hit.matched_roi
+            return (x + 79, y + 19), LEGEND_CHALLENGE_HUB
         return _locate(items, roi, ('每日挑戰內容', '每日挑战内容')), LEGEND_CHALLENGE_HUB
     return _locate(items, roi, labels), LEGEND_LIST
 

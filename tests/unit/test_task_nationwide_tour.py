@@ -30,7 +30,7 @@ class TourTests(TestCase):
         engine.capture.side_effect = frames
         engine.match.return_value = hit
         if hit == COMMON_HOME:
-            engine.match.side_effect = [hit, icon, None]
+            engine.match.side_effect = [hit, icon] + [None]*(len(frames)-1)
         engine.ocr_roi.side_effect = lambda f, r, only_rec: (OcrItem(f[r], .99, r),) if r in f else ()
         cfg = plugin.default_settings() | {'enabled': True} | settings
         result = plugin.run(TaskContext(plugin.id, cfg, engine, Navigator(engine), None))
@@ -48,6 +48,15 @@ class TourTests(TestCase):
         self.assertEqual(self.taps, [(331, 1091)])
         self.assertEqual(self.play({}, hit=COMMON_HOME).status, S.NEEDS_REVIEW)
         self.assertFalse(self.taps)
+
+    @patch('maaura.tasks.nationwide_tour.runner.time')
+    def test_slow_loading(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .15
+        icon = MatchResult(s.TOUR_HOME_ENTRY.screen_id, 1, (312, 1067, 39, 49), 1, False)
+        result = self.play({}, *([{}]*60), BUSY, hit=COMMON_HOME, icon=icon)
+        self.assertEqual((result.status, timer.monotonic()), (S.WAITING, 9))
+        timer.sleep.assert_called_with(.15)
+        self.assertEqual(self.taps, [(331, 1091)])
 
     def test_wait(self):
         now = datetime.now().astimezone()

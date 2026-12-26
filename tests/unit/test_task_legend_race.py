@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from maaura.runtime.context import TaskContext
 from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.legend_race import LegendRacePlugin
-from maaura.tasks.legend_race.screens import LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB
+from maaura.tasks.legend_race.screens import DAILY_CARD, LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB
 from maaura.tasks.legend_race.screens import LEGEND_ENTRY, LEGEND_LIST, LEGEND_RESULT, LEGEND_SELECT
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
 from maaura.vision.engine import PerfCounter
@@ -29,6 +29,9 @@ class LegendRaceTests(unittest.TestCase):
 
     def match(self, frame, candidates, *, redline_specs):
         self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+        if candidates == (DAILY_CARD,):
+            self.assertIs(frame, LEGEND_RACE_HUB)
+            return self.card
         self.assertIn(frame, (*redline_specs, *candidates))
         return MatchResult(frame.screen_id, 1, frame.anchors[0].roi, 1, frame.is_redline)
 
@@ -50,12 +53,21 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(self.engine.ocr_roi_text.call_count, 2)
 
     def test_challenge_hub(self):
+        self.card = None
         self.engine.ocr_roi.side_effect = [
             (OcrItem('每日挑戰內容', .99, (120, 1068, 160, 28)),),
             (OcrItem('每日傳奇競賽', .99, (430, 988, 150, 30)),), *self.engine.ocr_roi.side_effect]
         result = self.play(LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
         self.assertIn('dry_run', result.reason)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list[:2]], [(200, 1082), (505, 1003)])
+
+    def test_card_without_ocr(self):
+        self.card = MatchResult(DAILY_CARD.screen_id, .999, (122, 1064, 250, 32), 1, False)
+        self.engine.ocr_roi.side_effect = [(), (OcrItem('傳奇競賽', .99, (430, 988, 150, 30)),),
+                                           *self.engine.ocr_roi.side_effect]
+        result = self.play(LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
+        self.assertIn('dry_run', result.reason)
+        self.assertEqual(self.engine.tap.call_args_list[0].args, (201, 1083))
 
     def test_direct_legend(self):
         self.engine.ocr_roi.side_effect = [

@@ -36,6 +36,19 @@ class MonthlyShopTest(unittest.TestCase):
         page = self.pages[self.engine.tap.call_count]
         return [Obj(text=page[roi], score=.99)] if roi in page else []
 
+    def test_scroll_waits_for_list_change(self):
+        first = self.engine.capture.return_value
+        stale = first.copy()
+        stale[:300] = 255
+        second = first.copy()
+        second[700:880] = 255
+        self.engine.capture.side_effect = [first]*3 + [stale, second, second, second]
+        self.engine.ocr_roi.side_effect = lambda f, roi, only_rec: (
+            [] if roi == s.LIST and f is not second else self.ocr(f, roi, only_rec=only_rec))
+        result = self.plugin.run(self.ctx)
+        self.engine.swipe.assert_called_once()
+        self.assertEqual((result.status, result.payload['after']), (S.SKIPPED, 100))
+
     def test_preview_crystal(self):
         result = self.plugin.run(self.ctx)
         self.assertIsNotNone(result.perf)

@@ -49,6 +49,7 @@ class StoryTests(unittest.TestCase):
                 return tuple(OcrItem(t, score if t.startswith('跳') else .99, roi)
                              for t in self.text.split() if t in REGIONS[roi])
             boxes = {'取消': (145, 819), '無語音': (440, 675), '關閉': (310, 820)}
+            boxes.update({'第二話': (250, 430), '鎖定': (400, 455)})
             x, y, w, h = roi
             return tuple(OcrItem(t, .99, (a, b, 60, 30)) for t in self.text.split()
                          for a, b in [boxes.get(t, (120, 400))] if x <= a < x+w and y <= b < y+h)
@@ -64,17 +65,23 @@ class StoryTests(unittest.TestCase):
         result = self.replay((s.STORY_CATEGORIES, ''), (s.MAIN_PARTS, ''), (s.MAIN_CHAPTERS, ''), LIST, PLAY)
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(result.reason, 'dry_run 拦截：已核验免费未读话数，开播前停手')
-        self.assertEqual(self.taps, [(212, 923), (109, 563), (561, 461), (360, 415), (175, 834)])
+        self.assertEqual(self.taps, [(212, 923), (109, 563), (561, 461), (360, 436), (175, 834)])
+
+    @patch('maaura.tasks.story.runner.monotonic', side_effect=[0, 0, 0, 10, 18])
+    def test_title_and_slow_play(self, timer):
+        result = self.replay((s.EPISODES_LIST, 'NEW 第二話'), (None, ''), PLAY)
+        self.assertIn('dry_run', result.reason)
+        self.assertEqual(self.taps, [(280, 445), (175, 834)])
 
     def test_character(self):
         self.cfg.update(category='character')
         self.engine.ocr_roi_text.return_value = '賽馬娘故事'
         result = self.replay((s.STORY_CATEGORIES, ''), (None, 'NEW'), (s.CHARACTER_LIST, 'NEW'), PLAY)
         self.assertEqual(result.status, Status.SKIPPED)
-        self.assertEqual(self.taps, [(508, 923), (360, 415), (360, 415), (175, 834)])
+        self.assertEqual(self.taps, [(508, 923), (360, 436), (360, 436), (175, 834)])
 
     def test_locked_or_read(self):
-        for text in ('鎖定', '已讀', '灰 NEW'):
+        for text in ('鎖定', '已讀', '灰 NEW', 'NEW 第二話 鎖定'):
             result = self.replay((s.EPISODES_LIST, text))
             self.assertEqual(result.status, Status.SKIPPED)
             self.assertEqual(result.next_run, next_game_day_reset(now_local()))
@@ -89,7 +96,7 @@ class StoryTests(unittest.TestCase):
                              (None, '確認播放 取消 播放'), LIST, allow_unverified=True)
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual(self.taps.count((518, 834)), 1)
-        self.assertEqual(self.taps, [(360, 415), (477, 690), (518, 834), (646, 1224), (651, 823), (360, 832), (225, 832)])
+        self.assertEqual(self.taps, [(360, 436), (477, 690), (518, 834), (646, 1224), (651, 823), (360, 832), (225, 832)])
         self.engine.tap.assert_any_call(646, 1224, asserted_screen='story.playing', allow_danger_band=True)
         self.assertEqual((result.spent_tp, result.perf.fullscreen_ocr_calls), (0, 0))
         self.engine.fullscreen_ocr_fallback.assert_not_called()
@@ -101,7 +108,7 @@ class StoryTests(unittest.TestCase):
         self.cfg.update(enabled=True)
         result = self.replay(LIST, PLAY, PLAYER, MENU, REWARD, LIST, allow_unverified=True)
         self.assertEqual(result.status, Status.SUCCESS)
-        self.assertEqual(self.taps, [(360, 415), (518, 834), (646, 1224), (651, 823), (360, 832)])
+        self.assertEqual(self.taps, [(360, 436), (518, 834), (646, 1224), (651, 823), (360, 832)])
 
     def test_incomplete_anchors_never_tap(self):
         self.cfg.update(enabled=True, dry_run=False, mute_voice=False)
@@ -123,7 +130,7 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(self.replay((COMMON_GACHA, '')).status, Status.BLOCKED_REDLINE)
         self.assertEqual(self.replay((s.CONNECTION_LOST, '')).status, Status.NEEDS_REVIEW)
         self.engine.dump_failure_frames.assert_called_once()
-        self.assertEqual(self.taps, [(360, 415)]*6)
+        self.assertEqual(self.taps, [(360, 436)]*6)
 
     def test_schema(self):
         self.assertIsInstance(self.plugin, TaskPlugin)

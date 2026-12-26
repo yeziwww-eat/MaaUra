@@ -70,7 +70,7 @@ class _Shop:
         specs = () if self.key == 'friend_pt' else (s.SPECS[self.key],)
         self.wait(lambda: (specs or s.friend_icon(self.frame)) and self.read(s.HEADER) == '商店'
                   and norm(self.read(s.HEADING)) != '确认兑换'
-                  and (previous is None or frame_diff_score(previous, self.frame, s.LIST) > .03), specs)
+                  and (previous is None or frame_diff_score(previous, self.frame, roi=s.LIST) > .03), specs)
         balance = self.number(s.BALANCE)
         if balance is None:
             raise _Stop('顶栏余额不明')

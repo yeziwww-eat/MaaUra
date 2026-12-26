@@ -55,13 +55,25 @@ def _unread(frame, items, dispatched):
     for item in items:
         if normalize_for_match(item.text) not in ('new', '未讀', '未读') or item.score < .9:
             continue
-        _, y, _, h = item.box
-        row = [normalize_for_match(i.text) for i in items if abs(i.box[1]-y) < 52]
+        y = item.box[1]
+        if y + 48 > _LIST[1] + _LIST[3]:
+            continue
+        row = [i for i in items if -52 < i.box[1]-y < 72]
+        text = normalize_for_match(''.join(i.text for i in row))
         white = frame[y:y+48, 220:510, :3].min(axis=2) > 222
-        pos = 360, y+h//2
-        if white.mean() > .55 and not re.search('鎖|锁|解放|未开放|消耗|购买', ''.join(row)):
-            if not any(abs(prev[1]-pos[1]) < 48 for prev in dispatched):
-                return pos
+        if white.mean() <= .55 or re.search('鎖|锁|解放|未开放|消耗|购买', text):
+            continue
+        # NEW 跨在卡片上沿，点其中心可能只命中边框。
+        titles = []
+        for i in row:
+            x, top, w, h = i.box
+            cx, cy = x+w//2, top+h//2
+            if (i.score >= .9 and 220 <= cx <= 510 and y+28 <= cy <= y+65
+                    and normalize_for_match(i.text) not in ('new', '未讀', '未读', '')):
+                titles.append((w, (cx, cy)))
+        pos = max(titles, default=(0, (360, y+36)))[1]
+        if not any(abs(prev[1]-pos[1]) < 48 for prev in dispatched):
+            return pos
     return None
 
 
@@ -155,7 +167,7 @@ def run_story(ctx):
             # 开播后只接受播放器控件；加载残帧不得再次触发确认。
             if target == 'play':
                 dispatched.add(pos)
-            phase, deadline = target, monotonic() + (20 if target == 'playing' else 15)
+            phase, deadline = target, monotonic() + (25 if target == 'play' else 20 if target == 'playing' else 15)
         sleep(.12)
     else:
         status, reason = Status.NEEDS_REVIEW, f'等待剧情 {phase} 超时'
