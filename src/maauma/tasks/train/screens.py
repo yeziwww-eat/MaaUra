@@ -1,0 +1,70 @@
+from time import monotonic, sleep
+
+from maauma.core.text_norm import normalize_for_match
+from maauma.tasks._base import ScreenAnchor, ScreenSpec
+from maauma.vision.common_screens import COMMON_REDLINE_SPECS
+from maauma.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
+
+
+def _spec(name, image, roi, threshold=0.90):
+    return ScreenSpec('train.' + name, (ScreenAnchor(f'train/{image}.png', roi, threshold),))
+
+
+TRAIN_MODE = _spec('mode', 'mode_title', (220, 35, 280, 75))
+TRAIN_PANEL = _spec('panel', 'train_panel', (360, 785, 310, 95))
+TRAIN_HISTORY = _spec('history', 'history_title', (70, 6, 560, 92))
+TRAIN_END = _spec('end_confirm', 'train_end', (0, 0, 240, 56))
+SKILL_PAGE = _spec('skill_page', 'skill_page', (0, 0, 190, 56))
+TRAIN_EVO = _spec('evo', 'train_evo', (235, 1082, 255, 56))
+TRAIN_AWAKEN = _spec('awaken', 'awaken_warn', (190, 1092, 350, 44))
+# 分数变化使正例只有 0.803，次高仅 0.276；结果页也有主页签，必须先匹配评价。
+TRAIN_RANK = _spec('rank', 'train_rank', (300, 640, 400, 110), 0.78)
+SCREENS = (TRAIN_MODE, TRAIN_PANEL, TRAIN_HISTORY, TRAIN_END, SKILL_PAGE, TRAIN_EVO, TRAIN_AWAKEN, TRAIN_RANK)
+REMAINING = (200, 700, 470, 90)
+PLUS = (630, 555, 44, 460)
+# TP 在 (236–246,1093) 附近，禁止扩到上行金币余额。
+TP_LINE = (220, 1065, 320, 60)
+HALL_WORDS = ('殿堂赛马娘上限', '数量已达上限')
+RENTAL_CANCEL = (210, 830)
+PRESET, HINT, OK, DESC = (496, 996), (354, 220), (516, 1180), (644, 996)
+DECIDE, CLOSE, BACK, LEAVE = (378, 1078), (359, 833), (80, 1169), (517, 833)
+
+
+class Review(RuntimeError):
+    pass
+
+
+def observe(ctx, specs):
+    ctx.check_cancelled()
+    frame = ctx.engine.capture(tag='train')
+    hit = ctx.engine.match(frame, specs, redline_specs=COMMON_REDLINE_SPECS)
+    if hit and hit.is_redline:
+        raise RedlineViolationError(check_redline_screen(hit.screen_id))
+    return frame, next((s for s in specs if hit and s.screen_id == hit.screen_id), None)
+
+
+def read(ctx, frame, roi):
+    # 多行弹窗和费用需要独立文字框；单行倒计时仍走纯识别。
+    items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
+    text = normalize_for_match(''.join(i.text for i in items))
+    verdict = check_spend_guard(text)
+    if verdict.blocked:
+        raise RedlineViolationError(verdict)
+    return text, items
+
+
+def tap(ctx, spec, pos):
+    ctx.check_cancelled()
+    ctx.engine.tap(*pos, asserted_screen=spec.screen_id if isinstance(spec, ScreenSpec) else spec,
+                   allow_danger_band=1090 <= pos[1] <= 1265)
+    ctx.navigator.record_step()
+
+
+def wait(ctx, specs=(), *, word='', roi=None, timeout=8):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        frame, spec = observe(ctx, specs)
+        if (not specs or spec) and (not word or normalize_for_match(word) in read(ctx, frame, roi)[0]):
+            return frame, spec
+        sleep(0.12)
+    raise Review(f'未确认 {word or [s.screen_id for s in specs]}')

@@ -1,0 +1,173 @@
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import numpy as np
+
+from maauma.core.clock import now_local
+from maauma.runtime.context import TaskContext
+from maauma.runtime.ledger import ResourceLedger
+from maauma.tasks._base import TaskPlugin, TaskStatus as Status
+from maauma.tasks.train import TrainPlugin, screens as s
+from maauma.tasks.train.guards import parse_tp_cost_line
+from maauma.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
+from maauma.vision.engine import PerfCounter
+from maauma.vision.navigator import Navigator
+from maauma.vision.ocr import OcrItem
+
+
+def item(t, x=240, y=1093):
+    return OcrItem(t, 1., (x, y, 20, 20))
+
+
+LINE = (item('ＴＰ'), item('35', 460), item('50', 320), item('999', 559, 1070))
+FINAL = '最後確認開始自主訓練培育'
+
+
+class Replay:
+    def __init__(self, frames):
+        self.frames, self.perf = iter(frames), PerfCounter()
+        self.clicks, self.dumps = [], []
+
+    def capture(self, *, tag):
+        self.perf.captures += 1
+        self.screen = next(self.frames)
+        frame = np.zeros((1280, 720, 3), np.uint8)
+        if self.screen == s.SKILL_PAGE:
+            frame[600:630, 635:665, 1] = 210
+        return frame
+
+    def match(self, frame, specs, *, redline_specs):
+        visible = self.screen if isinstance(self.screen, tuple) else (self.screen,)
+        hit = next((p for p in (*redline_specs, *specs) if p in visible), None)
+        self.perf.template_hits += int(hit is not None)
+        return hit
+
+    def ocr_roi(self, frame, roi, *, only_rec):
+        self.perf.roi_ocr_calls += 1
+        if roi == s.TP_LINE:
+            return LINE
+        if self.screen == FINAL:
+            return (item('開始自主訓練培育', 500, 1170),) if roi[1] > 900 else (item('最後確認'),)
+        if self.screen in (COMMON_HOME, s.TRAIN_MODE, 'URA'):
+            words = {COMMON_HOME: ('', '培育', ''), s.TRAIN_MODE: ('選擇培育模式', '一般模式', '決定'),
+                     'URA': ('選擇劇本', 'URA', '下一步')}
+            return (item(words[self.screen][{0: 0, 270: 1, 925: 2}[roi[1]]], 350, roi[1] + 20),)
+        if self.screen in (s.TRAIN_EVO, s.TRAIN_AWAKEN):
+            return (item('決定', 350, 1160),)
+        return (item(str(self.screen)),)
+
+    def ocr_roi_text(self, frame, roi):
+        self.perf.roi_ocr_calls += 1
+        return self.screen[1] if roi == s.REMAINING else '12345'
+
+    def tap(self, x, y, *, asserted_screen, allow_danger_band):
+        self.clicks.append((x, y))
+
+    def dump_failure_frames(self, reason, *, runtime_root):
+        self.dumps.append(reason)
+
+
+class TestTrain(TestCase):
+    def play(self, *frames, tp=50, **options):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        ledger = ResourceLedger(runtime_root=root)
+        if tp is not None:
+            ledger.observe_tp(tp, now=now_local())
+        self.engine = Replay(frames)
+        plugin = TrainPlugin()
+        ctx = TaskContext('train', plugin.validate_settings(options), self.engine, Navigator(self.engine), ledger, root)
+        return plugin.run(ctx)
+
+    def test_settings_schema(self):
+        plugin = TrainPlugin()
+        schema = plugin.settings_schema()
+        self.assertCountEqual([f['key'] for f in schema], plugin.default_settings().keys())
+        bounds = {'daily_limit': (1, 20), 'tp_cost': (15, 15), 'confirm_grace_s': (5, 120)}
+        for f in schema:
+            key = f['key']
+            self.assertTrue(f['label'].strip())
+            self.assertIn(f['type'], {'bool', 'int', 'select', 'str'})
+            if key in bounds:
+                self.assertEqual(f['type'], 'int')
+                self.assertEqual((f['min'], f['max']), bounds[key])
+            elif key == 'hall_limit_policy':
+                self.assertEqual(f['type'], 'select')
+                self.assertEqual(f['options'], [{'label': '停手待人工处理', 'value': 'stop'},
+                                                {'label': '跳过本次育成', 'value': 'skip'}])
+            else:
+                self.assertEqual(f['type'], 'bool')
+        for key, bad in [('daily_limit', 21), ('tp_cost', 30), ('confirm_grace_s', 0.5), ('confirm_grace_s', 121)]:
+            with self.assertRaisesRegex(ValueError, key):
+                plugin.validate_settings({key: bad})
+
+    def test_tp_geometry(self):
+        self.assertEqual(parse_tp_cost_line(LINE), (50, 35))
+        for bad in (item('34', 460), item('-35', 460), item('35', 511), item('35', 460, 1062)):
+            self.assertIsNone(parse_tp_cost_line((LINE[0], LINE[2], bad)))
+        self.assertIsNone(parse_tp_cost_line((*LINE, item('72', 430))))
+
+    def test_rental(self):
+        self.assertEqual(self.play('確認自動選擇 包含租借賽馬娘（消耗金幣）').status, Status.SKIPPED)
+        self.assertEqual(self.engine.clicks, [(210, 830)])
+
+    def test_limit(self):
+        for policy, status in [('stop', Status.NEEDS_REVIEW), ('skip', Status.SKIPPED)]:
+            self.assertEqual(self.play('殿堂賽馬娘上限340/340', hall_limit_policy=policy).status, status)
+            self.assertFalse(self.engine.clicks)
+
+    def test_dry_run(self):
+        r = self.play(FINAL)
+        self.assertEqual((r.status, r.reason, r.spent_tp), (Status.SKIPPED, 'dry_run 拦截：到达扣 TP 确认前已停手', 0))
+        self.assertEqual(r.payload['tp_after'], 35)
+        self.assertFalse(self.engine.clicks)
+
+    def test_ura_opening(self):
+        r = self.play(COMMON_HOME, s.TRAIN_MODE, s.TRAIN_MODE, 'URA', 'URA', FINAL)
+        self.assertEqual((r.status, r.payload['tp_after'], r.spent_tp), (Status.SKIPPED, 35, 0))
+        self.assertEqual(self.engine.clicks, [(360, 300), (360, 300), (360, 955), (360, 300), (360, 955)])
+
+    def test_missing_tp_and_unverified(self):
+        self.assertIsInstance(TrainPlugin(), TaskPlugin)
+        self.assertIs(TrainPlugin.verified, False)
+        for tp in (None, 14, 50):
+            r = self.play(FINAL, tp=tp, enabled=True, dry_run=False)
+            self.assertEqual(r.status, Status.SKIPPED)
+            self.assertFalse(self.engine.clicks)
+            if tp != 50:
+                self.assertIsNotNone(r.next_run)
+
+    def test_confirm_once(self):
+        with patch('maauma.tasks.train.runner.TrainPlugin', wraps=TrainPlugin, verified=True):
+            r = self.play(FINAL, FINAL, FINAL, (s.TRAIN_PANEL, '0:30:00'), enabled=True, dry_run=False)
+            self.assertEqual((r.status, r.spent_tp), (Status.WAITING, 15))
+            self.assertEqual(self.engine.clicks, [(510, 1180)])
+            r = self.play(*([FINAL] * 12), enabled=True, dry_run=False, confirm_grace_s=1)
+            self.assertEqual(r.status, Status.NEEDS_REVIEW)
+            self.assertEqual(self.engine.clicks, [(510, 1180)])
+
+    def test_wait(self):
+        now = now_local()
+        with patch('maauma.tasks.train.runner.now_local', return_value=now):
+            r = self.play((s.TRAIN_PANEL, '剩餘時間 0：02：03'), tp=None)
+        self.assertEqual((r.status, r.next_run), (Status.WAITING, now + timedelta(seconds=138)))
+        self.assertFalse(self.engine.clicks)
+
+    def test_settlement(self):
+        p = s.SKILL_PAGE
+        r = self.play((s.TRAIN_PANEL, '0:00:00'), s.TRAIN_HISTORY, s.TRAIN_END, p, '靈感Lv', '靈感Lv',
+                      p, p, p, '確定', '關閉', p, '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
+                      s.TRAIN_EVO, s.TRAIN_AWAKEN, s.TRAIN_EVO, (COMMON_HOME, s.TRAIN_RANK), COMMON_HOME)
+        self.assertEqual((r.status, r.payload['score'], r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 12345, 0))
+        self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (230, 1100), (496, 996), (354, 220),
+                         (516, 1180), (644, 996), (652, 615), (378, 1078), (516, 1180), (359, 833), (80, 1169),
+                         (517, 833), (510, 1100), (527, 783)] + [(360, 1170)] * 3 + [(362, 1175)])
+
+    def test_redline(self):
+        for seq in [('消耗寶石',), ((COMMON_REFILL_PANEL, s.TRAIN_END),),
+                    (s.TRAIN_END, (COMMON_REFILL_PANEL, s.SKILL_PAGE))]:
+            self.assertEqual(self.play(*seq).status, Status.BLOCKED_REDLINE)
+            self.assertEqual(len(self.engine.clicks), len(seq) - 1)
+            self.assertTrue(self.engine.dumps)
