@@ -25,6 +25,8 @@ def item(t, x=240, y=1093):
 
 LINE = (item('ＴＰ'), item('35', 460), item('50', 320), item('999', 559, 1070))
 FINAL = '最後確認開始自主訓練培育'
+URA = {0: ['選擇劇本'], 270: ['URA'], 680: ['新設立！URA 決勝系列賽'], 925: ['劇本一覽', '繼續'], 999: '1/11'}
+ISLAND = {**URA, 270: [], 680: ['歡迎来到 無人鳥 DESIGN YOUR ISLAND 突如其來的無人島計畫。'], 999: '１１ / １１'}
 RUNNING = {0: ['自主訓練中'], 320: [], 925: []}
 MENU = {0: [], 320: ['前往主頁面'], 925: []}
 
@@ -74,9 +76,8 @@ class Replay:
             return (item('不進化' if roi[1] == 295 else '進化技能', 200, roi[1]+95),)
         if self.screen in (FINAL, FINAL + '！', FINAL + '!'):
             return (item(self.screen[4:], 500, 1170),) if roi[1] > 900 else (item('最後確認'),)
-        if self.screen in (COMMON_HOME, s.TRAIN_MODE, 'URA'):
-            words = {COMMON_HOME: ('', '培育', ''), s.TRAIN_MODE: ('選擇培育模式', '一般模式', '決定'),
-                     'URA': ('選擇劇本', 'URA', '下一步')}
+        if self.screen in (COMMON_HOME, s.TRAIN_MODE):
+            words = {COMMON_HOME: ('', '培育', ''), s.TRAIN_MODE: ('選擇培育模式', '一般模式', '決定')}
             return (item(words[self.screen][{0: 0, 270: 1, 925: 2}[roi[1]]], 350, roi[1] + 20),)
         if self.screen in (s.TRAIN_EVO, s.TRAIN_AWAKEN):
             return (item('決定', 350, 1160),)
@@ -84,6 +85,8 @@ class Replay:
 
     def ocr_roi_text(self, frame, roi):
         self.perf.roi_ocr_calls += 1
+        if roi == (310, 999, 100, 29):
+            return self.screen[999]
         return self.screen[1] if roi == s.REMAINING else '12345'
 
     def tap(self, x, y, *, asserted_screen, allow_danger_band):
@@ -109,7 +112,12 @@ class TestTrain(TestCase):
         plugin = TrainPlugin()
         schema = plugin.settings_schema()
         self.assertCountEqual([f['key'] for f in schema], plugin.default_settings().keys())
-        bounds = {'daily_limit': (1, 20), 'tp_cost': (15, 15), 'confirm_grace_s': (5, 120)}
+        legacy = plugin.default_settings()
+        self.assertEqual(legacy.pop('scenario'), 'island_11')
+        self.assertEqual(len(legacy), 7)
+        self.assertEqual(plugin.validate_settings(legacy), plugin.default_settings())
+        self.assertEqual((legacy['enabled'], legacy['dry_run'], legacy['tp_cost']), (False, True, 15))
+        bounds = {'daily_limit': (1, 20), 'confirm_grace_s': (5, 120)}
         for f in schema:
             key = f['key']
             self.assertTrue(f['label'].strip())
@@ -117,13 +125,18 @@ class TestTrain(TestCase):
             if key in bounds:
                 self.assertEqual(f['type'], 'int')
                 self.assertEqual((f['min'], f['max']), bounds[key])
+            elif key in ('scenario', 'tp_cost'):
+                self.assertEqual(f['type'], 'select')
+                self.assertEqual([o['value'] for o in f['options']],
+                                 ['island_11', 'ura_1'] if key == 'scenario' else [15, 30])
             elif key == 'hall_limit_policy':
                 self.assertEqual(f['type'], 'select')
                 self.assertEqual(f['options'], [{'label': '停手待人工处理', 'value': 'stop'},
                                                 {'label': '跳过本次育成', 'value': 'skip'}])
             else:
                 self.assertEqual(f['type'], 'bool')
-        for key, bad in [('daily_limit', 21), ('tp_cost', 30), ('confirm_grace_s', 0.5), ('confirm_grace_s', 121)]:
+        for key, bad in [('daily_limit', 21), ('tp_cost', 20), ('tp_cost', True), ('tp_cost', 15.0),
+                         ('scenario', 'unknown'), ('unknown', 1), ('confirm_grace_s', 0.5), ('confirm_grace_s', 121)]:
             with self.assertRaisesRegex(ValueError, key):
                 plugin.validate_settings({key: bad})
 
@@ -148,27 +161,45 @@ class TestTrain(TestCase):
         self.assertEqual(r.payload['tp_after'], 35)
         self.assertFalse(self.engine.clicks)
 
-    def test_ura_opening(self):
-        r = self.play(COMMON_HOME, s.TRAIN_MODE, s.TRAIN_MODE, 'URA', 'URA', FINAL)
+    def test_regular_cost(self):
+        result = self.play(FINAL, tp_cost=30, enabled=True, dry_run=False, allow_unverified=True)
+        self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '不能核实扣费为 30 TP'))
+        self.assertFalse(self.engine.clicks)
+        with patch(__name__ + '.LINE', (LINE[0], item('20', 460), LINE[2])):
+            result = self.play(FINAL, tp_cost=30)
+        self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 20))
+        self.assertFalse(self.engine.clicks)
+
+    def test_island_opening(self):
+        r = self.play(COMMON_HOME, s.TRAIN_MODE, s.TRAIN_MODE, URA, ISLAND, FINAL)
         self.assertEqual((r.status, r.payload['tp_after'], r.spent_tp), (Status.SKIPPED, 35, 0))
-        self.assertEqual(self.engine.clicks, [(360, 300), (360, 300), (360, 955), (360, 300), (360, 955)])
+        self.assertEqual(self.engine.clicks, [(360, 300), (360, 300), (360, 955), (26, 584), (360, 955)])
+
+    def test_unknown_scenario_limit(self):
+        result = self.play(COMMON_HOME, *([{**ISLAND, 999: '?'}] * 13))
+        self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '未找到目标剧本'))
+        self.assertEqual(self.engine.clicks, [(360, 300)] + [(26, 584)] * 12)
+
+    def test_ura_requires_page_and_info(self):
+        result = self.play(COMMON_HOME, {**URA, 999: '11/11'}, {**ISLAND, 999: '1/11'}, URA, FINAL, scenario='ura_1')
+        self.assertEqual(result.status, Status.SKIPPED)
+        self.assertEqual(self.engine.clicks, [(360, 300), (26, 584), (26, 584), (360, 955)])
 
     def test_scenario_waits_for_continue(self):
-        early = {0: ['選擇劇本'], 270: ['URA'], 925: ['劇本一覽']}
+        early = {**ISLAND, 925: ['劇本一覽']}
         ready = {**early, 925: ['劇本一覽', '繼續']}
         result = self.play(COMMON_HOME, early, ready, FINAL)
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(self.engine.clicks, [(360, 300), (360, 955)])
 
     def test_direct_ura_and_schedule_fade(self):
-        scenario = {0: ['選擇劇本'], 270: ['URA'], 925: ['劇本一覽', '繼續']}
         character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
         inherit = {0: ['選擇繼承賽馬娘'], 270: [], 925: ['繼續']}
         support = {0: ['編組支援'], 270: [], 925: [], 1000: ['開始培育！']}
         schedule = {0: [], 270: ['確認載入我的賽程表', '要載入這份我的賽程表嗎？'], 925: [], 770: ['決定']}
         done = {0: [], 270: ['競賽預約完畢', '已載入我的賽程表'], 925: [], 770: ['關閉']}
         fading = {**done, 0: ['最後確認'], 925: ['開始自主訓練培育']}
-        result = self.play(COMMON_HOME, scenario, character, inherit, support, schedule, done, fading, FINAL)
+        result = self.play(COMMON_HOME, URA, character, inherit, support, schedule, done, fading, FINAL, scenario='ura_1')
         self.assertEqual((result.status, result.spent_tp, self.engine.perf.captures), (Status.SKIPPED, 0, 9))
         self.assertEqual(self.engine.clicks, [(360, 300)] + [(360, 955)] * 3 + [(360, 1030)] + [(360, 800)] * 2)
 

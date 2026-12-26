@@ -3,7 +3,7 @@ from datetime import timedelta
 from time import monotonic, sleep
 
 from maaura.core.clock import now_local
-from maaura.core.text_norm import normalize_for_match, parse_int
+from maaura.core.text_norm import normalize_for_match, parse_int, parse_ratio
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.train import TrainPlugin, screens as s
 from maaura.tasks.train.guards import (is_hall_of_fame_limit_dialog, is_rental_auto_select_dialog,
@@ -158,7 +158,7 @@ def _confirm(ctx, frame, items, payload):
     _, line = s.read(ctx, frame, s.TP_LINE)
     pair = parse_tp_cost_line(line, expected_cost=ctx.settings['tp_cost'])
     if pair is None:
-        raise s.Review('不能核实扣费为 15 TP')
+        raise s.Review(f"不能核实扣费为 {ctx.settings['tp_cost']} TP")
     pos = _button(items, '開始自主訓練培育')
     payload.update(tp_before=pair[0], tp_after=pair[1])
     if ctx.settings['dry_run']:
@@ -181,22 +181,49 @@ def _confirm(ctx, frame, items, payload):
     raise s.Review('确认后未核实进入自主训练（严禁重试扣 TP）')
 
 
-def _setup(ctx, frame, header, text, footer, seen):
-    # 新版从主页直达上次剧本；一览中只认首行 URA，不能按排序猜测。
+def _matches_scenario(page_text, info_text, scenario):
+    # 11/11 也包含 1/11，必须按完整页码判断。实测艺术字「島」会误读成「鳥」，不能只靠「無人島」。
+    page = parse_ratio(normalize_for_match(page_text))
+    info = normalize_for_match(info_text).translate(str.maketrans('無島計畫來歡決勝', '无岛计画来欢决胜'))
+    if scenario == 'island_11':
+        words = ('designyourisland', '无人岛计画', '无人岛计划', '突如其来的无人', '欢迎来到')
+        return page == (11, 11) and any(w in info for w in words)
+    return scenario == 'ura_1' and page == (1, 11) and ('ura' in info or '决胜系列赛' in info)
+
+
+class _Carousel:
+    def __init__(self):
+        self.turns = 0
+        self.previous = None
+
+    def select(self, ctx, frame):
+        x, y, w, h = s.SCENARIO_INFO_ROI
+        crop = frame[y:y+h, x:x+w]
+        page = normalize_for_match(ctx.engine.ocr_roi_text(frame, s.SCENARIO_PAGE_ROI))
+        if self.previous is not None:
+            old_page, old_crop = self.previous
+            if page == old_page and frame_diff_score(old_crop, crop) < .012:
+                return False
+        info, _ = s.read(ctx, frame, s.SCENARIO_INFO_ROI)
+        if _matches_scenario(page, info, ctx.settings['scenario']):
+            return True
+        if self.turns >= 12:
+            raise s.Review('未找到目标剧本')
+        self.previous = page, crop.copy()
+        self.turns += 1
+        s.tap(ctx, 'train.scenario', s.SCENARIO_PREV)
+        return False
+
+
+def _setup(header, text, footer, seen):
     if ('', '培育') not in seen:
         return None
     if ('support', '開始培育！') in seen and '确认載入我的赛程表' in text and '要載入這份我的赛程表' in text:
         return 'schedule', '決定', (400, 770, 220, 110)
     if '竞赛預約完畢' in text and '已載入我的赛程表' in text:
         return 'loaded', '關閉', (260, 770, 200, 105)
-    if '选择劇本' in header and '劇本一覽' in footer:
-        if 'ura' not in text:
-            return 'list', '劇本一覽', (535, 1025, 175, 100)
+    if '选择剧本' in header.replace('劇', '剧'):
         return 'scenario', '繼續', None
-    if ('list', '劇本一覽') in seen and ('ura', '選擇劇本') not in seen:
-        row, _ = s.read(ctx, frame, (60, 130, 550, 200))
-        if 'ura' in row and '決勝系列赛' in row:
-            return 'ura', '選擇劇本', (425, 247, 165, 80)
     for name, page, previous in (('选择培育赛馬娘', 'character', 'scenario'), ('选择继承赛馬娘', 'inherit', 'character')):
         if (previous, '繼續') in seen and name in header and '继续' in footer:
             return page, '繼續', None
@@ -204,9 +231,11 @@ def _setup(ctx, frame, header, text, footer, seen):
         return 'support', '開始培育！', (230, 1000, 270, 145)
 
 
-def _advance(ctx, frame, buttons, action, seen):
+def _advance(ctx, frame, buttons, action, seen, carousel):
     page, label, roi = action
     if (page, label) in seen:
+        return False
+    if page == 'scenario' and not carousel.select(ctx, frame):
         return False
     targets = buttons if roi is None else s.read(ctx, frame, roi)[1]
     # 劇本一覽比繼續先出现；沿用外层截止时间等下一帧，不降低点击阈值。
@@ -221,6 +250,7 @@ def _advance(ctx, frame, buttons, action, seen):
 def _start(ctx, payload):
     expected = (s.TRAIN_PANEL, s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_RANK, s.TRAIN_MODE, COMMON_HOME)
     seen = set()
+    carousel = _Carousel()
     prev_frame, last_action = None, float('-inf')
     deadline = monotonic() + 12
     while monotonic() < deadline:
@@ -247,9 +277,9 @@ def _start(ctx, payload):
             return _confirm(ctx, frame, buttons, payload)
         if spec != COMMON_HOME and (result := _balance(ctx)):
             return result
-        action = _setup(ctx, frame, header, text, footer, seen)
+        action = _setup(header, text, footer, seen)
         if action:
-            if _advance(ctx, frame, buttons, action, seen):
+            if _advance(ctx, frame, buttons, action, seen, carousel):
                 last_action = monotonic()
                 deadline = last_action + 20
             sleep(.15)
@@ -258,8 +288,6 @@ def _start(ctx, payload):
             label = '培育'
         elif spec == s.TRAIN_MODE:
             label = '決定' if ('', '一般模式') in seen else '一般模式'
-        elif '剧本' in header.replace('劇', '剧') and 'ura' in text:
-            label = '下一步' if ('', 'URA') in seen else 'URA'
         elif '下一步' in footer and any(w in header for w in ('培育赛馬娘', '继承', '支援卡')):
             label = '下一步'
         else:
