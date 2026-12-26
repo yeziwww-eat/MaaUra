@@ -46,14 +46,19 @@ def observe(ctx, specs):
     return frame, next((s for s in specs if hit and s.screen_id == hit.screen_id), None)
 
 
-def read(ctx, frame, roi):
+def read(ctx, frame, *regions):
     # 多行弹窗和费用需要独立文字框；单行倒计时仍走纯识别。
-    items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
+    items = tuple(i for roi in regions for i in ctx.engine.ocr_roi(frame, roi, only_rec=False))
     text = normalize_for_match(''.join(i.text for i in items))
     verdict = check_spend_guard(text)
     if verdict.blocked:
         raise RedlineViolationError(verdict)
     return text, items
+
+
+def settlement(ctx, frame):
+    # 奖励标题和宝石数量可能分在两块，必须合并后检查消费动词。
+    return read(ctx, frame, (0, 0, 720, 205), (45, 350, 630, 555), (25, 925, 670, 330))
 
 
 def tap(ctx, spec, pos):

@@ -48,19 +48,52 @@ def _settle(ctx, spec, frame=None):
         if ctx.settings['buy_skills']:
             s.tap(ctx, spec, (230, 1100))
             buy_skills(ctx)
-            s.wait(ctx, (spec,))
         s.tap(ctx, spec, (510, 1100))
         s.wait(ctx, word='結束', roi=(405, 730, 230, 110))
         s.tap(ctx, 'train.end_dialog', (527, 783))
-        frame = resolve_evolutions(ctx)
-    score = parse_int(ctx.engine.ocr_roi_text(frame, (300, 525, 390, 110)))
-    for _ in range(6):
-        s.tap(ctx, s.TRAIN_RANK, (362, 1175))
-        sleep(0.2)
-        _, spec = s.wait(ctx, (s.TRAIN_RANK, COMMON_HOME))
+        frame, spec = resolve_evolutions(ctx)
+    score = None
+    for step in range(26):
         if spec == COMMON_HOME:
             return TaskResult(Status.SUCCESS, '育成结算完成', payload={'score': score})
-    raise s.Review('评价页未退出')
+        if step == 25:
+            break
+        text, items = s.settlement(ctx, frame)
+        if spec == s.TRAIN_RANK and score is None:
+            score = parse_int(ctx.engine.ocr_roi_text(frame, (300, 525, 390, 110)))
+        if action := _result_action(spec, text, items):
+            s.tap(ctx, *action)
+        sleep(.2)
+        frame, spec = s.observe(ctx, (s.TRAIN_RANK, COMMON_HOME))
+    raise s.Review('结算未回到主页')
+
+
+def _result_action(spec, text, items):
+    # 因子左键会额外扣 TP，二次确认还可能透出底页标题。
+    if '确定要再次获得' in text or ('tp' in text and any(t in text for t in ('消耗', '使用', '花费'))):
+        raise s.Review('疑似再次获得因子，停止结算')
+    if '确定要获得此因子' in text:
+        if '消耗' not in text and '再次获得此因子' not in text:
+            return 'train.factor_confirm', (527, 783)
+        raise s.Review('因子确认疑似扣费')
+    footer = [i for i in items if i.score >= .9 and i.box[1] >= 925]
+    if any(t in text for t in ('前往主頁面', '前往主页面', '再次培育', '开放赛馬娘故事', '培育结束')):
+        home = ('前往主頁面', '前往主页面')
+        labels = home if any(t in text for t in home) else ('关闭',)
+        targets = [i for i in items if i.score >= .9 and i.box[1] >= 700
+                   and (labels == home or i.box[1] < 1060) and normalize_for_match(i.text).rstrip('!！') in labels]
+        pos = _button(targets, targets[0].text) if len(targets) == 1 else None
+        return ('train.finished', pos) if pos is not None else None
+    if '因子获得' in text:
+        return 'train.factor', (512, 1178)
+    if '再次获得' in text:
+        return None
+    if spec or any(t in text for t in ('詳情', '详情', '历代', '获得', '報酬', '报酬', '已領取', '已领取', '新增粉絲', 'rank')):
+        targets = [i for i in footer if normalize_for_match(i.text) in ('继续', '下一步', 'ok', '关闭')]
+        if len(targets) == 1 and 240 <= targets[0].box[0] + targets[0].box[2] // 2 <= 480:
+            return 'train.result', _button(targets, targets[0].text)
+        if not targets and spec == s.TRAIN_RANK:
+            return spec, (362, 1175)
 
 
 def _running(ctx, frame, *, menu=False):

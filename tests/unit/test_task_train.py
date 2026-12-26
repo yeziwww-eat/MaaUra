@@ -14,6 +14,7 @@ from maauma.tasks.train import TrainPlugin, screens as s
 from maauma.tasks.train.guards import parse_tp_cost_line
 from maauma.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
 from maauma.vision.engine import PerfCounter
+from maauma.vision.matcher import TemplateMatcher
 from maauma.vision.navigator import Navigator
 from maauma.vision.ocr import OcrItem
 
@@ -32,6 +33,13 @@ class Replay:
     def __init__(self, frames):
         self.frames, self.perf = iter(frames), PerfCounter()
         self.clicks, self.dumps = [], []
+        self.swipes, self.matcher = [], TemplateMatcher()
+        self.icon = np.random.default_rng(7).integers(0, 255, (30, 30, 3), np.uint8)
+        for name in ('evo_check', 'evo_radio', 'awaken_radio'):
+            self.matcher.register_template_array(f'train/{name}.png', self.icon)
+
+    def swipe(self, *args, asserted_screen):
+        self.swipes.append((args, asserted_screen))
 
     def capture(self, *, tag):
         self.perf.captures += 1
@@ -41,6 +49,11 @@ class Replay:
         frame = np.full((1280, 720, 3), shade, np.uint8)
         if self.screen == s.SKILL_PAGE:
             frame[600:630, 635:665, 1] = 210
+        if isinstance(self.screen, tuple) and self.screen[0] in (s.TRAIN_EVO, s.TRAIN_AWAKEN):
+            for y in self.screen[1:]:
+                frame[y-15:y+15, 55:85] = self.icon
+        if self.screen == (s.SKILL_PAGE, 'second'):
+            frame[800:830, 635:665, 1] = 210
         return frame
 
     def match(self, frame, specs, *, redline_specs):
@@ -55,6 +68,10 @@ class Replay:
             return LINE
         if isinstance(self.screen, dict):
             return tuple(item(word, 350, roi[1] + 20) for word in self.screen[roi[1]])
+        if isinstance(self.screen, list):
+            return tuple(i for i in self.screen if roi[1] <= i.box[1] < roi[1]+roi[3])
+        if isinstance(self.screen, tuple) and self.screen[0] == s.TRAIN_AWAKEN:
+            return (item('不進化' if roi[1] == 295 else '進化技能', 200, roi[1]+95),)
         if self.screen in (FINAL, FINAL + '！', FINAL + '!'):
             return (item(self.screen[4:], 500, 1170),) if roi[1] > 900 else (item('最後確認'),)
         if self.screen in (COMMON_HOME, s.TRAIN_MODE, 'URA'):
@@ -231,12 +248,60 @@ class TestTrain(TestCase):
     def test_settlement(self):
         p = s.SKILL_PAGE
         r = self.play((s.TRAIN_PANEL, '0:00:00'), s.TRAIN_HISTORY, s.TRAIN_END, p, '靈感Lv', '靈感Lv',
-                      p, p, p, '確定', '關閉', p, '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
-                      s.TRAIN_EVO, s.TRAIN_AWAKEN, s.TRAIN_EVO, (COMMON_HOME, s.TRAIN_RANK), COMMON_HOME)
+                      p, p, p, (p,), '確定', '關閉', p, '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
+                      (s.TRAIN_EVO, 300, 600), (s.TRAIN_EVO, 600), s.TRAIN_EVO, [item('確認', 517, 773)],
+                      (s.TRAIN_AWAKEN, 400, 700), (s.TRAIN_AWAKEN, 400), (s.TRAIN_AWAKEN, 400),
+                      (s.TRAIN_AWAKEN, 500), s.TRAIN_AWAKEN, (s.TRAIN_EVO, 600), s.TRAIN_EVO,
+                      (COMMON_HOME, s.TRAIN_RANK), COMMON_HOME)
         self.assertEqual((r.status, r.payload['score'], r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 12345, 0))
         self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (230, 1100), (496, 996), (354, 220),
                          (516, 1180), (644, 996), (652, 615), (378, 1078), (516, 1180), (359, 833), (80, 1169),
-                         (517, 833), (510, 1100), (527, 783)] + [(360, 1170)] * 3 + [(362, 1175)])
+                         (517, 833), (510, 1100), (527, 783), (70, 300), (70, 600), (520, 1175), (527, 783),
+                         (70, 700), (520, 1175), (70, 500), (520, 1175), (70, 600), (520, 1175), (362, 1175)])
+        self.assertEqual(self.engine.swipes[-1], ((360, 900, 360, 620, 350), s.TRAIN_AWAKEN.screen_id))
+
+    def test_scroll_warning_direct_return(self):
+        p = s.SKILL_PAGE
+        r = self.play(s.TRAIN_END, p, '靈感Lv', '靈感Lv', p, p, p, (p, 'second'), (p,), (p,),
+                      '確定獲得', '不會發動', '獲得完畢關閉', p, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+        self.assertEqual(r.status, Status.SUCCESS)
+        self.assertEqual(self.engine.swipes, [((360, 900, 360, 620, 350), p.screen_id)] * 2)
+        self.assertEqual(self.engine.clicks[5:13], [(652, 615), (652, 815), s.DECIDE, s.OK, s.OK, s.CLOSE,
+                                                   s.BACK, (510, 1100)])
+
+    def test_factor_and_reward(self):
+        factor = [item('因子獲得', 200, 80), item('再次獲得', 160, 1168), item('確定', 502, 1168)]
+        confirm = [item('確定要獲得此因子', 120, 550), item('確認', 517, 773)]
+        details = [item('詳情', 120, 80), item('下一步', 350, 1168)]
+        reward = [item('報酬', 120, 80), item('獲得 寶石×50', 120, 560), item('繼續', 350, 1168)]
+        end = [item('前往主頁面', 170, 1168), item('再次培育', 510, 1168)]
+        r = self.play(s.TRAIN_RANK, factor, confirm, details, reward, end, COMMON_HOME)
+        self.assertEqual((r.status, r.spent_tp, r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 0, 0))
+        self.assertIs(TrainPlugin.verified, False)
+        self.assertEqual(self.engine.clicks, [(362, 1175), (512, 1178), (527, 783), (360, 1178),
+                                              (360, 1178), (180, 1178)])
+        for danger in (COMMON_REFILL_PANEL, [*reward, item('消耗', 300, 600)]):
+            self.assertEqual(self.play(s.TRAIN_RANK, danger).status, Status.BLOCKED_REDLINE)
+            self.assertEqual(self.engine.clicks, [(362, 1175)])
+        reroll = [*factor, item('確定要再次獲得此因子？消耗TP', 90, 500)]
+        self.assertEqual(self.play(s.TRAIN_RANK, reroll).status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.engine.clicks, [(362, 1175)])
+
+    def test_finished_dialog_home(self):
+        early = [item('再次培育', 510, 860)]
+        end = [*early, item('前往主頁面', 170, 860)]
+        r = self.play(s.TRAIN_RANK, early, end, COMMON_HOME)
+        self.assertEqual(r.status, Status.SUCCESS)
+        self.assertEqual(self.engine.clicks, [(362, 1175), (180, 870)])
+
+    def test_early_factor_and_missing_template(self):
+        r = self.play(s.TRAIN_END, '結束', [item('因子獲得', 220, 80)], COMMON_HOME, buy_skills=False)
+        self.assertEqual((r.status, r.payload['score']), (Status.SUCCESS, None))
+        self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (512, 1178)])
+        with patch.object(TemplateMatcher, 'match_anchor', side_effect=FileNotFoundError):
+            r = self.play(s.TRAIN_END, '結束', s.TRAIN_EVO, buy_skills=False)
+        self.assertEqual(r.status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783)])
 
     def test_redline(self):
         for seq in [('消耗寶石',), ((COMMON_REFILL_PANEL, s.TRAIN_END),),
