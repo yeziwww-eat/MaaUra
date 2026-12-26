@@ -21,10 +21,10 @@
 |---|---|---|---|---|---|---|---|
 | 1 | `home` | 回到主页与通用自愈 | ✅ 已实机 | `true` | 2026-12-26 | 子页 1.35s / 热态 0.54s / `full_ocr=0`（目标 ≤ 12s / `full_ocr=0`） | 无 |
 | 2 | `daily_gifts` | 领礼物与任务奖励（+ 删插演练） | ✅ 已实机 | `true` | 2026-12-26 | 13.51s / `full_ocr=0` + 删插全绿（目标 ≤ 15s / `full_ocr=0`） | 无 |
-| 3 | `train` | URA 育成（开局 + 结算 + 340 上限） | 🔄 离线就绪 | `false` | — | 离线 11/11 + 8 模板就位（目标 ≤ 35s / `full_ocr≤1`） | 待授权实机（消费 TP 前停手请示） |
-| 4 | `arena` | 队伍竞技场（count / drain） | 🔄 离线就绪 | `false` | — | 离线 7/7 + 13 模板就位（目标 ≤ 20s / `full_ocr≤1`） | 待授权实机（消费 RP 前停手请示） |
-| 5 | `daily_race` | 每日竞赛 | ⬜ 未开始 | `false` | — | 目标 ≤ 20s / `full_ocr≤1` | 依赖 `arena` |
-| 6 | `legend_race` | 每日传奇竞赛 | ⬜ 未开始 | `false` | — | 目标 ≤ 25s / `full_ocr≤1` | 依赖 `daily_race` |
-| 7 | `monthly_shop` | 月度商店 | ⬜ 未开始 | `false` | — | 目标 ≤ 30s / `full_ocr≤1` | 依赖 `legend_race` |
-| 8 | `nationwide_tour` | 全国巡演 | ⬜ 未开始 | `false` | — | 目标 ≤ 30s / `full_ocr≤1` | 依赖 `monthly_shop` |
-| 9 | `story` | 剧情 | ⬜ 未开始 | `false` | — | 目标 ≤ 25s / `full_ocr≤1` | 依赖 `nationwide_tour` |
+| 3 | `train` | URA 育成（开局 + 结算 + 340 上限） | 🔄 探路通过 | `false` | 2026-12-26（dry_run） | dry_run 21.68s / `full_ocr=0` / TP `49→34`（目标 ≤ 35s / `full_ocr≤1`） | 已停在最後確認留证，待授权实耗 15 TP |
+| 4 | `arena` | 队伍竞技场（count / drain） | 🔄 探路通过 | `false` | 2026-12-26（dry_run） | dry_run 14.72s / `full_ocr=0` / L1 `.99998`（目标 ≤ 20s / `full_ocr≤1`） | 已停在選擇道具留证，待授权实耗 1 RP |
+| 5 | `daily_race` | 每日竞赛 | 🔄 离线就绪 | `false` | — | 离线 5/5 + 23 模板就位（目标 ≤ 20s / `full_ocr≤1`） | 待后续零消耗 dry_run 与实机 |
+| 6 | `legend_race` | 每日传奇竞赛 | 🔄 离线就绪 | `false` | — | 离线 11/11 + 10 模板就位（目标 ≤ 25s / `full_ocr≤1`） | 待后续零消耗 dry_run 与实机 |
+| 7 | `monthly_shop` | 月度商店 | 🔄 离线就绪 | `false` | — | 离线 6/6 + 4 币种图标就位（目标 ≤ 30s / `full_ocr≤1`） | 待后续零消耗 dry_run 与实机 |
+| 8 | `nationwide_tour` | 全国巡演 | 🔄 离线就绪 | `false` | — | 离线 6/6 全绿（目标 ≤ 30s / `full_ocr≤1`） | 待后续零消耗 dry_run 与实机 |
+| 9 | `story` | 剧情 | 🔄 离线就绪 | `false` | — | 离线 7/7 + 18 模板就位（目标 ≤ 25s / `full_ocr≤1`） | 待后续零消耗 dry_run 与实机 |
