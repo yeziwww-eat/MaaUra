@@ -8,7 +8,7 @@
 
 1. **宝石与抽卡资源绝对禁止消耗**（含免费/有偿宝石、转蛋、彩虹结晶消耗）。每帧识别必须优先过红线屏检查；区分「花费动词 + 寶石」与结算奖励「獲得 寶石×50」。
 2. **恢复道具（TP/RP 药水等）必须先问用户**，识别到恢复弹窗立即停手（`TaskStatus.BLOCKED_REDLINE`），严禁自动点击确认。
-3. **TP / RP / 金币 / 免费每日票**仅允许在对应插件 `verified=True`、配置显式启用且通过同帧/账本校验后使用；读不到资源一律 fail-closed，严禁按“满资源”放行。
+3. **TP / RP / 金币 / 免费每日票**在自动调度中仅允许在对应插件 `verified=True`、配置显式启用且通过同帧/账本校验后使用；为完成 §1.6 的首次实机验收，仅允许在用户明确授权的单次手动 WebUI 触发（`allow_unverified=True` 且 `enabled=True, dry_run=False`）下放行消费校验（自动调度 `tick_once` 永不放行 `verified=False`）；读不到资源一律 fail-closed，严禁按“满资源”放行。
 4. **MaaFW 自定义识别回调（`CustomRecognition.analyze`）必须 fail-closed**：最外层 `except Exception: return None`（MaaFW 会把抛异常当“识别命中”）。回调内严禁调 `tasker.post_recognition`。
 5. **严禁盲点危险带**：`y ∈ [1090, 1265]` 是「取消 / 確認 / 培育結束 / 底栏轉蛋」高危区，未断言当前精确页面绝不点击。
 6. **严禁擅自开启 `verified=True`**：只有通过 WebUI 实机端到端验收并由 Neon 核实日志后，才可标为已验证。
