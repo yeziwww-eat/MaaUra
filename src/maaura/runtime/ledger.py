@@ -25,9 +25,14 @@ class LedgerSnapshot:
     rp_at: datetime | None
     gold: int | None = None
     gems: int | None = None
+    exp_total: int = 0
 
     def __post_init__(self):
-        _check(tp_max=self.tp_max, rp_max=self.rp_max)
+        _check(tp_max=self.tp_max, rp_max=self.rp_max, exp_total=self.exp_total)
+        if self.gold is not None:
+            _check(gold=self.gold)
+        if self.gems is not None:
+            _check(gems=self.gems)
         for name, value, at in [('tp', self.tp, self.tp_at), ('rp', self.rp, self.rp_at)]:
             if (value is None) != (at is None):
                 raise ValueError(f'{name}={value!r} 与锚点 {at!r} 必须同时存在或同时为空')
@@ -74,6 +79,14 @@ class ResourceLedger:
 
     def observe_rp(self, rp: int, *, now: datetime, maximum: int = RP_MAX) -> LedgerSnapshot:
         return self.save(replace(self.load(), rp=rp, rp_at=now, rp_max=maximum))
+
+    def observe_assets(self, *, gold: int | None = None, gems: int | None = None,
+                       exp_gain: int = 0) -> LedgerSnapshot:
+        _check(exp_gain=exp_gain)
+        snapshot = self.load()
+        return self.save(replace(snapshot, gold=snapshot.gold if gold is None else gold,
+                                 gems=snapshot.gems if gems is None else gems,
+                                 exp_total=snapshot.exp_total + exp_gain))
 
     def estimate_tp(self, now: datetime) -> tuple[int, datetime] | None:
         return self.load()._estimate('tp', now)

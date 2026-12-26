@@ -16,7 +16,8 @@ from maaura.vision.redline import RedlineViolationError
 
 class SchedulerRunner:
     def __init__(self, store: SchedulerStore, context_factory, ledger, runs_store, *, on_event=None,
-                 notifier=None, hard_recovery_fn=None):
+                 notifier=None, hard_recovery_fn=None, stats_store=None):
+        self.stats_store = stats_store
         self.store, self.context_factory = store, context_factory
         self.ledger, self.runs_store = ledger, runs_store
         self.on_event, self.notifier = on_event, notifier
@@ -198,9 +199,26 @@ class SchedulerRunner:
             wake = updated.next_run.isoformat() if updated.next_run else None
             self.runs_store.append(RunRecord(run_id, key, start.isoformat(), end.isoformat(), result.status.value,
                                              result.reason, wake, result.spent_tp, result.spent_rp, perf, result.payload))
+            self._record_metrics(run_id, key, end, result)
         self._emit('finished', dict(task_id=key, run_id=run_id, status=result.status, reason=result.reason,
                                     next_run=wake), cfg.notify_enabled)
         return result
+
+    def _record_metrics(self, run_id, key, end, result):
+        payload = result.payload if isinstance(result.payload, dict) else {}
+        exp, fans = payload.get('exp'), payload.get('fans')
+        if type(exp) is int and exp > 0:
+            self.ledger.observe_assets(exp_gain=exp)
+        else:
+            exp = 0
+        if self.stats_store is None:
+            return
+        self.stats_store.record_run(run_id, key, status=result.status.value, ended_at=end,
+                                    spent_tp=result.spent_tp, spent_rp=result.spent_rp,
+                                    fans=fans if type(fans) is int else 0, exp=exp)
+        assets = self.ledger.load()
+        self.stats_store.record_assets(recorded_at=end, gold=assets.gold, gems=assets.gems,
+                                       exp_total=assets.exp_total)
 
     def _loop(self):
         while not self._stop.is_set():

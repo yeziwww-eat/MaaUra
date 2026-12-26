@@ -109,6 +109,9 @@ class VisionEngine:
     def ocr_roi_text(self, frame: np.ndarray, roi: ROI, *, only_rec: bool = True) -> str:
         return self._ocr.ocr_roi_text(frame, roi, only_rec=only_rec)
 
+    def read_gold_gems(self, frame: np.ndarray) -> tuple[int, int] | None:
+        return self._ocr.read_gold_gems(frame)
+
     def read_tp(self, frame: np.ndarray) -> tuple[int, int] | None:
         return self._ocr.read_tp(frame)
 

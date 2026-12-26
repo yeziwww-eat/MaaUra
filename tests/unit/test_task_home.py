@@ -19,7 +19,8 @@ HOME = 'common.home'
 
 
 class HomeTests(unittest.TestCase):
-    def simulate(self, frames, texts=(), tp=(26, 100), box=(300, 800, 120, 60), has_skip=True, **settings):
+    def simulate(self, frames, texts=(), tp=(26, 100), box=(300, 800, 120, 60), has_skip=True,
+                 assets=None, **settings):
         plugin = HomePlugin()
         engine = self.engine = Mock(perf=PerfCounter())
         engine.matcher.templates_root.joinpath.return_value.is_file.return_value = has_skip
@@ -52,9 +53,19 @@ class HomeTests(unittest.TestCase):
         engine.fullscreen_ocr_fallback.side_effect = fallback
         engine.read_tp.return_value = tp
         engine.read_rp.return_value = (3, 5)
+        if assets is not None:
+            engine.read_gold_gems.return_value = assets
         nav = Navigator(engine, sleep_fn=sleep, monotonic_fn=lambda: self.ms / 1000)
         ctx = TaskContext('home', plugin.default_settings() | settings, engine, nav, self.ledger)
         return run_home(ctx, sleep_fn=sleep, monotonic_fn=lambda: self.ms / 1000)
+
+    def test_home_assets(self):
+        self.simulate([HOME], assets=(12345, 0))
+        self.engine.read_gold_gems.assert_called_once_with(HOME)
+        self.ledger.observe_assets.assert_called_once_with(gold=12345, gems=0)
+        for invalid in (Mock(), (1,), (1, True), ('20', 2)):
+            self.simulate([HOME], assets=invalid)
+            self.ledger.observe_assets.assert_not_called()
 
     def test_home(self):
         result = self.simulate([HOME])

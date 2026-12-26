@@ -5,7 +5,7 @@ from threading import Lock, Thread
 from urllib.parse import parse_qsl
 from maaura.core.clock import now_local
 from maaura.core.device_lease import DeviceLeaseError, is_pid_alive, read_lease_info
-from maaura.runtime import ResourceLedger, RunsStore, TaskContext
+from maaura.runtime import ResourceLedger, RunsStore, StatsStore, TaskContext
 from maaura.scheduler.policy import refusal
 from maaura.scheduler.runner import SchedulerRunner
 from maaura.scheduler.store import SchedulerStore
@@ -27,6 +27,7 @@ class WebApi:
         self.store = SchedulerStore(plugins, runtime_root=runtime_root)
         self.view = _Snapshot(self.store.plugins.values(), runtime_root=runtime_root)
         self.hub, self.control = EventHub(), Lock()
+        self.stats = StatsStore(runtime_root=runtime_root)
         self.ledger, self.runs = ResourceLedger(runtime_root=runtime_root), RunsStore(runtime_root=runtime_root)
         def context(key, settings, state):
             ctx = (context_factory(key, settings, state) if context_factory else
@@ -38,7 +39,7 @@ class WebApi:
                 ctx.log(message)
             return replace(ctx, log_sink=log)
         self.runner = SchedulerRunner(self.store, context, self.ledger, self.runs,
-                                      on_event=self.hub.publish)
+                                      on_event=self.hub.publish, stats_store=self.stats)
 
     def state(self):
         cfg = self.view.load()
@@ -59,6 +60,13 @@ class WebApi:
                     recent_runs=self.runs.list_recent(), lease=lease)
 
     def dispatch(self, method, path, query, body):
+        if method == 'GET' and path == '/api/ledger/stats':
+            pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True)
+            if len(pairs) > 1:
+                raise ValueError(f'{query}: 仅允许一个 period 参数')
+            params = dict(pairs)
+            check(params, period=str)
+            return 200, self.stats.query_stats(params.get('period', 'day'))
         if method == 'GET' and path == '/api/runs':
             pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True)
             params = dict(pairs)
@@ -76,6 +84,11 @@ class WebApi:
         if method == 'GET' and path == '/api/logs':
             return 200, self.hub.logs()
         if method == 'POST':
+            if path == '/api/ledger/reveal':
+                check(body)
+                with self.serialized():
+                    result = self.stats.reveal(fallback_ledger=self.ledger.load())
+                return self.changed(result)
             if path == '/api/scheduler':
                 check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int)
                 if 'poll_interval_s' in body and not 1 <= body['poll_interval_s'] <= 86400:

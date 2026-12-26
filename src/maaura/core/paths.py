@@ -71,6 +71,10 @@ def ledger_path(runtime_root: str | Path | None = None) -> Path:
     return runtime_paths(runtime_root).state / "resource_ledger.json"
 
 
+def stats_db_path(runtime_root: str | Path | None = None) -> Path:
+    return runtime_paths(runtime_root).state / 'stats.sqlite3'
+
+
 def runs_path(runtime_root: str | Path | None = None) -> Path:
     return runtime_paths(runtime_root).state / "runs.json"
 

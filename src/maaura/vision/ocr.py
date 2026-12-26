@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -92,6 +93,18 @@ class OcrRunner:
             if ratio := parse_ratio(text, min_denominator=cap, max_denominator=cap):
                 return ratio
         return None
+
+    def read_gold_gems(self, frame: np.ndarray) -> tuple[int, int] | None:
+        items = self.ocr_roi(frame, GOLD_GEM_ROI, only_rec=False)
+        numbers = sorted((item.box[0], item.text) for item in items
+                         if re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,12}', item.text))
+        if len(numbers) != 2:
+            return None
+        (left, gold), (right, gems) = numbers
+        x, _, width, _ = GOLD_GEM_ROI
+        if not x <= left < x + width // 2 <= right < x + width or right - left < 80:
+            return None
+        return int(gold.replace(',', '')), int(gems.replace(',', ''))
 
     def read_tp(self, frame: np.ndarray) -> tuple[int, int] | None:
         return self._read_ratio(frame, TP_ROI, TP_WIDE_ROI, 100)

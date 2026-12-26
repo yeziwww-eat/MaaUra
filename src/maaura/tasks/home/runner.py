@@ -19,6 +19,9 @@ def _refresh(ctx, frame):
         ctx.ledger.observe_tp(tp[0], maximum=tp[1], now=now)
     if rp := ctx.engine.read_rp(frame):
         ctx.ledger.observe_rp(rp[0], maximum=rp[1], now=now)
+    pair = ctx.engine.read_gold_gems(frame)
+    if isinstance(pair, tuple) and len(pair) == 2 and all(type(x) is int for x in pair):
+        ctx.ledger.observe_assets(gold=pair[0], gems=pair[1])
 
 
 DESKTOP = ('游戏中心', '遊戲中心', '每日新发现', '每日新發現', '系统应用', '系統應用', '应用商店', '應用商店')

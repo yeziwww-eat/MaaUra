@@ -43,6 +43,27 @@ class Contract(unittest.TestCase):
             self.assertEqual(response.status, code)
             return json.load(response)
 
+    def test_ledger_stats(self):
+        path = '/api/ledger/stats'
+        self.assertEqual(self.request(path)['period'], 'day')
+        for period in ('day', 'week', 'month', 'all'):
+            self.assertEqual(self.request(path + '?period=' + period)['period'], period)
+        for query in ('period=', 'period=year', 'period=day&period=day', 'other=all'):
+            self.request(path + '?' + query, code=400)
+        self.request('/api/ledger/reveal', {'gems': 0}, 400)
+        self.api.ledger.observe_assets(gold=40, gems=30)
+        result = self.request('/api/ledger/reveal', {})
+        self.assertEqual(result['after'], dict(gold=40, gems=30, exp=0))
+        self.assertEqual(self.request(path)['locked']['revealed_at'], result['revealed_at'])
+        self.assertFalse(self.engine.mock_calls)
+
+    def test_run_metrics(self):
+        self.plugin.run = Mock(return_value=TaskResult(TaskStatus.SUCCESS, payload=dict(exp=9, fans=22)))
+        self.request('/api/tasks/dummy/run', {'async': False})
+        stats = self.request('/api/ledger/stats?period=all')['summary']
+        self.assertEqual((stats['fans'], stats['exp_delta'], stats['by_task']), (22, 9, {'dummy': 1}))
+        self.assertEqual(self.api.ledger.load().exp_total, 9)
+
     def test_state(self):
         state = self.request('/api/state')
         self.assertEqual(set(state), {'scheduler', 'plugins', 'ledger', 'lease', 'recent_runs'})

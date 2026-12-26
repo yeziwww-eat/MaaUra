@@ -59,6 +59,21 @@ class VisionTests(unittest.TestCase):
                 self.result.return_value = SimpleNamespace(nodes=nodes)
                 self.assertEqual(self.engine.ocr_roi(self.frame, (1, 1, 10, 10)), ())
 
+    def test_gold_gems(self):
+        def read(*boxes):
+            self.result.return_value.all_results = [OcrItem(t, .99, (x, 5, 50, 20)) for t, x in boxes]
+            return self.engine.read_gold_gems(self.frame)
+
+        self.assertEqual(read(('1,000', 300), ('2,345,678', 60)), (2345678, 1000))
+        _, params, crop = self.post.call_args.args
+        self.assertFalse(params.only_rec)
+        self.assertEqual(crop.shape, (45, 480, 3))
+        self.assertEqual(read(('123', 170), ('0', 250)), (123, 0))
+        for boxes in ((('1', 171), ('2', 250)), (('1', 15), ('2', 160)), (('1', 50),),
+                      (('1', 15), ('2', 160), ('3', 310)), (('1,23', 40), ('4', 310)),
+                      (('1', 50), ('-2', 300)), (('1', 50), ('5/5', 300))):
+            self.assertIsNone(read(*boxes))
+
     def test_resources(self):
         self.result.side_effect = [Mock(all_results=[OcrItem(t, 1, (0, 0, 1, 1))])
                                    for t in ('量利05:1826/100', '11/100', '3/5', '', '', '', '')] + [None, object()]
