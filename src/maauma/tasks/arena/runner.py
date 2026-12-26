@@ -46,6 +46,9 @@ def _wait(ctx, expected):
     started, misses, recovered = time.monotonic(), 0, False
     # 扣款后可能长时间停留在旧帧，绝不重发參賽。
     grace = 8 if expected == (s.ARENA_RESULT,) else 1.5
+    # 实机切入大厅会先黑屏再 Connecting，过早调用一次性兜底会把加载帧判为迷路。
+    if expected in ((s.ARENA_RACE,), (s.ARENA_LOBBY,), (s.ARENA_SELECT,), (s.ARENA_ENTRY,), (s.ARENA_ITEM_SELECT,)):
+        grace = 20
     while time.monotonic() - started < grace + 8:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='arena')

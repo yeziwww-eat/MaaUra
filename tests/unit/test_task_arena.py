@@ -49,7 +49,7 @@ class ArenaTests(TestCase):
     def test_count(self):
         result = self.play(START + ROUND, opponent_slot=2)
         self.assertEqual((result.status, result.spent_rp, result.perf.fullscreen_ocr_calls), (Status.SUCCESS, 1, 0))
-        self.assertEqual(self.taps, [(545, 1215), (150, 380), (360, 900), (135, 670), (357, 1085),
+        self.assertEqual(self.taps, [(545, 1215), (150, 380), (360, 843), (135, 670), (357, 1085),
                                     (505, 905), (360, 1180), (360, 640), (359, 1173), (360, 1179),
                                     (573, 1179), (79, 1163)])
 
