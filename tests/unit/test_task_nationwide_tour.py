@@ -1,0 +1,84 @@
+from datetime import datetime, timedelta
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from maauma.runtime.context import TaskContext
+from maauma.tasks._base import TaskStatus as S
+from maauma.tasks.nationwide_tour import NationwideTourPlugin as Plugin, screens as s
+from maauma.vision.common_screens import COMMON_REDLINE_SPECS
+from maauma.vision.engine import PerfCounter
+from maauma.vision.navigator import Navigator
+from maauma.vision.ocr import OcrItem
+
+banner, blank, clock = s.SLOTS[0]
+BUSY = {s.HEADER: s.HUB, clock: '10:00:00', s.SLOTS[1][2]: '0:01:20', s.SLOTS[2][2]: '1:00:00'}
+DUE = {**BUSY, banner: '巡演完成！', clock: '0:00:00'}
+EMPTY = {**BUSY, clock: '', blank: '請選擇巡演'}
+NAME = '【札幌賽場】迷你慶典'
+PATH = [EMPTY, {s.HEADER: s.MAP, s.CARDS[0]: '札幌賽場'},
+        {s.HEADER: s.MAP, s.DETAIL: '札幌', s.NEXT: '繼續'},
+        {s.HEADER: s.OPTIONS, s.OPTION: NAME, s.DURATION: '10小時', s.PICK: '前往選擇賽馬娘'}]
+TEAM = {s.HEADER: s.TEAM, s.SELECTED: '5', s.CAPACITY: '5', s.NEXT: '繼續'}
+CONFIRM = {s.HEADER: s.CONFIRM, s.NAME: NAME, s.QUESTION: '要以此內容開始巡演嗎？', s.START: '開始'}
+
+
+class TourTests(TestCase):
+    def play(self, *frames, hit=None, **settings):
+        plugin = Plugin()
+        engine = Mock(spec=['capture', 'match', 'tap', 'ocr_roi'], perf=PerfCounter())
+        engine.capture.side_effect = frames
+        engine.match.return_value = hit
+        engine.ocr_roi.side_effect = lambda f, r, only_rec: (OcrItem(f[r], .99, r),) if r in f else ()
+        cfg = plugin.default_settings() | {'enabled': True} | settings
+        result = plugin.run(TaskContext(plugin.id, cfg, engine, Navigator(engine), None))
+        self.assertEqual(len(frames), engine.match.call_count)
+        for call in engine.match.call_args_list:
+            self.assertEqual(call.kwargs['redline_specs'], COMMON_REDLINE_SPECS)
+        self.taps = [c.args for c in engine.tap.call_args_list]
+        return result
+
+    def test_wait(self):
+        now = datetime.now().astimezone()
+        with patch('maauma.tasks.nationwide_tour.runner.now_local', return_value=now):
+            result = self.play(BUSY)
+        self.assertEqual((result.status, result.next_run), (S.WAITING, now + timedelta(seconds=110)))
+        self.assertEqual(self.play({**BUSY, clock: '0:00:00'}).status, S.NEEDS_REVIEW)
+        self.assertFalse(self.taps)
+
+    def test_dry_run(self):
+        for frame in (DUE, CONFIRM):
+            self.assertEqual(self.play(frame).status, S.SKIPPED)
+            self.assertFalse(self.taps)
+        self.assertEqual(self.play(*PATH, TEAM, CONFIRM).status, S.SKIPPED)
+        self.assertEqual(len(self.taps), 5)
+        self.assertEqual(self.play(DUE, dry_run=False).status, S.SKIPPED)
+        self.assertFalse(self.taps)
+
+    def test_counts(self):
+        for change in ({s.SELECTED: '515'}, {s.CAPACITY: ''}, {s.SELECTED: '4'}, {s.TUTORIAL: '繼續'}):
+            self.assertEqual(self.play(*PATH, TEAM | change).status, S.NEEDS_REVIEW)
+            self.assertEqual(len(self.taps), 4)
+
+    def test_block(self):
+        for word in ('縮短時間', '消耗 TP', '使用寶石'):
+            self.assertEqual(self.play(DUE | {s.POPUP[1]: word}).status, S.BLOCKED_REDLINE)
+            self.assertFalse(self.taps)
+        self.assertEqual(self.play(DUE, hit=COMMON_REDLINE_SPECS[0]).status, S.BLOCKED_REDLINE)
+        self.assertFalse(self.taps)
+
+    @patch.object(Plugin, 'verified', True)
+    def test_cycle(self):
+        reward = {s.RESULT: '巡演完成', s.CLOSE: '繼續', s.ITEMS: '獲得道具'}
+        back = {s.RESULT: '巡演完成', s.RETURN: '全國巡演首頁'}
+        result = self.play(DUE, reward, back, *PATH, TEAM, CONFIRM, BUSY, dry_run=False)
+        self.assertEqual((result.status, result.spent_tp, result.perf.fullscreen_ocr_calls), (S.WAITING, 0, 0))
+        self.assertEqual(self.taps, [(142, 612), (360, 1170), (192, 1170), (360, 640), (250, 693),
+                                    (365, 1080), (370, 1080), (365, 1080), (350, 1080)])
+
+    def test_settings(self):
+        cfg = Plugin().default_settings()
+        schema = {f['key']: f['type'] for f in Plugin().settings_schema()}
+        self.assertEqual(schema, {k: 'select' if k == 'venue' else 'bool' for k in cfg})
+        for raw in ({}, cfg | {'x': 1}, cfg | {'dry_run': 1}, cfg | {'venue': '东京'}):
+            with self.assertRaises(ValueError):
+                Plugin().validate_settings(raw)

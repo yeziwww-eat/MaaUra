@@ -1,0 +1,1 @@
+from maauma.tasks.nationwide_tour.plugin import NationwideTourPlugin
