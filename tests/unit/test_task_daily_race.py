@@ -1,0 +1,84 @@
+import unittest
+from datetime import datetime
+from unittest.mock import Mock, patch
+
+from maauma.runtime.context import TaskContext
+from maauma.tasks._base import TaskStatus as Status
+from maauma.tasks.daily_race import DailyRacePlugin, screens as s
+from maauma.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maauma.vision.matcher import MatchResult
+from maauma.vision.navigator import Navigator
+
+PATH = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB, s.DAILY_EVENTS, s.DAILY_DIFFICULTY,
+        s.DAILY_ENTRY, s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)
+RESET = datetime(2026, 12, 27, 5)
+
+
+class DailyRaceTest(unittest.TestCase):
+    def play(self, frames=PATH, tickets=('3', '3'), verified=False, **settings):
+        plugin = DailyRacePlugin()
+        engine = self.engine = Mock()
+        engine.capture.side_effect = frames
+        engine.ocr_roi_text.side_effect = ('一併參賽', *tickets, '確認')
+        self.clicks = []
+        engine.tap.side_effect = lambda x, y, **kw: self.clicks.append((x, y))
+
+        def match(frame, candidates, *, redline_specs):
+            self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+            spec = next(t for t in (*redline_specs, *candidates) if t.screen_id == frame.screen_id)
+            return MatchResult(spec.screen_id, 1, spec.anchors[0].roi, 1, spec.is_redline)
+
+        engine.match.side_effect = match
+        engine.perf.fullscreen_ocr_calls = 0
+        nav = Navigator(engine, redline_specs=COMMON_REDLINE_SPECS, sleep_fn=lambda _: None)
+        ctx = TaskContext(plugin.id, plugin.default_settings() | settings, engine, nav, None)
+        with patch.object(DailyRacePlugin, 'verified', verified), patch('maauma.tasks.daily_race.runner.now_local',
+                                                             return_value=datetime(2026, 12, 26, 12)):
+            return plugin.run(ctx)
+
+    def test_dry_run(self):
+        result = self.play(verified=True, enabled=True)
+        self.assertEqual(result.status, Status.SKIPPED)
+        self.assertEqual(result.reason, 'dry_run 拦截：已核验每日免费票，参赛确认前停手')
+        self.assertEqual(len(self.clicks), 7)
+        self.assertEqual([c.args for c in self.engine.ocr_roi_text.call_args_list[1:]],
+                         [(s.DAILY_BATCH_CONFIRM, roi) for roi in s.TICKET_ROIS])
+
+    def test_ticket_gate(self):
+        for tickets in [('0', '1'), (None, '1'), ('1', ''), ('2', '3'), ('3', '0'), ('1/3', '1')]:
+            result = self.play(tickets=tickets, verified=True, enabled=True, dry_run=False)
+            self.assertEqual((result.status, result.next_run), (Status.SKIPPED, RESET))
+            self.assertEqual(len(self.clicks), 7)
+        for verified, enabled in [(False, True), (True, False)]:
+            self.assertEqual(self.play(verified=verified, enabled=enabled, dry_run=False).status, Status.SKIPPED)
+            self.assertEqual(len(self.clicks), 7)
+
+    def test_summary_sale_date_home(self):
+        frames = (*PATH, s.DAILY_SUMMARY, s.DAILY_SALE_POPUP, s.DATE_CHANGED, s.DAILY_EVENTS, COMMON_HOME)
+        result = self.play(frames, verified=True, enabled=True, dry_run=False, event='jupiter', difficulty='very_hard')
+        self.assertEqual((result.status, result.next_run), (Status.SUCCESS, RESET))
+        self.assertEqual(self.clicks[3:5], [(306, 801), (144, 882)])
+        self.assertEqual(self.clicks[-4:], [(360, 1180), (199, 831), (360, 833), (355, 1215)])
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+        self.assertFalse(DailyRacePlugin.verified)
+
+    def test_redline(self):
+        for spec in COMMON_REDLINE_SPECS:
+            self.assertEqual(self.play([spec]).status, Status.BLOCKED_REDLINE)
+            self.assertFalse(self.clicks)
+            self.engine.dump_failure_frames.assert_called_once()
+        self.assertEqual(self.play(tickets=('3', '使用寶石購買競賽券')).status, Status.BLOCKED_REDLINE)
+        self.engine.dump_failure_frames.assert_called_once()
+        self.assertEqual(len(self.clicks), 7)
+
+    def test_schema(self):
+        plugin = DailyRacePlugin()
+        raw = plugin.default_settings()
+        self.assertEqual(plugin.validate_settings(raw), dict(enabled=False, dry_run=True, event='moon', difficulty='extreme'))
+        self.assertEqual({f['key']: f['type'] for f in plugin.settings_schema()},
+                         dict(enabled='bool', dry_run='bool', event='select', difficulty='select'))
+        for bad in [None, {}, raw | dict(enabled=1), raw | dict(dry_run='false'), raw | dict(extra=True),
+                    raw | dict(event='mars'), raw | dict(difficulty='hard')]:
+            with self.assertRaises(ValueError):
+                plugin.validate_settings(bad)
