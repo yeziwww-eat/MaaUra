@@ -140,6 +140,20 @@ class SchedulerRunner:
                 self._clear(cfg)
         return result
 
+    def _save_result(self, cfg, plugin, payload):
+        key = plugin.id
+        if isinstance(payload, dict):
+            updates = payload.get('persist_settings')
+            if isinstance(updates, dict) and updates:
+                cfg.tasks[key] = plugin.validate_settings(cfg.tasks[key] | updates)
+            match payload.get('alert'):
+                case {'level': ('info' | 'warning' | 'error' | 'degraded') as level, 'message': str(message)}:
+                    if message.strip() and not any(a['task_id'] == key and a['message'] == message for a in cfg.alerts):
+                        # _alert 在发布事件前已原子保存整个配置，避免重复写盘覆盖备份。
+                        self._alert(cfg, key, level, message)
+                        return
+        self.store.save(cfg)
+
     def _run(self, key, cfg, now, allow):
         plugin = self.store.plugins[key]
         if reason := refusal(plugin, allow):
@@ -172,7 +186,7 @@ class SchedulerRunner:
             updated = cfg.task_states[key] = compute_next_state(state, result, end)
             cfg.wake_at = None
             try:
-                self.store.save(cfg)
+                self._save_result(cfg, plugin, result.payload)
                 if result.spent_tp or result.spent_rp:
                     self.ledger.record_spend(now=end, spent_tp=result.spent_tp, spent_rp=result.spent_rp)
             except Exception:

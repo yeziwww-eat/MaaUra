@@ -10,7 +10,8 @@ from maaura.core.device import DEFAULT_JOB_TIMEOUT_S, wait_job_bounded
 from maaura.core.text_norm import parse_ratio
 
 ROI = tuple[int, int, int, int]
-TP_ROI = (268, 22, 100, 58)
+# 紧贴数字，排除左侧倒计时和下方绿色进度条对单行识别的干扰。
+TP_ROI = (275, 32, 81, 26)
 TP_WIDE_ROI = (256, 18, 128, 66)
 # 排除左侧倒计时末位、右侧加号及下方进度条，避免单行识别混入杂字。
 RP_ROI = (521, 36, 37, 19)

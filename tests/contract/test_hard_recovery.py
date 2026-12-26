@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -69,6 +70,25 @@ class RecoveryContract(TestCase):
         self.assertFalse(self.store.load().degraded)
         self.runner.clear_degraded()
         self.assertFalse(self.store.load().recovery_timestamps)
+
+    def test_result_settings_and_alert(self):
+        def validate(raw):
+            settings = DummyPlugin.validate_settings(self.p, raw)
+            return settings | {'mode': settings['mode'].strip()} if 'mode' in settings else settings
+
+        self.p.validate_settings = validate
+        alert = {'level': 'warning', 'message': '配置已调整'}
+        self.p.run.return_value = TaskResult(S.SUCCESS, payload={'persist_settings': {'mode': ' safe '}, 'alert': alert})
+        self.runner.on_event = Mock()
+        for _ in range(2):
+            self.runner.run_task_now(self.p.id)
+            saved = json.loads(self.store.path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['tasks'][self.p.id], {'enabled': True, 'mode': 'safe'})
+            self.assertEqual(len(saved['alerts']), 1)
+        event = saved['alerts'][0]
+        self.assertEqual((event['task_id'], event['level'], event['message']), (self.p.id, 'warning', alert['message']))
+        warnings = [c.args for c in self.runner.on_event.call_args_list if c.args[0] == 'warning']
+        self.assertEqual(warnings, [('warning', event)])
 
     def test_guards(self):
         self.p.run.return_value = TaskResult(S.BLOCKED_REDLINE)

@@ -74,7 +74,7 @@ class VisionTests(unittest.TestCase):
 
     def test_resource_upscale_and_retry(self):
         for read, ratio, bad, narrow, wide in (
-            (self.engine.read_tp, (42, 100), '42/10', (116, 200), (132, 256)),
+            (self.engine.read_tp, (42, 100), '42/10', (52, 162), (132, 256)),
             (self.engine.read_rp, (2, 5), '還剩0:14:56275', (38, 74), (128, 420)),
         ):
             good = '%d/%d' % ratio
