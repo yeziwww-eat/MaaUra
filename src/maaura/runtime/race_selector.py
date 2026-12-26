@@ -1,0 +1,151 @@
+from dataclasses import dataclass
+from enum import StrEnum
+from time import sleep
+
+import numpy as np
+
+from maaura.core.text_norm import normalize_for_match, parse_int
+from maaura.runtime.context import TaskContext
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.matcher import color_ratio_in_roi
+from maaura.vision.redline import RedlineViolationError, check_redline_screen
+
+RACE_INFO_ROI = (0, 90, 720, 60)
+GROUNDS = ('草地', '沙地')
+DISTANCES = ('短距離', '一哩', '中距離', '長距離')
+FILTER_CHECKBOXES = {'草地': (71, 276), '沙地': (295, 276), '短距離': (71, 416),
+                     '一哩': (295, 416), '中距離': (521, 416), '長距離': (71, 492)}
+FIRST_CARD_SCORE_ROI = (30, 730, 130, 90)
+FIRST_CARD_POS = (120, 750)
+FILTER_OPEN_ROI = (490, 100, 210, 65)
+FILTER_RESET_ROI = (75, 1000, 250, 88)
+FILTER_OK_ROI = (395, 1000, 250, 88)
+SORT_ROI = (245, 100, 245, 65)
+LIST_NOTICE_ROI = (90, 615, 540, 95)
+EMPTY_LIST_WORDS = ('没有符合', '无符合', '没有赛马娘', '无可出赛')
+_OPEN = ('显示设定', '筛选', '显示设定/筛选')
+_CHARS = str.maketrans('離長沒無馬顯設篩評價', '离长没无马显设筛评价')
+
+
+@dataclass(frozen=True, slots=True)
+class TrackCondition:
+    ground: str
+    distance: str
+
+
+class SelectorStatus(StrEnum):
+    SELECTED = 'selected'
+    NO_QUALIFIED_RUNNER = 'no_qualified_runner'
+    UNREADABLE_TRACK = 'unreadable_track'
+    FILTER_FAILED = 'filter_failed'
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionOutcome:
+    status: SelectorStatus
+    condition: TrackCondition | None
+    first_card_score: int | None = None
+    reason: str = ''
+
+
+def _norm(text):
+    return normalize_for_match(text).translate(_CHARS)
+
+
+def parse_track_condition(text: str) -> TrackCondition | None:
+    text = _norm(text)
+    grounds = [g for g in GROUNDS if g in text]
+    distances = [d for d in DISTANCES if _norm(d) in text]
+    return TrackCondition(grounds[0], distances[0]) if len(grounds) == len(distances) == 1 else None
+
+
+def is_checkbox_checked(frame: np.ndarray, center: tuple[int, int], *, radius: int = 16) -> bool:
+    x, y = center
+    # 灰勾与绿勾轮廓相同，只有高亮绿色占比能区分选中态。
+    roi = (x - radius, y - radius, radius * 2, radius * 2)
+    return color_ratio_in_roi(frame, roi, lambda b, g, r: (g > 140) & (g-r > 35) & (g-b > 45)) >= 0.08
+
+
+def compute_checkbox_toggles(frame: np.ndarray, condition: TrackCondition) -> tuple[tuple[str, tuple[int, int]], ...]:
+    targets = (condition.ground, condition.distance)
+    return tuple((key, pos) for key, pos in FILTER_CHECKBOXES.items()
+                 if is_checkbox_checked(frame, pos) != (key in targets))
+
+
+def has_no_qualified_runner(text: str) -> bool:
+    text = _norm(text)
+    return any(word in text for word in EMPTY_LIST_WORDS)
+
+
+def parse_first_card_score(text: str) -> int | None:
+    score = parse_int(text)
+    return score if score is not None and 1000 <= score <= 999999 else None
+
+
+def select_best_runner(ctx: TaskContext, *, condition: TrackCondition | None = None,
+                       asserted_screen: str = 'race.select') -> SelectionOutcome:
+    engine = ctx.engine
+
+    def capture():
+        ctx.check_cancelled()
+        image = engine.capture(tag=asserted_screen)
+        if hit := engine.match(image, (), redline_specs=COMMON_REDLINE_SPECS):
+            raise RedlineViolationError(check_redline_screen(hit.screen_id))
+        return image
+
+    def read(roi):
+        return _norm(engine.ocr_roi_text(frame, roi, only_rec=True))
+
+    def panel():
+        return read(FILTER_OK_ROI) in ('ok', '确定') and read(FILTER_RESET_ROI) in ('重设', '重置')
+
+    def tap(pos, screen=asserted_screen):
+        ctx.check_cancelled()
+        engine.tap(*pos, asserted_screen=screen)
+
+    def failed(reason):
+        return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason=reason)
+
+    frame = capture()
+    if condition is None:
+        condition = parse_track_condition(read(RACE_INFO_ROI))
+    if not condition or condition.ground not in GROUNDS or condition.distance not in DISTANCES:
+        return SelectionOutcome(SelectorStatus.UNREADABLE_TRACK, condition, reason='无法唯一确定赛道')
+    if read(FILTER_OPEN_ROI) not in _OPEN:
+        return failed('未识别筛选入口')
+    tap((595, 132))
+    for _ in range(8):
+        sleep(0.15)
+        frame = capture()
+        if panel():
+            break
+    else:
+        return failed('未确认筛选弹窗')
+    for key, pos in compute_checkbox_toggles(frame, condition):
+        before = is_checkbox_checked(frame, pos)
+        tap(pos, 'race.filter')
+        sleep(0.15)
+        frame = capture()
+        if not panel() or is_checkbox_checked(frame, pos) == before:
+            return failed(f'未确认{key}切换')
+    if compute_checkbox_toggles(frame, condition):
+        return failed('筛选条件不匹配')
+    tap((520, 1044), 'race.filter')
+    for _ in range(8):
+        sleep(0.15)
+        frame = capture()
+        if not panel() and read(FILTER_OPEN_ROI) in _OPEN:
+            return _select_card(engine, frame, condition, tap)
+    return failed('未返回列表')
+
+
+def _select_card(engine, frame, condition, tap):
+    if has_no_qualified_runner(engine.ocr_roi_text(frame, LIST_NOTICE_ROI)):
+        return SelectionOutcome(SelectorStatus.NO_QUALIFIED_RUNNER, condition, reason='当前赛道无符合资质的候补赛马娘')
+    if _norm(engine.ocr_roi_text(frame, SORT_ROI)) not in ('评价降序', '评价(降序)'):
+        return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='未确认评价降序')
+    score = parse_first_card_score(engine.ocr_roi_text(frame, FIRST_CARD_SCORE_ROI))
+    if score is None:
+        return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='首卡评价不可读')
+    tap(FIRST_CARD_POS)
+    return SelectionOutcome(SelectorStatus.SELECTED, condition, score, f'已选最高评分候补({score})')
