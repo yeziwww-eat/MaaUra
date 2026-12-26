@@ -35,9 +35,16 @@ def _race_tab(items):
             and _unique(items, '主頁面', 315, 1230, 395, 1270))
 
 
-def _story_tab(items):
-    return (_unique(items, '故事', 30, 150, 160, 220) and _unique(items, '主線故事', 100, 860, 320, 970)
-            and _unique(items, '主頁面', 315, 1225, 395, 1275))
+def _story_tab(ctx, frame, items):
+    if not (_unique(items, '故事', 30, 150, 160, 220) and _unique(items, '主線故事', 100, 860, 320, 970)):
+        return False
+    if _unique(items, '主頁面', 315, 1225, 395, 1275):
+        return True
+    # 全屏检测会把底栏图标混入字框；只在原位唯一低分同文时复核，不降高危带阈值。
+    labels = [i for i in items if i.text == '主頁面' and 1225 <= i.box[1] <= 1275]
+    if len(labels) != 1 or not 315 <= labels[0].box[0] <= 395 or labels[0].score >= .9:
+        return False
+    return _unique(ctx.engine.ocr_roi(frame, (313, 1239, 84, 22), only_rec=True), '主頁面', 315, 1225, 395, 1275)
 
 
 def _recover(ctx, frame, *, starting):
@@ -69,10 +76,10 @@ def _recover(ctx, frame, *, starting):
         return None, 'advance'
     # 一级页系统返回键无效，只有标题、入口与底栏同帧定位才允许切页。
     if not any(w in text for w in ('确定', '确认', '取消')):
-        for screen, matches in (('home.race_tab', _race_tab), ('home.story_tab', _story_tab)):
-            if matches(items):
-                ctx.engine.tap(*HOME_TAB, asserted_screen=screen, allow_danger_band=True)
-                return None, 'advance'
+        screen = 'home.race_tab' if _race_tab(items) else 'home.story_tab' if _story_tab(ctx, frame, items) else None
+        if screen:
+            ctx.engine.tap(*HOME_TAB, asserted_screen=screen, allow_danger_band=True)
+            return None, 'advance'
     # 竞技场退出也经过 Loading，三锚已确认时不再当作冷启动；未知页仍禁止返回。
     if starting:
         return None, 'loading'

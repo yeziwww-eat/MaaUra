@@ -20,7 +20,8 @@ TRAIN_AWAKEN = _spec('awaken', 'awaken_warn', (190, 1092, 350, 44))
 # 分数变化使正例只有 0.803，次高仅 0.276；结果页也有主页签，必须先匹配评价。
 TRAIN_RANK = _spec('rank', 'train_rank', (300, 640, 400, 110), 0.78)
 SCREENS = (TRAIN_MODE, TRAIN_PANEL, TRAIN_HISTORY, TRAIN_END, SKILL_PAGE, TRAIN_EVO, TRAIN_AWAKEN, TRAIN_RANK)
-REMAINING = (200, 700, 470, 90)
+# 宽框会切掉数字上沿并混入进度条，导致到期的 0:00:00 不可读。
+REMAINING = (532, 691, 100, 34)
 # 三横线无文字锚点，只能在同帧核实训练中后阶梯微偏点击。
 MENU_ICON_POINTS = ((638, 1225), (638, 1218), (634, 1230), (642, 1222))
 DEFAULT_AUTO_TRAIN_MINUTES = 50
@@ -54,6 +55,12 @@ def read(ctx, frame, *regions):
     if verdict.blocked:
         raise RedlineViolationError(verdict)
     return text, items
+
+
+def is_grade(items):
+    # URA 无进化时先出现等级页，尚无「主要獲勝經歷」模板。
+    return (any(i.score >= .9 and i.text == '培育等級' and i.box[1] < 100 for i in items)
+            and any(i.score >= .9 and i.text == '評價分數' and 600 <= i.box[1] <= 660 for i in items))
 
 
 def settlement(ctx, frame):

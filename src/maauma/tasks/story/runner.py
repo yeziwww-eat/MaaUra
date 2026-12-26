@@ -25,7 +25,7 @@ def _has(ctx, frame, roi, *labels, threshold=.9, exact=False):
 
 def _player(ctx, frame, phase):
     if phase == 'playing':
-        if _has(ctx, frame, (435, 1210, 80, 50), '拍攝') and _has(ctx, frame, (515, 1195, 95, 48), 'AUTO'):
+        if _has(ctx, frame, (450, 1227, 47, 20), '拍攝') and _has(ctx, frame, (515, 1195, 95, 48), 'AUTO'):
             return (646, 1224), 'skip'
     elif phase == 'skip':
         if (_has(ctx, frame, (620, 1125, 65, 32), '履歷') and

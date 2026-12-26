@@ -269,6 +269,13 @@ class TestTrain(TestCase):
         self.assertEqual(self.engine.clicks[5:13], [(652, 615), (652, 815), s.DECIDE, s.OK, s.OK, s.CLOSE,
                                                    s.BACK, (510, 1100)])
 
+    def test_grade_without_evolution(self):
+        grade = [item('培育等級', 169, 7), item('評價分數', 196, 621), item('10,527', 346, 618),
+                 item('繼續', 350, 1168)]
+        r = self.play(s.TRAIN_END, '結束', grade, s.TRAIN_RANK, COMMON_HOME, buy_skills=False)
+        self.assertEqual((r.status, r.payload['score'], r.spent_tp), (Status.SUCCESS, 10527, 0))
+        self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (360, 1178), (362, 1175)])
+
     def test_factor_and_reward(self):
         factor = [item('因子獲得', 200, 80), item('再次獲得', 160, 1168), item('確定', 502, 1168)]
         confirm = [item('確定要獲得此因子', 120, 550), item('確認', 517, 773)]

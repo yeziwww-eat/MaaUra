@@ -50,8 +50,19 @@ def _select_skills(ctx):
 
 
 def _purchase(ctx):
-    s.tap(ctx, s.SKILL_PAGE, s.DECIDE)
-    frame, _ = s.wait(ctx, word='確定', roi=(400, 1120, 250, 120))
+    for _ in range(16):
+        frame, _ = s.observe(ctx, ())
+        button, _ = s.read(ctx, frame, (400, 1120, 250, 120))
+        if button in ('确定', '确定获得'):
+            break
+        if button == '获得技能':
+            title, _ = s.read(ctx, frame, (200, 25, 320, 75))
+            prompt, _ = s.read(ctx, frame, (170, 1080, 400, 63))
+            if title == '技能获得确认' and '确定要获得以上技能' in prompt:
+                break
+        sleep(.15)
+    else:
+        raise s.Review('技能获得确认未识别')
     s.read(ctx, frame, (60, 370, 600, 670))
     s.tap(ctx, 'train.skill_confirm', s.OK)
     warnings = 0
@@ -79,7 +90,12 @@ def buy_skills(ctx):
     s.wait(ctx, page)
     s.tap(ctx, s.SKILL_PAGE, s.DESC)
     if _select_skills(ctx):
+        s.tap(ctx, s.SKILL_PAGE, s.DECIDE)
         _purchase(ctx)
+    _leave(ctx)
+
+
+def _leave(ctx):
     s.tap(ctx, s.SKILL_PAGE, s.BACK)
     for _ in range(24):
         frame, spec = s.observe(ctx, (s.TRAIN_END,))
@@ -136,6 +152,8 @@ def resolve_evolutions(ctx):
             last, selected, decided = spec, [], False
         if not spec or decided:
             text, items = s.settlement(ctx, frame)
+            if s.is_grade(items):
+                return frame, None
             if any(t in text for t in ('因子获得', '获得此因子', '報酬', '詳情', '前往主頁面', '历代', '获得宝石')):
                 return frame, None
             buttons = [i for i in items if normalize_for_match(i.text) in ('确认', '決定', '确定')

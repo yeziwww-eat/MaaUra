@@ -36,7 +36,8 @@ def _panel(ctx, frame, spent=0):
     if rem > 0:
         return TaskResult(Status.WAITING, '自主训练中', now_local() + timedelta(seconds=rem + 15), spent_tp=spent)
     s.tap(ctx, s.TRAIN_PANEL, (517, 832))
-    s.wait(ctx, (s.TRAIN_HISTORY,))
+    # 切入育成需冷加载资源，实测 8 秒仍在加载页。
+    s.wait(ctx, (s.TRAIN_HISTORY,), timeout=35)
     return replace(_settle(ctx, s.TRAIN_HISTORY), spent_tp=spent)
 
 
@@ -59,6 +60,10 @@ def _settle(ctx, spec, frame=None):
         if step == 25:
             break
         text, items = s.settlement(ctx, frame)
+        if score is None and s.is_grade(items):
+            values = [i.text for i in items if i.score >= .9 and 320 <= i.box[0] <= 400 and 600 <= i.box[1] <= 660]
+            if len(values) == 1:
+                score = parse_int(values[0].replace(',', ''))
         if spec == s.TRAIN_RANK and score is None:
             score = parse_int(ctx.engine.ocr_roi_text(frame, (300, 525, 390, 110)))
         if action := _result_action(spec, text, items):
@@ -88,7 +93,7 @@ def _result_action(spec, text, items):
         return 'train.factor', (512, 1178)
     if '再次获得' in text:
         return None
-    if spec or any(t in text for t in ('詳情', '详情', '历代', '获得', '報酬', '报酬', '已領取', '已领取', '新增粉絲', 'rank')):
+    if spec or s.is_grade(items) or any(t in text for t in ('詳情', '详情', '历代', '获得', '報酬', '报酬', '已領取', '已领取', '新增粉絲', 'rank')):
         targets = [i for i in footer if normalize_for_match(i.text) in ('继续', '下一步', 'ok', '关闭')]
         if len(targets) == 1 and 240 <= targets[0].box[0] + targets[0].box[2] // 2 <= 480:
             return 'train.result', _button(targets, targets[0].text)
