@@ -1,0 +1,105 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, call
+
+import numpy as np
+
+from maauma.tasks._base import ScreenSpec
+from maauma.vision import (
+    FrameRingBuffer, MatchResult, NavigationTimeoutError, Navigator, PerfCounter, RedlineViolationError,
+)
+
+TARGET = ScreenSpec('test.done', ())
+LOADING = ScreenSpec('common.loading', ())
+RED = ScreenSpec('common.refill_panel', ())
+
+
+def hit(spec, blocked=False):
+    return MatchResult(spec.screen_id, 1.0, (0, 0, 1, 1), 1.0, blocked)
+
+
+class NavigatorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.frame = np.zeros((8, 8, 3), dtype=np.uint8)
+        buffer = FrameRingBuffer()
+        buffer.push(self.frame)
+        self.engine = Mock(perf=PerfCounter())
+        self.engine.capture.side_effect = self.capture
+        self.engine.dump_failure_frames.side_effect = lambda reason, runtime_root: buffer.dump_to_dir(
+            reason, runtime_root=runtime_root or self.root)
+        self.sleeps = []
+        self.nav = Navigator(self.engine, redline_specs=[RED], loading_specs=[LOADING],
+                             sleep_fn=self.sleeps.append, monotonic_fn=lambda: sum(self.sleeps))
+
+    def capture(self, *, tag):
+        self.engine.perf.captures += 1
+        return self.frame
+
+    def test_immediate(self):
+        self.engine.match.return_value = hit(TARGET)
+        result = self.nav.wait_for_screen([TARGET])
+        self.assertIs(result.frame, self.frame)
+        self.assertEqual((result.attempts, result.elapsed_s, self.sleeps), (1, 0, []))
+        self.engine.match.assert_called_once_with(self.frame, (TARGET, LOADING), redline_specs=(RED,))
+        self.engine.dump_failure_frames.assert_not_called()
+
+    def test_loading(self):
+        self.engine.match.side_effect = [hit(LOADING), None, hit(TARGET)]
+        self.assertEqual(self.nav.wait_for_screen([TARGET]).attempts, 3)
+        self.assertEqual(self.sleeps, [0.4, 0.15])
+
+    def test_redline_first(self):
+        for spec, flagged in ((RED, False), (TARGET, True)):
+            self.engine.match.return_value = hit(spec, flagged)
+            with self.assertRaises(RedlineViolationError) as err:
+                self.nav.wait_for_screen([spec], runtime_root=self.root)
+            self.assertTrue(err.exception.verdict.blocked)
+            self.engine.dump_failure_frames.assert_called_with('redline_' + spec.screen_id, runtime_root=self.root)
+        self.assertTrue(list(self.root.rglob('*.png')))
+        self.assertEqual(self.sleeps, [])
+
+    def test_tap_and_perf(self):
+        lines = []
+        self.engine.match.return_value = hit(TARGET)
+        self.nav.record_step()
+        with self.nav.measure_perf('demo', lines.append):
+            self.nav.tap_and_wait((5, 6), [TARGET], asserted_screen='test.start')
+        self.assertEqual(self.engine.method_calls[0], call.tap(5, 6, asserted_screen='test.start', allow_danger_band=False))
+        self.assertEqual(self.sleeps, [0.15])
+        self.assertEqual(lines, ['[perf] task=demo total=0.15s steps=1 caps=1 tpl_hits=0 '
+                                 'roi_ocr=0 full_ocr=0 avg_step=0.15s'])
+
+    def test_timeout_without_implicit_ocr(self):
+        self.engine.match.return_value = None
+        with self.assertRaises(NavigationTimeoutError) as err:
+            self.nav.wait_for_screen([TARGET], timeout_s=2, runtime_root=self.root)
+        self.assertEqual(err.exception.expected, (TARGET.screen_id,))
+        self.assertTrue(err.exception.dumped_paths[0].is_file())
+        self.assertAlmostEqual(sum(self.sleeps), 2)
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+
+    def test_l3_gate(self):
+        recover = self.nav.recover_unknown_with_l3
+        self.assertIsNone(recover(self.frame, 2, 2))
+        self.assertIsNone(recover(self.frame, 5, 1.49))
+        ocr = self.engine.fullscreen_ocr_fallback
+        ocr.assert_not_called()
+        for text in ('使用寶石', '使用道具'):
+            ocr.return_value = [Mock(text=text)]
+            with self.assertRaises(RedlineViolationError):
+                recover(self.frame, 3, 1.5, runtime_root=self.root)
+        self.assertEqual(self.engine.dump_failure_frames.call_count, 2)
+        ocr.return_value = [Mock(text='獲得 寶石×50')]
+        self.assertFalse(recover(self.frame, 3, 1.5, runtime_root=self.root)[1].blocked)
+
+    def test_validation_before_tap(self):
+        for field, value in [('timeout_s', 0), ('poll_ms', 0), ('loading_poll_ms', 149), ('min_delay_ms', -1)]:
+            with self.assertRaisesRegex(ValueError, field):
+                self.nav.tap_and_wait((1, 2), [TARGET], asserted_screen=None, **{field: value})
+        with self.assertRaisesRegex(ValueError, 'expected'):
+            self.nav.wait_for_screen([])
+        self.engine.tap.assert_not_called()
