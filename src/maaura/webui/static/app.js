@@ -1,9 +1,30 @@
 const {ElMessage, ElMessageBox} = ElementPlus;
 const blocked = p => p.risk_level === 'forbidden';
-const abnormal = status => ['needs_review', 'blocked_redline', 'failed'].includes(status);
+const abnormal = s => ['needs_review', 'blocked_redline', 'failed'].includes(s);
 const confirmAction = text => ElMessageBox.confirm(text, '操作确认', {
   type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消'
 }).then(() => true, () => false);
+
+const STATUS_MAP = {
+  success: '已完成', waiting: '等待中', skipped: '已跳过',
+  recoverable: '重试中', needs_review: '待核对', blocked_redline: '红线拦停', failed: '执行失败'
+};
+const RISK_MAP = {
+  read_only: '零消耗', free_energy: '常规体力/票', ask_before_spend: '需确认', forbidden: '禁止消耗'
+};
+const RECOVERY_MAP = {
+  session_reenter: '重启续跑', transaction_verify: '重入核账', no_retry: '不自动重试'
+};
+const TIER_INFO = {
+  core_safe: {title: '基础安全基线', desc: '零消耗幂等任务，系统进入降级模式后仍保持运行'},
+  standard: {title: '挂机玩法编排', desc: '按资源与排期串行调度，崩溃后自动重启并接管实态'}
+};
+const ICONS = {
+  overview: ['M4 5h7v6H4z', 'M13 5h7v4h-7z', 'M13 11h7v8h-7z', 'M4 13h7v6H4z'],
+  tasks: ['M9 6h11M9 12h11M9 18h11', 'M4 6h1.5M4 12h1.5M4 18h1.5'],
+  history: ['M12 7v5l3 2', 'M21 12a9 9 0 1 1-2.6-6.4'],
+  settings: ['M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z', 'M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1z']
+};
 
 function valid(f, value) {
   switch (f.type) {
@@ -15,52 +36,177 @@ function valid(f, value) {
   }
 }
 
+function parsePerf(line) {
+  if (!line) return {total: null, tpl: 0, roi: 0, full: 0};
+  const pick = key => {
+    const m = line.match(new RegExp(`\\b${key}=([0-9.]+)`));
+    return m ? Number(m[1]) : 0;
+  };
+  const totalMatch = line.match(/\btotal=([0-9.]+)s/);
+  return {
+    total: totalMatch ? Number(totalMatch[1]) : null,
+    tpl: pick('tpl_hits'), roi: pick('roi_ocr'), full: pick('full_ocr')
+  };
+}
+
+function formatDuration(ms) {
+  const mins = Math.round(Math.abs(ms) / 60000);
+  if (mins < 1) return ms >= 0 ? '即将执行' : '刚刚';
+  const h = Math.floor(mins / 60), m = mins % 60;
+  const body = h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+  return ms >= 0 ? `${body}后` : `${body}前`;
+}
+
 Vue.createApp({
   data: () => ({
-    pages: {overview: '总览', tasks: '任务编排', logs: '实时日志', history: '执行记录', settings: '系统设置'},
-    tiers: {core_safe: '安全基线', standard: '常规玩法'}, page: 'overview',
-    dark: localStorage.getItem('theme') === 'dark', online: false, busy: false, revision: 0, data: null,
+    navItems: [
+      {key: 'overview', label: '总览'}, {key: 'tasks', label: '任务编排'},
+      {key: 'history', label: '执行记录'}, {key: 'settings', label: '系统设置'}
+    ],
+    icons: ICONS, statusMap: STATUS_MAP, page: 'overview',
+    railOpen: localStorage.getItem('rail') !== '0',
+    dark: localStorage.getItem('theme') === 'dark',
+    online: false, busy: false, revision: 0, data: null, nowTick: Date.now(),
     drawer: false, selected: null, draft: {}, dialog: false, values: {}, limits: {tp: 200, rp: 20},
-    logs: [], level: '', task: '', follow: true
+    logs: [], level: '', task: '', follow: true, historyTask: '', historyStatus: ''
   }),
   computed: {
     scheduler() { return this.data?.scheduler; },
     current() { return this.scheduler?.current_task_id; },
-    occupied() { return !!(this.data.lease || this.current); },
+    occupied() { return !!(this.data?.lease || this.current); },
+    currentNavLabel() { return this.navItems.find(x => x.key === this.page)?.label ?? ''; },
+    enabledCount() { return this.data ? this.data.plugins.filter(p => p.settings.enabled !== false).length : 0; },
+    verifiedCount() { return this.data ? this.data.plugins.filter(p => p.verified).length : 0; },
+    abnormalCount() { return this.data ? this.data.plugins.filter(p => abnormal(p.state.last_status)).length : 0; },
+    statusDot() {
+      if (!this.data) return 'muted';
+      if (this.scheduler.degraded) return 'danger';
+      if (this.current) return 'run';
+      return this.scheduler.running ? 'ok' : 'muted';
+    },
+    runSummary() {
+      if (!this.data) return '等待连接';
+      if (this.scheduler.degraded) return '安全降级中';
+      if (this.current) return '任务执行中';
+      if (this.scheduler.running) return '自动挂机中';
+      return this.scheduler.enabled ? '已开启 · 待唤醒' : '调度已暂停';
+    },
+    topMeta() {
+      if (!this.data) return 'CONNECTING';
+      const tp = this.data.ledger.tp ?? '--', rp = this.data.ledger.rp ?? '--';
+      return `TP ${tp}/${this.data.ledger.tp_max} · RP ${rp}/${this.data.ledger.rp_max}`;
+    },
+    meters() {
+      if (!this.data) return [];
+      const l = this.data.ledger;
+      const fullEta = (val, max, perMin) => {
+        if (val == null) return '未校准';
+        if (val >= max) return '已满';
+        return formatDuration((max - val) * perMin * 60000) + '满';
+      };
+      return [
+        {key: 'tp', label: 'TP 育成体力', val: l.tp, max: l.tp_max, cls: 'mint',
+          pct: l.tp == null ? 0 : Math.min(100, Math.round(l.tp / l.tp_max * 100)),
+          eta: fullEta(l.tp, l.tp_max, 10)},
+        {key: 'rp', label: 'RP 竞技点', val: l.rp, max: l.rp_max, cls: 'iris',
+          pct: l.rp == null ? 0 : Math.min(100, Math.round(l.rp / l.rp_max * 100)),
+          eta: fullEta(l.rp, l.rp_max, 120)}
+      ];
+    },
     queue() {
+      if (!this.data) return [];
       return this.data.plugins.filter(p => p.settings.enabled !== false && p.verified && !blocked(p) &&
         (!this.scheduler.degraded || p.tier === 'core_safe') && p.state.next_run)
         .sort((a, b) => Date.parse(a.state.next_run) - Date.parse(b.state.next_run));
     },
-    filtered() {
+    taskGroups() {
+      if (!this.data) return [];
+      return ['core_safe', 'standard'].map(tier => ({
+        tier, ...TIER_INFO[tier], items: this.data.plugins.filter(p => p.tier === tier)
+      })).filter(g => g.items.length);
+    },
+    parsedRuns() {
+      return (this.data?.recent_runs || []).map(r => ({...r, perf: parsePerf(r.perf_line)}));
+    },
+    recentFive() { return this.parsedRuns.slice(0, 5); },
+    filteredRuns() {
+      return this.parsedRuns.filter(r =>
+        (!this.historyTask || r.task_id === this.historyTask) &&
+        (!this.historyStatus || r.status === this.historyStatus)
+      );
+    },
+    runStats() {
+      const withPerf = this.parsedRuns.filter(r => r.perf.total != null).slice(0, 12);
+      if (!withPerf.length) return {count: 0, avgLabel: '—', zeroFullRate: '—', bars: []};
+      const avg = withPerf.reduce((s, r) => s + r.perf.total, 0) / withPerf.length;
+      const zeroFull = withPerf.filter(r => r.perf.full === 0).length;
+      const maxT = Math.max(...withPerf.map(r => r.perf.total), 1);
+      const bars = [...withPerf].reverse().map(r => ({
+        h: Math.max(14, Math.round(r.perf.total / maxT * 100)),
+        tone: r.perf.full > 0 ? 'warn' : (abnormal(r.status) ? 'danger' : 'ok'),
+        tip: `${this.label(r.task_id)} · ${r.perf.total}s · 全屏OCR ${r.perf.full}`
+      }));
+      return {
+        count: withPerf.length, avgLabel: `${avg.toFixed(1)}s`,
+        zeroFullRate: `${Math.round(zeroFull / withPerf.length * 100)}%`, bars
+      };
+    },
+    logLevels() { return [...new Set(this.logs.map(x => x.level).filter(Boolean))]; },
+    filteredLogs() {
       return this.logs.filter(l => (!this.level || l.level === this.level) && (!this.task || l.task_id === this.task));
     }
   },
   watch: {
-    dark: {immediate: true, handler(value) {
-      document.documentElement.dataset.theme = value ? 'dark' : 'light';
-      localStorage.setItem('theme', document.documentElement.dataset.theme);
+    dark: {immediate: true, handler(v) {
+      document.documentElement.dataset.theme = v ? 'dark' : 'light';
+      localStorage.setItem('theme', v ? 'dark' : 'light');
     }},
-    filtered: 'scroll', follow: 'scroll', page: 'scroll'
+    railOpen(v) { localStorage.setItem('rail', v ? '1' : '0'); if (v) this.scroll(); },
+    filteredLogs: 'scroll', follow: 'scroll'
   },
   mounted() {
     this.refresh();
+    this._timer = setInterval(() => { this.nowTick = Date.now(); }, 30000);
     this._events = MaaApi.connectEvents(this.refresh, this.connect, entry => {
       this.logs.push(entry);
       if (this.logs.length > 200) this.logs.shift();
     }, message => ElMessage.error(message));
   },
-  beforeUnmount() { this._events?.close(); },
+  beforeUnmount() {
+    clearInterval(this._timer);
+    this._events?.close();
+  },
   methods: {
     blocked, abnormal,
     label(id) { return this.data?.plugins.find(p => p.id === id)?.label ?? id; },
-    time(ts) { return ts ? new Date(ts).toLocaleString('zh-CN', {hour12: false}) : '—'; },
-    tone(status) { return abnormal(status) ? 'danger' : status === 'success' ? 'success' : 'info'; },
-    perf(line) { return /\bfull_ocr=0*[1-9]\d*/.test(line) ? 'warning' : 'success'; },
-    connect(online) {
-      this.online = online;
-      if (online) this.logs = [];
+    tierName(t) { return TIER_INFO[t]?.title ?? t; },
+    statusLabel(s) { return STATUS_MAP[s] ?? (s || '待运行'); },
+    riskLabel(r) { return RISK_MAP[r] ?? r; },
+    recoveryLabel(m) { return RECOVERY_MAP[m] ?? m; },
+    alertLabel(lv) { return {error: '异常告警', warning: '运行提醒', info: '状态通知'}[String(lv).toLowerCase()] ?? '提醒'; },
+    alertTone(lv) { return String(lv).toLowerCase() === 'error' ? 'danger' : 'warn'; },
+    statusTone(s) {
+      if (abnormal(s)) return 'danger';
+      if (s === 'success') return 'ok';
+      if (s === 'waiting' || s === 'recoverable') return 'run';
+      return 'muted';
     },
+    perfTone(line) { return /\bfull_ocr=0*[1-9]\d*/.test(line) ? 'warn' : 'ok'; },
+    shortTime(ts) {
+      if (!ts) return '—';
+      const d = new Date(ts), p = n => String(n).padStart(2, '0');
+      const today = new Date(this.nowTick);
+      const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+      const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+      return sameDay ? `今日 ${hm}` : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`;
+    },
+    clockOnly(ts) {
+      if (!ts) return '--:--:--';
+      const d = new Date(ts), p = n => String(n).padStart(2, '0');
+      return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    },
+    relTime(ts) { return ts ? formatDuration(Date.parse(ts) - this.nowTick) : '未排期'; },
+    connect(online) { this.online = online; if (online) this.logs = []; },
     scroll() {
       this.$nextTick(() => {
         const box = this.$refs.terminal;
@@ -77,20 +223,17 @@ Vue.createApp({
     async submit(action) {
       if (this.busy) return;
       this.busy = true;
-      try {
-        await action();
-        ElMessage.success('提交成功');
-      } catch (error) { ElMessage.error(error.message); }
+      try { await action(); ElMessage.success('已更新'); }
+      catch (error) { ElMessage.error(error.message); }
       finally { await this.refresh(); this.busy = false; }
     },
     async cancel() {
-      // 停止请求不能排在等待任务释放锁的写操作之后。
       try { ElMessage.info((await MaaApi.cancel()).cancelled ? '已请求停止当前任务' : '当前无运行任务'); }
       catch (error) { ElMessage.error(error.message); }
       await this.refresh();
     },
     async reset(p) {
-      if (await confirmAction(`已核对 ${p.label} 的异常并允许恢复调度？`)) this.submit(() => MaaApi.reset(p.id));
+      if (await confirmAction(`确认已核查「${p.label}」异常并恢复自动排期？`)) this.submit(() => MaaApi.reset(p.id));
     },
     clearDegraded() { this.submit(MaaApi.clearDegraded); },
     dismiss(id) { this.submit(() => MaaApi.dismiss(id)); },
@@ -98,9 +241,10 @@ Vue.createApp({
       if ('poll_interval_s' in patch && !Number.isInteger(patch.poll_interval_s)) return ElMessage.error('请输入整数秒');
       this.submit(() => MaaApi.updateScheduler(patch));
     },
+    openCalibrate() { this.values = {}; this.dialog = true; },
     calibrate() {
       const patch = Object.fromEntries(Object.entries(this.values).filter(([, v]) => v != null));
-      if (!Object.keys(patch).length) return ElMessage.error('至少填写一项');
+      if (!Object.keys(patch).length) return ElMessage.error('至少填写一项数值');
       this.submit(async () => { await MaaApi.calibrate(patch); this.dialog = false; });
     },
     edit(p) { this.selected = p; this.draft = {...p.settings}; this.drawer = true; },
@@ -111,13 +255,10 @@ Vue.createApp({
       if (blocked(p) || (run && this.occupied)) return;
       const settings = {...this.draft};
       const bad = save && p.settings_schema.find(f => !valid(f, settings[f.key]));
-      if (bad) return ElMessage.error(`${bad.label}：${settings[bad.key]} 不符合 ${bad.type} 约束`);
-      if (run && !p.verified && !await confirmAction(`${p.label} 尚未验证，确认授权本次手动运行？`)) return;
+      if (bad) return ElMessage.error(`${bad.label}：${settings[bad.key]} 不符合要求`);
+      if (run && !p.verified && !await confirmAction(`「${p.label}」尚未完成实机验证，确认授权本次手动运行？`)) return;
       this.submit(async () => {
-        if (save) {
-          await MaaApi.saveTaskSettings(p.id, settings);
-          this.drawer = false;
-        }
+        if (save) { await MaaApi.saveTaskSettings(p.id, settings); this.drawer = false; }
         if (run) await MaaApi.runTask(p.id, !p.verified);
       });
     }

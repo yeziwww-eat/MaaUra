@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MaaUra · 调度台</title>
+  <title>MaaUra · 调度控制台</title>
   <link rel="stylesheet" href="./vendor/index.css">
   <link rel="stylesheet" href="./style.css">
   <script defer src="./vendor/vue.global.prod.js"></script>
@@ -12,136 +12,281 @@
   <script defer src="./app.js"></script>
 </head>
 <body>
-<div id="app" v-cloak>
-  <aside>
-    <div class="brand"><b>M</b> MaaUra</div>
-    <nav><button v-for="(title,key,i) in pages" :key="key" :aria-current="page===key ? 'page' : null" @click="page=key">
-      <span>{{ ['◫','☷','›_','◷','⚙'][i] }}</span>{{ title }}
-    </button></nav>
-    <div class="foot"><i :class="{active: current || scheduler?.running}"></i>
-      {{ !data ? '等待连接' : current ? '任务运行中' : scheduler.running ? '调度运行中' : '调度已停止' }}
+<div id="app" v-cloak :class="{'rail-closed': !railOpen}">
+  <aside class="nav-rail">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 18V7l7 5 7-5v11M5 18h14"/></svg></div>
+      <div class="brand-copy"><span class="brand-name">MaaUra</span><span class="brand-sub mono">v2 · TW</span></div>
+    </div>
+    <nav class="nav-list" aria-label="主导航">
+      <button v-for="item in navItems" :key="item.key" class="nav-btn"
+        :aria-current="page===item.key ? 'page' : null" @click="page=item.key">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path v-for="(d,idx) in icons[item.key]" :key="idx" :d="d"/></svg>
+        <span>{{ item.label }}</span>
+        <span v-if="item.key==='tasks' && abnormalCount" class="nav-badge mono">{{ abnormalCount }}</span>
+      </button>
+    </nav>
+    <div class="nav-foot">
+      <span class="dot" :class="statusDot"></span>
+      <div class="foot-copy"><strong>{{ runSummary }}</strong><span class="mono">{{ online ? 'SSE 已连接' : 'SSE 重连中' }}</span></div>
     </div>
   </aside>
-  <header class="row">
-    <h1>{{ pages[page] }}</h1>
-    <el-tag round :type="online ? 'success' : 'warning'">SSE {{ online ? '在线' : '重连中' }}</el-tag>
-    <span>{{ current ? label(current) : '无运行任务' }}</span>
-    <el-button type="danger" plain @click="cancel">紧急停止</el-button>
-    <el-button @click="refresh">刷新</el-button>
-    <el-button @click="dark=!dark">{{ dark ? '☀ 浅色' : '☾ 深色' }}</el-button>
-  </header>
-  <main v-if="data">
-    <div v-if="scheduler.degraded" class="notice row danger">
-      <strong>调度已降级 · 回退 {{ scheduler.recovery_count }} 次</strong>{{ scheduler.degraded_reason }}
-      <el-button type="danger" :disabled="busy" @click="clearDegraded">解除降级</el-button>
-    </div>
-    <div class="notice row" v-for="a in scheduler.alerts" :key="a.id">
-      <strong>{{ a.level }} · {{ label(a.task_id) }}</strong>{{ a.message }}
-      <el-button :disabled="busy" @click="dismiss(a.id)">已知晓</el-button>
-    </div>
-    <template v-if="page==='overview'">
-      <div class="cards">
-        <article>
-          <div class="row"><h2>自动调度</h2><el-switch :model-value="scheduler.enabled" :disabled="busy" @change="schedule({enabled:$event})"></el-switch></div>
-          <h3>{{ current ? label(current) : scheduler.running ? '等待执行' : '已停止' }}</h3>
-          <el-button type="danger" plain @click="cancel">紧急停止</el-button>
-        </article>
-        <article>
-          <div class="row"><h2>资源账本</h2><el-button link type="primary" @click="values={}; dialog=true">校准 TP/RP</el-button></div>
-          <div v-for="(_,k) in limits" :key="k" class="meter">
-            <b>{{ k.toUpperCase() }}</b><span>{{ data.ledger[k] ?? '未知' }} / {{ data.ledger[k+'_max'] }}</span>
-            <progress :value="data.ledger[k]" :max="data.ledger[k+'_max']"></progress>
-          </div>
-        </article>
-        <article>
-          <h2>设备占用</h2><h3>{{ data.lease ? '已占用' : '空闲' }}</h3>
-          <small>{{ data.lease ? data.lease.owner : '暂无设备租约' }} · {{ label(data.lease?.task_id) || '—' }}</small>
-        </article>
-      </div>
-      <article>
-        <div class="row"><h2>NextRun · 已排期任务</h2><small>下次唤醒 {{ time(scheduler.wake_at) }}</small></div>
-        <p v-if="!queue.length">暂无已排期任务</p>
-        <div v-for="p in queue" :key="p.id" class="line row">
-          <strong>{{ p.label }}</strong><small>{{ p.state.last_reason }}</small><time>{{ time(p.state.next_run) }}</time>
+  <div class="workspace">
+    <header class="topbar">
+      <div class="top-title"><h1>{{ currentNavLabel }}</h1><span class="top-meta mono">{{ topMeta }}</span></div>
+      <div class="top-actions">
+        <div class="pill" :class="{live: Boolean(current)}">
+          <span class="dot" :class="current ? 'run' : (online ? 'ok' : 'warn')"></span>
+          <span>{{ current ? '正在运行 · ' + label(current) : (scheduler?.running ? '等待下一轮排期' : (scheduler?.enabled ? '已开启 · 待唤醒' : '调度器已暂停')) }}</span>
         </div>
-      </article>
-    </template>
-    <template v-else-if="page==='tasks'">
-      <article v-for="(title,tier) in tiers" :key="tier">
-        <h2>{{ title }}</h2>
-        <div v-for="p in data.plugins.filter(item=>item.tier===tier)" :key="p.id" class="line row">
-          <el-switch v-if="typeof p.settings.enabled==='boolean'" :aria-label="p.label" :model-value="p.settings.enabled"
-            :disabled="busy || blocked(p)" @change="toggle(p,$event)"></el-switch>
-          <div class="identity"><strong>{{ p.label }}</strong>
-            <el-tag size="small" :type="p.verified?'success':'warning'">{{ p.verified?'已验证':'未验证' }}</el-tag>
-            <el-tag size="small" :type="blocked(p)?'danger':'info'">{{ p.risk_level }}</el-tag>
+        <button class="btn ghost danger-soft" v-if="current || scheduler?.running" @click="cancel">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span>紧急停止</span>
+        </button>
+        <button class="btn icon-btn" title="刷新状态" @click="refresh">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>
+        </button>
+        <button class="btn icon-btn" :title="dark ? '切换到浅色' : '切换到深色'" @click="dark=!dark">
+          <svg v-if="dark" class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg v-else class="ic" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/></svg>
+        </button>
+        <button class="btn ghost" @click="railOpen=!railOpen">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>
+          <span>{{ railOpen ? '收起日志' : '展开日志' }}</span>
+        </button>
+      </div>
+    </header>
+    <div class="body-split">
+      <main class="main-col" v-if="data">
+        <section v-if="scheduler.degraded" class="banner banner-danger">
+          <div class="banner-body"><strong>调度已进入安全降级 · 近 30 分钟大回退 {{ scheduler.recovery_count }} 次</strong><span>{{ scheduler.degraded_reason }}</span></div>
+          <button class="btn solid-danger" :disabled="busy" @click="clearDegraded">解除降级</button>
+        </section>
+        <section v-for="a in scheduler.alerts" :key="a.id" class="banner" :class="'banner-' + alertTone(a.level)">
+          <div class="banner-body"><strong>{{ alertLabel(a.level) }} · {{ label(a.task_id) }}</strong><span>{{ a.message }}</span></div>
+          <button class="btn ghost" :disabled="busy" @click="dismiss(a.id)">已知晓</button>
+        </section>
+        <template v-if="page==='overview'">
+          <section class="grid-3">
+            <article class="card kpi-card">
+              <div class="card-head">
+                <span class="kicker">调度引擎</span>
+                <el-switch :model-value="scheduler.enabled" :disabled="busy" @change="schedule({enabled:$event})"></el-switch>
+              </div>
+              <div class="kpi-value">{{ current ? label(current) : (scheduler.running ? '挂机中' : (scheduler.enabled ? '已启用' : '已暂停')) }}</div>
+              <div class="kpi-sub mono"><span>轮询 {{ scheduler.poll_interval_s }}s</span><span>唤醒 {{ relTime(scheduler.wake_at) }}</span></div>
+              <div class="kpi-foot">
+                <span class="micro-stat">已启用 <b class="mono">{{ enabledCount }}/{{ data.plugins.length }}</b></span>
+                <span class="micro-stat">已实机 <b class="mono">{{ verifiedCount }}/{{ data.plugins.length }}</b></span>
+              </div>
+            </article>
+            <article class="card kpi-card">
+              <div class="card-head">
+                <span class="kicker">资源账本</span>
+                <button class="link-btn" @click="openCalibrate">校准 TP/RP</button>
+              </div>
+              <div class="gauges">
+                <div class="gauge" v-for="m in meters" :key="m.key">
+                  <div class="gauge-row">
+                    <span class="gauge-name">{{ m.label }}</span>
+                    <span class="gauge-val mono"><b>{{ m.val ?? '--' }}</b><span class="dim">/{{ m.max }}</span><em class="gauge-eta">{{ m.eta }}</em></span>
+                  </div>
+                  <div class="track"><div class="fill" :class="m.cls" :style="{width: m.pct + '%'}"></div></div>
+                </div>
+              </div>
+            </article>
+            <article class="card kpi-card">
+              <div class="card-head">
+                <span class="kicker">单次耗时与效率</span>
+                <span class="status-chip" :class="data.lease ? 'chip-run' : 'chip-ok'">{{ data.lease ? '设备占用' : '设备空闲' }}</span>
+              </div>
+              <div class="kpi-value mono">{{ runStats.avgLabel }}</div>
+              <div class="kpi-sub"><span>近 {{ runStats.count }} 次均值</span><span class="mono">零全屏OCR {{ runStats.zeroFullRate }}</span></div>
+              <div class="spark" v-if="runStats.bars.length" aria-label="近期单次耗时趋势">
+                <div v-for="(b,idx) in runStats.bars" :key="idx" class="spark-bar" :class="b.tone" :style="{height: b.h + '%'}" :title="b.tip"></div>
+              </div>
+              <div v-else class="kpi-foot"><span class="micro-stat">暂无历史耗时样本</span></div>
+            </article>
+          </section>
+          <section class="grid-2">
+            <article class="card">
+              <div class="card-head"><h2>NextRun · 排期队列</h2><span class="card-meta mono">下次唤醒 {{ shortTime(scheduler.wake_at) }}</span></div>
+              <div v-if="!queue.length" class="empty">当前没有已启用且已排期的任务，可前往「任务编排」开启。</div>
+              <div v-else class="list">
+                <div v-for="p in queue" :key="p.id" class="list-row">
+                  <span class="dot" :class="statusTone(p.state.last_status)"></span>
+                  <div class="row-main"><strong>{{ p.label }}</strong><span class="row-sub">{{ p.state.last_reason || tierName(p.tier) }}</span></div>
+                  <div class="row-time mono"><b>{{ relTime(p.state.next_run) }}</b><span>{{ shortTime(p.state.next_run) }}</span></div>
+                </div>
+              </div>
+            </article>
+            <article class="card">
+              <div class="card-head"><h2>最近执行</h2><button class="link-btn" @click="page='history'">查看全部</button></div>
+              <div v-if="!recentFive.length" class="empty">尚无执行记录</div>
+              <div v-else class="list">
+                <div v-for="r in recentFive" :key="r.run_id" class="list-row">
+                  <span class="dot" :class="statusTone(r.status)"></span>
+                  <div class="row-main"><strong>{{ label(r.task_id) }}</strong><span class="row-sub">{{ r.reason || statusLabel(r.status) }}</span></div>
+                  <div class="row-metrics mono">
+                    <span v-if="r.perf.total">{{ r.perf.total }}s</span>
+                    <span v-if="r.perf.full > 0" class="metric-warn">全屏 {{ r.perf.full }}</span>
+                    <span class="dim">{{ shortTime(r.started_at) }}</span>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </section>
+        </template>
+        <template v-else-if="page==='tasks'">
+          <section class="card" v-for="group in taskGroups" :key="group.tier">
+            <div class="card-head">
+              <div><h2>{{ group.title }}</h2><p class="card-desc">{{ group.desc }}</p></div>
+              <span class="card-meta mono">{{ group.items.filter(x=>x.settings.enabled!==false).length }} / {{ group.items.length }} 已开启</span>
+            </div>
+            <div class="task-list">
+              <div v-for="p in group.items" :key="p.id" class="task-row" :class="{'is-off': p.settings.enabled===false}">
+                <div class="task-toggle">
+                  <el-switch v-if="typeof p.settings.enabled==='boolean'" :aria-label="p.label"
+                    :model-value="p.settings.enabled" :disabled="busy || blocked(p)" @change="toggle(p,$event)"></el-switch>
+                  <span v-else class="dot ok"></span>
+                </div>
+                <div class="task-info">
+                  <div class="task-title-line">
+                    <strong>{{ p.label }}</strong>
+                    <span class="mini-tag" :class="p.verified ? 'ok' : 'muted'">{{ p.verified ? '已实机' : '待实机' }}</span>
+                    <span class="mini-tag" :class="blocked(p) ? 'danger' : 'soft'">{{ riskLabel(p.risk_level) }}</span>
+                    <span v-if="p.settings.dry_run" class="mini-tag soft">预演</span>
+                  </div>
+                  <span class="task-reason">{{ p.state.last_reason || p.help_text }}</span>
+                </div>
+                <div class="task-status">
+                  <span class="status-pill" :class="'st-' + statusTone(p.state.last_status)">
+                    <i class="dot" :class="statusTone(p.state.last_status)"></i>{{ statusLabel(p.state.last_status) }}
+                  </span>
+                </div>
+                <div class="task-next mono"><b>{{ relTime(p.state.next_run) }}</b><span>{{ shortTime(p.state.next_run) }}</span></div>
+                <div class="task-ops">
+                  <button class="btn ghost sm" @click="edit(p)">配置</button>
+                  <button class="btn primary sm" :disabled="busy || blocked(p) || occupied" @click="applyTask(p,false,true)">运行</button>
+                  <button v-if="abnormal(p.state.last_status)" class="btn warn sm" :disabled="busy" @click="reset(p)">复位</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </template>
+        <section v-else-if="page==='history'" class="card">
+          <div class="card-head">
+            <div><h2>执行记录与性能遥测</h2><p class="card-desc">近期任务终态、单次耗时、模板命中与全屏 OCR 兜底对比</p></div>
+            <div class="inline-filters">
+              <el-select v-model="historyTask" size="small" placeholder="全部任务" clearable style="width:150px">
+                <el-option v-for="p in data.plugins" :key="p.id" :label="p.label" :value="p.id"></el-option>
+              </el-select>
+              <el-select v-model="historyStatus" size="small" placeholder="全部状态" clearable style="width:128px">
+                <el-option v-for="(lbl,key) in statusMap" :key="key" :label="lbl" :value="key"></el-option>
+              </el-select>
+            </div>
           </div>
-          <el-tag :type="tone(p.state.last_status)" :title="p.state.last_reason">{{ p.state.last_status || '未执行' }}</el-tag>
-          <time>下次 {{ time(p.state.next_run) }}</time>
-          <div class="row">
-            <el-button @click="edit(p)">配置</el-button>
-            <el-button type="primary" :disabled="busy || blocked(p) || occupied" @click="applyTask(p,false,true)">手动运行</el-button>
-            <el-button v-if="abnormal(p.state.last_status)" type="warning" :disabled="busy" @click="reset(p)">复位</el-button>
+          <el-table :data="filteredRuns" empty-text="暂无匹配的执行记录">
+            <el-table-column label="时间" width="116"><template #default="{row}"><span class="mono nowrap">{{ shortTime(row.started_at) }}</span></template></el-table-column>
+            <el-table-column label="任务" width="152"><template #default="{row}"><strong class="nowrap">{{ label(row.task_id) }}</strong></template></el-table-column>
+            <el-table-column label="终态" width="96">
+              <template #default="{row}"><span class="status-pill nowrap" :class="'st-' + statusTone(row.status)"><i class="dot" :class="statusTone(row.status)"></i>{{ statusLabel(row.status) }}</span></template>
+            </el-table-column>
+            <el-table-column prop="reason" label="详情说明" min-width="165"></el-table-column>
+            <el-table-column label="耗时与识别效率" width="275">
+              <template #default="{row}">
+                <div class="perf-pills mono" v-if="row.perf_line" :title="row.perf_line">
+                  <span class="perf-chip strong">{{ row.perf.total ? row.perf.total + 's' : '--' }}</span>
+                  <span class="perf-chip">模板 {{ row.perf.tpl }}</span>
+                  <span class="perf-chip">小OCR {{ row.perf.roi }}</span>
+                  <span class="perf-chip" :class="perfTone(row.perf_line)">全屏 {{ row.perf.full }}</span>
+                </div>
+                <span v-else class="dim">—</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </section>
+        <section v-else class="card settings-card">
+          <div class="card-head"><div><h2>系统设置</h2><p class="card-desc">调度轮询周期、通知开关与控制台外观偏好</p></div></div>
+          <div class="setting-rows">
+            <div class="setting-row">
+              <div><strong>调度轮询间隔</strong><p>空闲时检查到期任务的间隔（1–86400 秒）</p></div>
+              <el-input-number :min="1" :max="86400" :disabled="busy" :model-value="scheduler.poll_interval_s" @change="schedule({poll_interval_s:$event})"></el-input-number>
+            </div>
+            <div class="setting-row">
+              <div><strong>任务与异常通知</strong><p>命中红线、触发降级熔断或关键任务完成时推送通知</p></div>
+              <el-switch :model-value="scheduler.notify_enabled" :disabled="busy" @change="schedule({notify_enabled:$event})"></el-switch>
+            </div>
+            <div class="setting-row">
+              <div><strong>界面外观</strong><p>柔和浅色画布 / 低亮度护眼夜间主题</p></div>
+              <el-switch :model-value="dark" active-text="夜间" inactive-text="浅色" @change="dark=$event"></el-switch>
+            </div>
+            <div class="setting-row">
+              <div><strong>右侧常驻日志侧栏</strong><p>实时展示 SSE 执行日志，运行与排障无需切页</p></div>
+              <el-switch v-model="railOpen"></el-switch>
+            </div>
+          </div>
+        </section>
+      </main>
+      <main class="main-col" v-else><div class="card empty">正在连接调度引擎…</div></main>
+      <aside class="log-rail" v-if="railOpen">
+        <div class="rail-head">
+          <div class="rail-title"><span class="dot" :class="current ? 'run' : (online ? 'ok' : 'warn')"></span><h2>实时日志</h2><span class="mono dim">{{ filteredLogs.length }}</span></div>
+          <div class="rail-ops">
+            <button class="link-btn" :class="{active: follow}" @click="follow=!follow">{{ follow ? '跟随滚底' : '已暂停' }}</button>
+            <button class="link-btn" @click="logs=[]">清空</button>
           </div>
         </div>
-      </article>
+        <div class="rail-filters">
+          <el-select v-model="level" size="small" placeholder="全部级别" clearable><el-option v-for="l in logLevels" :key="l" :label="l" :value="l"></el-option></el-select>
+          <el-select v-model="task" size="small" placeholder="全部任务" clearable><el-option v-for="p in (data?.plugins || [])" :key="p.id" :label="p.label" :value="p.id"></el-option></el-select>
+        </div>
+        <div class="rail-stream mono" ref="terminal">
+          <div v-if="!filteredLogs.length" class="rail-empty">等待实时日志流输出…</div>
+          <div v-for="(l,i) in filteredLogs" :key="i" class="log-item" :class="'lv-' + (l.level || 'INFO').toLowerCase()">
+            <div class="log-meta"><span>{{ clockOnly(l.ts) }}</span><span class="log-task">{{ label(l.task_id) || '系统' }}</span><span class="log-lv">{{ l.level }}</span></div>
+            <div class="log-msg">{{ l.message }}</div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <el-dialog v-model="dialog" title="校准 TP / RP 账本" width="380px">
+    <p class="dialog-hint">对照游戏顶部实测值填写，留空项保持原值不变。</p>
+    <div v-for="(max,k) in limits" :key="k" class="calib-row">
+      <strong class="mono">{{ k.toUpperCase() }}</strong>
+      <el-input-number v-model="values[k]" :min="0" :max="max" :precision="0" placeholder="保持不变"></el-input-number>
+    </div>
+    <template #footer>
+      <button class="btn ghost" @click="dialog=false">取消</button>
+      <button class="btn primary" :disabled="busy || occupied" @click="calibrate">确认校准</button>
     </template>
-    <article v-else-if="page==='logs'">
-      <div class="row filters">
-        <select v-model="level" aria-label="级别"><option value="">全部级别</option><option v-for="l in [...new Set(logs.map(x=>x.level))]" :key="l">{{ l }}</option></select>
-        <select v-model="task" aria-label="任务"><option value="">全部任务</option><option v-for="p in data.plugins" :key="p.id" :value="p.id">{{ p.label }}</option></select>
-        <label>自动滚底 <el-switch v-model="follow"></el-switch></label>
-        <el-button @click="logs=[]">清空</el-button>
+  </el-dialog>
+  <el-drawer v-if="selected" v-model="drawer" :title="selected.label" size="420px" direction="rtl">
+    <div class="drawer-head-info">
+      <p>{{ selected.help_text }}</p>
+      <div class="drawer-meta">
+        <span class="mini-tag" :class="selected.verified ? 'ok' : 'muted'">{{ selected.verified ? '已实机验证' : '待实机验证' }}</span>
+        <span class="mini-tag soft">恢复 · {{ recoveryLabel(selected.recovery_mode) }}</span>
+        <span class="mini-tag" :class="blocked(selected) ? 'danger' : 'soft'">{{ riskLabel(selected.risk_level) }}</span>
       </div>
-      <div class="terminal" ref="terminal">
-        <span v-if="!filtered.length">暂无匹配日志</span>
-        <div v-for="(l,i) in filtered" :key="i"><time>{{ time(l.ts) }}</time> <b :class="l.level">{{ l.level }}</b> <em>{{ label(l.task_id) }}</em> {{ l.message }}</div>
-      </div>
-    </article>
-    <article v-else-if="page==='history'">
-      <el-table :data="data.recent_runs" empty-text="暂无执行记录">
-        <el-table-column label="开始时间" width="180"><template #default="{row}">{{ time(row.started_at) }}</template></el-table-column>
-        <el-table-column label="任务" width="140"><template #default="{row}">{{ label(row.task_id) }}</template></el-table-column>
-        <el-table-column label="状态" width="160"><template #default="{row}"><el-tag :type="tone(row.status)">{{ row.status }}</el-tag></template></el-table-column>
-        <el-table-column prop="reason" label="原因" min-width="150"></el-table-column>
-        <el-table-column label="[perf] 遥测" min-width="300"><template #default="{row}">
-          <el-tag v-if="row.perf_line" class="perf" :type="perf(row.perf_line)">{{ row.perf_line }}</el-tag>
-        </template></el-table-column>
-      </el-table>
-    </article>
-    <article v-else class="settings">
-      <div class="row"><h2>轮询间隔（秒）</h2><el-input-number :min="1" :max="86400" :disabled="busy" :model-value="scheduler.poll_interval_s" @change="schedule({poll_interval_s:$event})"></el-input-number></div>
-      <div class="line row"><h2>任务通知</h2><el-switch :model-value="scheduler.notify_enabled" :disabled="busy" @change="schedule({notify_enabled:$event})"></el-switch></div>
-      <div class="line row"><h2>深色主题</h2><el-switch v-model="dark"></el-switch></div>
-    </article>
-    <el-dialog v-model="dialog" title="校准 TP/RP" width="380px">
-      <p>仅填写已核实的数值，留空保留原值。</p>
-      <div v-for="(max,k) in limits" :key="k" class="row line"><h2>{{ k.toUpperCase() }}</h2>
-        <el-input-number v-model="values[k]" :min="0" :max="max" :precision="0" placeholder="不变"></el-input-number>
-      </div>
-      <template #footer><el-button type="primary" :disabled="busy || occupied" @click="calibrate">确认校准</el-button></template>
-    </el-dialog>
-    <el-drawer v-if="selected" v-model="drawer" :title="selected.label" size="440px" direction="rtl">
-      <p>{{ selected.help_text }}</p><p>恢复策略 · {{ selected.recovery_mode }}</p>
-      <p v-if="blocked(selected)">仅供查看，禁止运行</p>
-      <el-form label-position="top" :disabled="busy || blocked(selected)" @submit.prevent>
-        <el-form-item v-for="f in selected.settings_schema" :key="f.key" :label="f.label">
-          <el-switch v-if="f.type==='bool'" v-model="draft[f.key]"></el-switch>
-          <el-input-number v-else-if="f.type==='int'" v-model="draft[f.key]" :min="f.min" :max="f.max"></el-input-number>
-          <el-select v-else-if="f.type==='select'" v-model="draft[f.key]">
-            <el-option v-for="o in f.options" :key="o.value" :label="o.label" :value="o.value"></el-option>
-          </el-select>
-          <el-input v-else-if="f.type==='str'" v-model="draft[f.key]"></el-input>
-          <small>{{ f.help }}</small>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button :disabled="busy || blocked(selected)" @click="applyTask(selected,true,false)">保存设置</el-button>
-        <el-button type="primary" :disabled="busy || blocked(selected) || occupied" @click="applyTask(selected,true,true)">保存并运行</el-button>
-      </template>
-    </el-drawer>
-  </main>
-  <main v-else>正在读取调度状态…</main>
+    </div>
+    <div v-if="blocked(selected)" class="banner banner-danger"><div class="banner-body"><strong>高危保护</strong><span>该任务涉及禁止消耗项，仅供查看。</span></div></div>
+    <el-form label-position="top" :disabled="busy || blocked(selected)" @submit.prevent>
+      <el-form-item v-for="f in selected.settings_schema" :key="f.key" :label="f.label">
+        <el-switch v-if="f.type==='bool'" v-model="draft[f.key]"></el-switch>
+        <el-input-number v-else-if="f.type==='int'" v-model="draft[f.key]" :min="f.min" :max="f.max"></el-input-number>
+        <el-select v-else-if="f.type==='select'" v-model="draft[f.key]" style="width:100%">
+          <el-option v-for="o in f.options" :key="o.value" :label="o.label" :value="o.value"></el-option>
+        </el-select>
+        <el-input v-else-if="f.type==='str'" v-model="draft[f.key]"></el-input>
+        <small class="field-help">{{ f.help }}</small>
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <button class="btn ghost" :disabled="busy || blocked(selected)" @click="applyTask(selected,true,false)">保存设置</button>
+      <button class="btn primary" :disabled="busy || blocked(selected) || occupied" @click="applyTask(selected,true,true)">保存并运行</button>
+    </template>
+  </el-drawer>
 </div>
 </body>
 </html>
