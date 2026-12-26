@@ -1,0 +1,80 @@
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+import numpy as np
+
+from maauma.core.device import DeviceConnectionError
+from maauma.tasks._base import PerfMetrics
+from maauma.vision.engine import VisionEngine
+from maauma.vision.ocr import OcrItem
+from maauma.vision.redline import DangerZoneClickError, RedlineViolationError
+
+
+class VisionTests(unittest.TestCase):
+    def setUp(self):
+        self.frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+        self.controller = Mock(cached_image=self.frame)
+        self.resource, self.tasker = Mock(), Mock()
+        self.engine = VisionEngine(controller=self.controller, resource=self.resource, tasker=self.tasker,
+                                   matcher=Mock())
+        self.post = self.tasker.post_recognition
+        self.post.return_value.done, self.post.return_value.succeeded = True, False
+        self.result = self.post.return_value.get
+
+    def test_crop_and_fallback(self):
+        self.result.return_value.all_results = [OcrItem(t, .9, (1, 2, 3, 4)) for t in ('票', ' ')]
+        self.frame[20, 10] = 99
+        self.assertEqual(self.engine.ocr_roi(self.frame, (10, 20, 30, 40)), (OcrItem('票', .9, (11, 22, 3, 4)),))
+        _, params, crop = self.post.call_args.args
+        self.assertTrue(params.only_rec and crop.flags.c_contiguous)
+        np.testing.assert_array_equal(crop, self.frame[20:60, 10:40])
+        self.result.assert_called_once_with(wait=False)
+        self.post.return_value.wait.assert_not_called()
+        self.assertRaises(ValueError, self.engine.ocr_roi, self.frame, (0, 0, 720, 1280))
+        with self.assertRaises(ValueError):
+            self.engine.ocr_roi(self.frame, (710, 20, 30, 40))
+        with self.assertRaises(ValueError):
+            self.engine.fullscreen_ocr_fallback(self.frame, reason=' ')
+        self.engine.fullscreen_ocr_fallback(self.frame, reason='未知弹窗')
+        self.assertFalse(self.post.call_args.args[1].only_rec)
+        self.assertIs(self.post.call_args.args[2], self.frame)
+        self.assertEqual(self.engine.perf.to_metrics(1, 2), PerfMetrics(1, 2, 0, 0, 1, 1))
+
+    def test_resources(self):
+        self.result.side_effect = [Mock(all_results=[OcrItem(t, 1, (0, 0, 1, 1))])
+                                   for t in ('量利05:1826/100', '11/100', '3/5', '', '', '')]
+        self.assertEqual(self.engine.read_tp(self.frame), (26, 100))
+        self.assertEqual(self.engine.read_rp(self.frame), (3, 5))
+        self.assertFalse(self.post.call_args.args[1].only_rec)
+        self.assertIsNone(self.engine.read_tp(self.frame))
+        self.assertIsNone(self.engine.read_rp(self.frame))
+        self.assertEqual(self.engine.perf.roi_ocr_calls, 6)
+
+    def test_reuse_and_dump(self):
+        e = self.engine
+        self.assertIs(e.connect(), e.connect())
+        e.match(e.capture(tag='a'), [])
+        self.resource.post_bundle.assert_called_once()
+        self.tasker.bind.assert_called_once_with(self.resource, self.controller)
+        with tempfile.TemporaryDirectory() as root:
+            self.assertTrue(e.dump_failure_frames('失败', runtime_root=root)[0].is_file())
+        self.assertEqual(e.perf.to_metrics(1, 2), PerfMetrics(1, 2, 1, 1, 0, 0))
+        e.close()
+        self.assertFalse(e.is_connected)
+        self.tasker.bind.return_value = False
+        self.assertRaises(DeviceConnectionError, e.connect)
+
+    def test_actions(self):
+        e = self.engine
+        self.assertRaises(RedlineViolationError, e.tap, 10, 10, asserted_screen='common.gacha')
+        self.assertRaises(DangerZoneClickError, e.tap, 10, 1090, asserted_screen=None)
+        self.assertRaises(DangerZoneClickError, e.swipe, 10, 10, 20, 1265)
+        self.assertRaises(DangerZoneClickError, e.swipe, 10, 1090, 20, 20)
+        self.assertFalse(self.controller.method_calls)
+        e.tap(10, 1100, asserted_screen='home', allow_danger_band=True)
+        e.swipe(10, 10, 20, 20)
+        e.press_key(4)
+        self.controller.post_click.assert_called_once_with(10, 1100)
+        self.controller.post_swipe.assert_called_once_with(10, 10, 20, 20, 300)
+        self.controller.post_click_key.assert_called_once_with(4)

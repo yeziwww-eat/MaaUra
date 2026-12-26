@@ -1,0 +1,140 @@
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from maa.resource import Resource
+from maa.tasker import Tasker
+
+from maauma.core import paths
+from maauma.core.device import (DEFAULT_JOB_TIMEOUT_S, ConnectedDevice, DeviceConnectionError,
+                                capture_frame_bounded, check_frame_health, connect_controller, wait_job_bounded)
+from maauma.core.device_config import DeviceConfig, load_device_config
+from maauma.tasks._base import PerfMetrics, ScreenSpec
+from maauma.vision.frame_buffer import FrameRingBuffer
+from maauma.vision.matcher import MatchResult, TemplateMatcher
+from maauma.vision.ocr import ROI, OcrItem, OcrRunner
+from maauma.vision.redline import assert_safe_click
+
+
+@dataclass(slots=True)
+class PerfCounter:
+    captures: int = 0
+    template_hits: int = 0
+    roi_ocr_calls: int = 0
+    fullscreen_ocr_calls: int = 0
+
+    def reset(self):
+        self.captures = self.template_hits = self.roi_ocr_calls = self.fullscreen_ocr_calls = 0
+
+    def count_ocr(self, fullscreen: bool):
+        if fullscreen:
+            self.fullscreen_ocr_calls += 1
+        else:
+            self.roi_ocr_calls += 1
+
+    def to_metrics(self, total_seconds: float, steps: int) -> PerfMetrics:
+        return PerfMetrics(total_seconds, steps, self.captures, self.template_hits,
+                           self.roi_ocr_calls, self.fullscreen_ocr_calls)
+
+
+class VisionEngine:
+    def __init__(self, config: DeviceConfig | None = None, *, resource_dir: Path | None = None,
+                 templates_root: Path | None = None, buffer_capacity: int = 8,
+                 job_timeout_s: float = DEFAULT_JOB_TIMEOUT_S, controller: Any = None,
+                 resource: Any = None, tasker: Any = None, matcher: TemplateMatcher | None = None):
+        self._config, self._timeout = config, job_timeout_s
+        self._injected = controller, resource, tasker
+        self._root = resource_dir or paths.resource_dir()
+        self.matcher = matcher if matcher is not None else TemplateMatcher(templates_root)
+        self.frame_buffer = FrameRingBuffer(buffer_capacity)
+        self.perf = PerfCounter()
+        self._device: ConnectedDevice | None = None
+        self._resource = self._runner = None
+
+    @property
+    def is_connected(self):
+        return self._device is not None
+
+    @property
+    def address(self):
+        return self._device.address if self.is_connected else None
+
+    @property
+    def screencap_method(self):
+        return self._device.screencap_method if self.is_connected else None
+
+    def connect(self, *, address: str | None = None) -> ConnectedDevice:
+        if self._device is not None:
+            return self._device
+        controller, resource, tasker = self._injected
+        if controller is None:
+            device = connect_controller(self._config or load_device_config(), address=address,
+                                        connect_timeout_s=self._timeout, screencap_timeout_s=self._timeout)
+        else:
+            health = check_frame_health(controller.cached_image, expected_resolution=None)
+            device = ConnectedDevice(controller, address or 'injected', 'injected', health)
+        if resource is None:
+            resource = Resource()
+        wait_job_bounded(resource.post_bundle(self._root), timeout_s=self._timeout, label='bundle')
+        if tasker is None:
+            tasker = Tasker()
+        if not tasker.bind(resource, device.controller):
+            raise DeviceConnectionError('Tasker.bind 失败')
+        self._runner = OcrRunner(tasker, timeout_s=self._timeout, on_call=self.perf.count_ocr)
+        self._device, self._resource = device, resource
+        return device
+
+    def capture(self, *, tag: str = '') -> np.ndarray:
+        frame = capture_frame_bounded(self.connect().controller, timeout_s=self._timeout)
+        self.frame_buffer.push(frame, tag=tag)
+        self.perf.captures += 1
+        return frame
+
+    def match(self, frame: np.ndarray, candidates: Sequence[ScreenSpec], *,
+              redline_specs: Sequence[ScreenSpec] = ()) -> MatchResult | None:
+        hit = self.matcher.match_candidates(frame, candidates, redline_specs=redline_specs)
+        self.perf.template_hits += int(hit is not None)
+        return hit
+
+    @property
+    def _ocr(self) -> OcrRunner:
+        self.connect()
+        return self._runner
+
+    def ocr_roi(self, frame: np.ndarray, roi: ROI, *, only_rec: bool = True) -> tuple[OcrItem, ...]:
+        return self._ocr.ocr_roi(frame, roi, only_rec=only_rec)
+
+    def ocr_roi_text(self, frame: np.ndarray, roi: ROI, *, only_rec: bool = True) -> str:
+        return self._ocr.ocr_roi_text(frame, roi, only_rec=only_rec)
+
+    def read_tp(self, frame: np.ndarray) -> tuple[int, int] | None:
+        return self._ocr.read_tp(frame)
+
+    def read_rp(self, frame: np.ndarray) -> tuple[int, int] | None:
+        return self._ocr.read_rp(frame)
+
+    def fullscreen_ocr_fallback(self, frame: np.ndarray, *, reason: str) -> tuple[OcrItem, ...]:
+        OcrRunner.validate_reason(reason)
+        return self._ocr.fullscreen_ocr_fallback(frame, reason=reason)
+
+    def tap(self, x: int, y: int, *, asserted_screen: str | None, allow_danger_band: bool = False) -> None:
+        assert_safe_click(x, y, asserted_screen=asserted_screen, allow_danger_band=allow_danger_band)
+        wait_job_bounded(self.connect().controller.post_click(x, y), timeout_s=self._timeout, label='tap')
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300, *,
+              asserted_screen: str | None = None, allow_danger_band: bool = False) -> None:
+        for x, y in ((x1, y1), (x2, y2)):
+            assert_safe_click(x, y, asserted_screen=asserted_screen, allow_danger_band=allow_danger_band)
+        job = self.connect().controller.post_swipe(x1, y1, x2, y2, duration_ms)
+        wait_job_bounded(job, timeout_s=self._timeout, label='swipe')
+
+    def press_key(self, keycode: int) -> None:
+        wait_job_bounded(self.connect().controller.post_click_key(keycode), timeout_s=self._timeout, label='key')
+
+    def dump_failure_frames(self, reason: str, *, runtime_root: str | Path | None = None) -> tuple[Path, ...]:
+        return self.frame_buffer.dump_to_dir(reason, runtime_root=runtime_root)
+
+    def close(self) -> None:
+        self._runner = self._resource = self._device = None
