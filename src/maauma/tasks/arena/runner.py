@@ -1,0 +1,143 @@
+import time
+from datetime import timedelta
+
+from maauma.core.clock import RP_MAX, RP_RECOVERY_SECONDS, next_game_day_reset, now_local
+from maauma.tasks._base import TaskResult, TaskStatus as Status
+from maauma.tasks.arena import screens as s
+from maauma.tasks.arena.plugin import ArenaPlugin
+from maauma.vision.common_screens import COMMON_REDLINE_SPECS
+from maauma.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
+
+
+def _guard(text):
+    verdict = check_spend_guard(text)
+    if verdict.blocked:
+        raise RedlineViolationError(verdict)
+
+
+def _popup(engine, frame):
+    items = engine.fullscreen_ocr_fallback(frame, reason='arena_unknown')
+    text = ''.join(i.text for i in items).replace(' ', '').upper()
+    _guard(text)
+    if any(w in text for w in ('再次', '參賽', '参赛', '使用', '消耗', '購買', '购买', '花費',
+                               '花费', '兌換', '兑换', '消費', '消费', '抽取', '支付')):
+        return None
+
+    def region(left, top, right, bottom):
+        return ''.join(i.text for i in items for x, y, w, h in [i.box] if i.score >= .85
+                       and left <= x+w/2 <= right and top <= y+h/2 <= bottom).upper()
+
+    body = region(200, 380, 520, 680)
+    if ('日期已變更' in body or '日期已更新' in body) and region(200, 780, 520, 890) == 'OK':
+        return 'arena.reset', (360, 835)
+    title = region(0, 0, 720, 650)
+    if ('CLASS' in title and '晉級' in title.replace('首次晉級報酬', '') and '首次晉級報酬' in text
+            and region(250, 1100, 470, 1240) == '繼續'):
+        return 'arena.promotion', (360, 1179)
+
+
+def _tap(ctx, sid, pos):
+    ctx.check_cancelled()
+    ctx.engine.tap(*pos, asserted_screen=sid, allow_danger_band=1090 <= pos[1] <= 1265)
+    ctx.navigator.record_step()
+
+
+def _wait(ctx, expected):
+    started, misses, recovered = time.monotonic(), 0, False
+    # 扣款后可能长时间停留在旧帧，绝不重发參賽。
+    grace = 8 if expected == (s.ARENA_RESULT,) else 1.5
+    while time.monotonic() - started < grace + 8:
+        ctx.check_cancelled()
+        frame = ctx.engine.capture(tag='arena')
+        hit = ctx.engine.match(frame, expected, redline_specs=COMMON_REDLINE_SPECS)
+        if hit is not None:
+            verdict = check_redline_screen(hit.screen_id)
+            if verdict.blocked:
+                raise RedlineViolationError(verdict)
+            return next(p for p in expected if p.screen_id == hit.screen_id), frame
+        misses += 1
+        if not recovered and ctx.navigator.should_trigger_l3(misses, time.monotonic() - started, min_elapsed_s=grace):
+            popup = _popup(ctx.engine, frame)
+            if not popup:
+                break
+            _tap(ctx, *popup)
+            recovered = True
+        time.sleep(.15)
+    raise TimeoutError('无法确认竞技场后继屏')
+
+
+def _entrance(engine, frame):
+    items = engine.ocr_roi(frame, (10, 232, 700, 800), only_rec=False)
+    _guard(''.join(i.text for i in items))
+    points = [(x+w//2, y+h//2) for i in items for x, y, w, h in [i.box]
+              if i.score >= .9 and i.text in ('隊伍競技場', '队伍竞技场')]
+    if len(points) != 1 or not 232 <= points[0][1] < 1032:
+        raise TimeoutError('未唯一定位隊伍競技場入口')
+    return points[0]
+
+
+def run_arena(ctx):
+    cfg, nav = ArenaPlugin().validate_settings(ctx.settings), ctx.navigator
+    started = nav.reset_perf()
+    planned = completed = spent = 0
+    reserve = cfg['reserve_rp']
+
+    def finish(status, reason, retry=None):
+        perf = nav.snapshot_perf(started)
+        ctx.log(perf.format_line('arena'))
+        return TaskResult(status, reason, retry, spent_rp=spent, perf=perf,
+                          payload=dict(planned=planned, completed=completed))
+
+    try:
+        page, frame = _wait(ctx, s.START)
+        now = now_local()
+        if page == s.COMMON_HOME and (rp := ctx.engine.read_rp(frame)) is not None:
+            if rp[1] != RP_MAX or not 0 <= rp[0] <= RP_MAX:
+                return finish(Status.SKIPPED, 'RP 读数越界')
+            ctx.ledger.observe_rp(rp[0], now=now, maximum=rp[1])
+        estimate = ctx.ledger.estimate_rp(now)
+        if estimate is None or not 0 <= estimate[0] <= RP_MAX:
+            return finish(Status.SKIPPED, '无法读取当前 RP，fail-closed 停手')
+        available, anchor = estimate
+        planned = max(0, available - reserve)
+        if cfg['mode'] == 'count':
+            planned = min(planned, cfg['target_count'])
+        retry = anchor + timedelta(seconds=RP_RECOVERY_SECONDS * (reserve + 1 - available + planned))
+        if not planned:
+            return finish(Status.SKIPPED, 'RP 不足', retry)
+        for _ in range(16 * planned):
+            if completed == planned and page in (s.ARENA_LOBBY, s.COMMON_HOME):
+                next_run = retry if available - completed <= reserve else next_game_day_reset(now_local())
+                return finish(Status.SUCCESS, '竞技场完成', next_run)
+            pos, expected = s.ROUTE[page]
+            if page == s.ARENA_RACE:
+                pos = _entrance(ctx.engine, frame)
+            elif page == s.ARENA_SELECT:
+                pos = s.OPPONENTS[cfg['opponent_slot']]
+            elif page == s.ARENA_ITEM_SELECT:
+                if cfg['dry_run']:
+                    return finish(Status.SKIPPED, 'dry_run 拦截：已到达選擇道具页，扣 RP 前停手')
+                if ArenaPlugin.verified is not True or cfg['enabled'] is not True:
+                    return finish(Status.SKIPPED, '未验收或未启用，禁止扣 RP')
+                _confirm(ctx, reserve + spent + 1, frame)
+            elif page == s.ARENA_RESULT:
+                spent += 1  # 结果页已经确认扣款，即使后续结算中断也要上报调度器。
+            elif page in s.DONE:
+                completed += 1
+            _tap(ctx, page.screen_id, pos)
+            page, frame = _wait(ctx, expected)
+        raise TimeoutError('竞技场步骤超限')
+    except (TimeoutError, RedlineViolationError) as exc:
+        status = Status.BLOCKED_REDLINE if isinstance(exc, RedlineViolationError) else Status.NEEDS_REVIEW
+        try:
+            ctx.engine.dump_failure_frames('arena_stop', runtime_root=ctx.runtime_root)
+        except OSError as error:
+            ctx.log(f'竞技场留证失败：{error}')
+        return finish(status, str(exc))
+
+
+def _confirm(ctx, need, frame):
+    text = ctx.engine.ocr_roi_text(frame, s.ARENA_ITEM_SELECT.anchors[0].roi, only_rec=True)
+    _guard(text)
+    if '參賽' not in text or not ctx.ledger.has_enough_rp(need, now=now_local()):
+        raise TimeoutError('未确认參賽按钮或 RP 余额')

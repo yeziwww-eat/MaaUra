@@ -1,0 +1,104 @@
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from maauma.runtime.context import TaskContext
+from maauma.runtime.ledger import ResourceLedger
+from maauma.tasks._base import TaskStatus as Status
+from maauma.tasks.arena import ArenaPlugin
+from maauma.vision.common_screens import COMMON_REDLINE_SPECS
+from maauma.vision.navigator import Navigator
+from maauma.vision.ocr import OcrItem
+
+START = ['common.home', 'arena.race', 'arena.lobby']
+ROUND = ['arena.' + name for name in 'select entry item_select result win win_detail reward done race_end lobby'.split()]
+
+
+class ArenaTests(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.plugin = ArenaPlugin()
+        engine = self.engine = Mock()
+        engine.perf.captures = engine.perf.template_hits = engine.perf.roi_ocr_calls = 0
+        engine.perf.fullscreen_ocr_calls = 0
+        engine.read_rp.return_value = (4, 5)
+        engine.ocr_roi.return_value = [OcrItem('隊伍競技場', 1., (50, 350, 200, 60))]
+        engine.ocr_roi_text.return_value = '參賽！'
+        self.ctx = TaskContext('arena', self.plugin.default_settings(), engine, Navigator(engine),
+                               ResourceLedger(runtime_root=tmp.name), Path(tmp.name))
+        self.ctx.settings.update(enabled=True, dry_run=False)
+
+    def play(self, frames, **settings):
+        self.ctx.settings.update(settings)
+        self.engine.capture.side_effect = frames
+
+        def match(frame, expected, *, redline_specs):
+            self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+            return next(p for p in (*redline_specs, *expected) if p.screen_id == frame)
+
+        self.engine.match.side_effect = match
+        result = self.plugin.run(self.ctx)
+        self.taps = [call.args for call in self.engine.tap.call_args_list]
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+        return result
+
+    @patch.object(ArenaPlugin, 'verified', True)
+    def test_count(self):
+        result = self.play(START + ROUND, opponent_slot=2)
+        self.assertEqual((result.status, result.spent_rp, result.perf.fullscreen_ocr_calls), (Status.SUCCESS, 1, 0))
+        self.assertEqual(self.taps, [(545, 1215), (150, 380), (360, 900), (135, 670), (357, 1085),
+                                    (505, 905), (360, 1180), (360, 640), (359, 1173), (360, 1179),
+                                    (573, 1179), (79, 1163)])
+
+    @patch.object(ArenaPlugin, 'verified', True)
+    def test_drain(self):
+        frames = ['arena.done_single' if p == 'arena.done' else p for p in ROUND]
+        result = self.play(START + frames * 3, mode='drain', reserve_rp=1)
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 3))
+        self.assertEqual(result.payload, dict(planned=3, completed=3))
+        self.assertEqual(result.next_run, self.ctx.ledger.load().rp_at + timedelta(hours=2))
+        self.assertEqual(self.taps.count((360, 1188)), 3)
+        self.assertNotIn((190, 1179), self.taps)
+
+    def test_dry_run_and_unverified(self):
+        for dry in (True, False):
+            result = self.play(START + ROUND[:3], dry_run=dry)
+            self.assertEqual((result.status, result.spent_rp), (Status.SKIPPED, 0))
+            self.assertEqual('dry_run' in result.reason, dry)
+            self.assertNotIn((505, 905), self.taps)
+
+    def test_no_rp(self):
+        self.engine.read_rp.return_value = None
+        result = self.play(START[:1])
+        self.assertEqual((result.status, result.reason), (Status.SKIPPED, '无法读取当前 RP，fail-closed 停手'))
+        self.engine.read_rp.return_value = (0, 5)
+        result = self.play(START[:1], reserve_rp=2)
+        self.assertEqual(result.next_run, self.ctx.ledger.load().rp_at + timedelta(hours=6))
+        self.assertFalse(self.taps)
+
+    def test_redlines(self):
+        for spec in COMMON_REDLINE_SPECS:
+            self.engine.reset_mock()
+            result = self.play(START + ROUND[:2] + [spec.screen_id])
+            self.assertEqual(result.status, Status.BLOCKED_REDLINE)
+            self.engine.dump_failure_frames.assert_called_once()
+            self.assertEqual(self.taps[-1], (357, 1085))
+
+    @patch.object(ArenaPlugin, 'verified', True)
+    def test_spend_guard(self):
+        self.engine.ocr_roi_text.return_value = '消耗寶石參賽'
+        result = self.play(START + ROUND[:3])
+        self.assertEqual(result.status, Status.BLOCKED_REDLINE)
+        self.assertNotIn((505, 905), self.taps)
+
+    def test_settings(self):
+        self.assertFalse(self.plugin.verified)
+        defaults = self.plugin.default_settings()
+        self.assertEqual(set(defaults), {f['key'] for f in self.plugin.settings_schema()})
+        for key, bad in [('mode', 'auto'), ('target_count', True), ('target_count', 6), ('reserve_rp', 5),
+                         ('opponent_slot', 0), ('dry_run', 0), ('enabled', 1), ('unknown', 1)]:
+            with self.assertRaisesRegex(ValueError, key):
+                self.plugin.validate_settings({**defaults, key: bad})
