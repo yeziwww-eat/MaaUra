@@ -34,6 +34,7 @@ python -m unittest discover -s tests -t . -v
 - 完整代码 / 工作区 / 维护规范：[docs/standards.md](docs/standards.md)
 - 游戏领域知识卡（ROI / 红线 / 避坑）：[docs/game-knowledge.md](docs/game-knowledge.md)
 - 当前重构进度看板：[docs/status.md](docs/status.md)
+- 长期开发路线图（M6–M10）：[docs/roadmap.md](docs/roadmap.md)
 - 双模型协作提示词：[docs/prompts/gemini-4-neon.md](docs/prompts/gemini-4-neon.md) · [docs/prompts/gpt-6.3-astra.md](docs/prompts/gpt-6.3-astra.md)
 
 ## 许可说明
