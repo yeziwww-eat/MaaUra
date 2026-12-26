@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from datetime import timedelta
 from time import monotonic, sleep
@@ -41,14 +42,37 @@ def _panel(ctx, frame, spent=0):
     return replace(_settle(ctx, s.TRAIN_HISTORY), spent_tp=spent)
 
 
+def _gain(items, labels):
+    # 累计粉丝常显示为总人数（+本次人数），不能把累计数记为增量。
+    for n, i in enumerate(items):
+        text = normalize_for_match(i.text)
+        label = re.search(labels, text)
+        if not label:
+            continue
+        tail = text[label.end():].lstrip(':')
+        for j in items[n+1:n+3]:
+            if not -20 <= j.box[1]-i.box[1] < 150 or tail not in ('', '+'):
+                break
+            tail += normalize_for_match(j.text)
+        delta = re.fullmatch(r'[\d,]+人\(\+([\d,]+)人?\)', tail)
+        if delta:
+            tail = delta[1]
+        elif '累計' in text or '累计' in text or not re.fullmatch(r'\+?[\d,]+人?', tail):
+            continue
+        if value := parse_int(tail):
+            return value
+    return None
+
+
 def _settle(ctx, spec, frame=None):
+    fans = exp = remaining_pt = None
     if spec == s.TRAIN_HISTORY:
         s.tap(ctx, spec, (360, 1178))
         _, spec = s.wait(ctx, (s.TRAIN_END,))
     if spec == s.TRAIN_END:
         if ctx.settings['buy_skills']:
             s.tap(ctx, spec, (230, 1100))
-            buy_skills(ctx)
+            remaining_pt = buy_skills(ctx)
         s.tap(ctx, spec, (510, 1100))
         s.wait(ctx, word='結束', roi=(405, 730, 230, 110))
         s.tap(ctx, 'train.end_dialog', (527, 783))
@@ -57,10 +81,13 @@ def _settle(ctx, spec, frame=None):
     sent = set()
     for step in range(26):
         if spec == COMMON_HOME:
-            return TaskResult(Status.SUCCESS, '育成结算完成', payload={'score': score})
+            return TaskResult(Status.SUCCESS, '育成结算完成', payload={
+                'score': score, 'fans': fans, 'exp': exp, 'remaining_skill_pt': remaining_pt})
         if step == 25:
             break
         text, items = s.settlement(ctx, frame)
+        fans = fans or _gain(items, r'(?:新增|获得)粉[絲丝]数?|粉[絲丝]数')
+        exp = exp or _gain(items, r'exp|(?:获得|玩家|支援卡)[經经][驗验]值?|[經经][驗验]值')
         if score is None and '赛馬娘詳情' in text and '培育資訊' in text:
             score = parse_int(ctx.engine.ocr_roi_text(frame, (91, 265, 104, 27)).replace(',', ''))
         if score is None and s.is_grade(items):

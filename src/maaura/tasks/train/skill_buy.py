@@ -1,7 +1,7 @@
 from itertools import groupby
 from time import sleep
 
-from maaura.core.text_norm import normalize_for_match
+from maaura.core.text_norm import normalize_for_match, parse_int
 from maaura.tasks._base import ScreenAnchor
 from maaura.tasks.train import screens as s
 from maaura.vision.matcher import color_ratio_in_roi, frame_diff_score, to_gray_f32
@@ -21,32 +21,77 @@ def _plus_rows(frame):
             yield (rows[0] + rows[-1] + 5) // 2
 
 
-def _scroll(ctx, spec):
+def _scroll(ctx, spec, *, up=False):
     ctx.check_cancelled()
-    ctx.engine.swipe(360, 900, 360, 620, 350, asserted_screen=spec.screen_id)
+    start, end, ms = (580, 920, 400) if up else (900, 620, 750 if spec == s.SKILL_PAGE else 350)
+    ctx.engine.swipe(360, start, 360, end, ms, asserted_screen=spec.screen_id)
     ctx.navigator.record_step()
 
 
-def _select_skills(ctx):
-    selected, previous = [], None
-    max_scrolls = 4
-    for scrolls in range(max_scrolls + 1):
-        sleep(.15)
+def _drag(ctx, before, *, up=False):
+    _scroll(ctx, s.SKILL_PAGE, up=up)
+    previous = before
+    for _ in range(6):
+        sleep(.12)
         frame, _ = s.wait(ctx, (s.SKILL_PAGE,))
-        if previous is not None and frame_diff_score(previous, frame, roi=(60, 555, 620, 420)) < .012:
+        if frame_diff_score(previous, frame, roi=s.SKILL_LIST) < .012:
             break
+        previous = frame
+    return frame, frame_diff_score(before, frame, roi=s.SKILL_LIST) < .012
+
+
+def _scroll_to_top(ctx, frame):
+    for _ in range(6):
+        frame, stuck = _drag(ctx, frame, up=True)
+        if stuck:
+            break
+    return frame
+
+
+def _balance(ctx, frame) -> int | None:
+    _, items = s.read(ctx, frame, s.SKILL_PT_ROI)
+    for i in items:
+        label = normalize_for_match(i.text)
+        if label.startswith(('現有技能pt', '现有技能pt')):
+            if (value := parse_int(label)) is not None:
+                return value
+            cy = i.box[1] + i.box[3]//2
+            values = [parse_int(j.text) for j in items if j.box[0] > i.box[0] and
+                      abs(j.box[1]+j.box[3]//2-cy) < 22 and normalize_for_match(j.text).replace(',', '').isdigit()]
+            return values[0] if len(values) == 1 else None
+    return None
+
+
+def _scan(ctx, frame):
+    bought, stuck = False, 0
+    for page in range(25):
         rows = []
-        while (y := next((y for y in _plus_rows(frame) if all(abs(y-p) > 35 for p in rows)), None)):
+        pt = _balance(ctx, frame)
+        while pt is None or pt >= 160:
+            y = next((y for y in _plus_rows(frame) if all(abs(y-p) > 35 for p in rows)), None)
+            if y is None:
+                break
             s.tap(ctx, s.SKILL_PAGE, (652, y))
             rows.append(y)
             sleep(.15)
             frame, _ = s.wait(ctx, (s.SKILL_PAGE,))
-        selected.extend(rows)
-        if (scrolls and not rows) or scrolls == max_scrolls:
+            pt = _balance(ctx, frame)
+        if rows:
+            s.tap(ctx, s.SKILL_PAGE, s.DECIDE)
+            frame, _ = _purchase(ctx)
+            bought = True
+            remaining = _balance(ctx, frame)
+            if pt is not None and pt < 160:
+                return frame, pt if remaining is None else remaining, False
+            pt = remaining
+        if (pt is not None and pt < 160) or page == 24:
             break
-        previous = frame
-        _scroll(ctx, s.SKILL_PAGE)
-    return bool(selected)
+        frame, static = _drag(ctx, frame)
+        stuck = stuck + 1 if static else 0
+        if stuck == 2:
+            pt = _balance(ctx, frame)
+            break
+    return frame, pt, bought
 
 
 def _purchase(ctx):
@@ -72,27 +117,32 @@ def _purchase(ctx):
         text, _ = s.read(ctx, frame, (60, 350, 600, 550), (390, 1120, 265, 120))
         if '关闭' in text:
             s.tap(ctx, 'train.skill_result', s.CLOSE)
-            s.wait(ctx, (s.SKILL_PAGE,))
-            return
+            return s.wait(ctx, (s.SKILL_PAGE,))
         if any(normalize_for_match(t) in text for t in ('不會發動', '不会发动')) and warnings < 3:
             s.tap(ctx, 'train.skill_warning', s.OK)
             warnings += 1
     raise s.Review('技能获得结果未确认')
 
 
-def buy_skills(ctx):
+def buy_skills(ctx) -> int | None:
     page = (s.SKILL_PAGE,)
-    s.wait(ctx, page)
-    s.tap(ctx, s.SKILL_PAGE, s.PRESET)
-    for point in (s.HINT, s.OK):
-        s.wait(ctx, word='靈感Lv', roi=(180, 160, 360, 120))
-        s.tap(ctx, 'train.skill_sort', point)
-    s.wait(ctx, page)
-    s.tap(ctx, s.SKILL_PAGE, s.DESC)
-    if _select_skills(ctx):
-        s.tap(ctx, s.SKILL_PAGE, s.DECIDE)
-        _purchase(ctx)
+    frame, _ = s.wait(ctx, page)
+    if normalize_for_match(ctx.engine.ocr_roi_text(frame, s.SORT_ORDER_ROI)) == '升序':
+        s.tap(ctx, s.SKILL_PAGE, s.DESC)
+        frame, _ = s.wait(ctx, page)
+    _, items = s.read(ctx, frame, s.COMPACT_ROI)
+    for i in items:
+        if normalize_for_match(i.text) in ('省略說明off', '省略说明off'):
+            x, y, w, h = i.box
+            s.tap(ctx, s.SKILL_PAGE, (x+w//2, y+h//2))
+            frame, _ = s.wait(ctx, page)
+            break
+    for _ in range(2):
+        frame, pt, rescan = _scan(ctx, _scroll_to_top(ctx, frame))
+        if not rescan or (pt is not None and pt < 160):
+            break
     _leave(ctx)
+    return pt
 
 
 def _leave(ctx):

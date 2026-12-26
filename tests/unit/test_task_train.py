@@ -49,13 +49,14 @@ class Replay:
         # 连续主页模拟静止残影，其余帧模拟页面或选中状态变化。
         shade = 0 if self.screen == COMMON_HOME else self.perf.captures * 8 % 255
         frame = np.full((1280, 720, 3), shade, np.uint8)
-        if self.screen == s.SKILL_PAGE:
-            frame[600:630, 635:665, 1] = 210
+        if isinstance(self.screen, tuple) and self.screen[0] == s.SKILL_PAGE:
+            _, shade, pt, rows, order, compact = self.screen
+            frame.fill(shade)
+            for y in rows:
+                frame[y-15:y+15, 635:665] = (0, 210, 0)
         if isinstance(self.screen, tuple) and self.screen[0] in (s.TRAIN_EVO, s.TRAIN_AWAKEN):
             for y in self.screen[1:]:
                 frame[y-15:y+15, 55:85] = self.icon
-        if self.screen == (s.SKILL_PAGE, 'second'):
-            frame[800:830, 635:665, 1] = 210
         return frame
 
     def match(self, frame, specs, *, redline_specs):
@@ -66,6 +67,10 @@ class Replay:
 
     def ocr_roi(self, frame, roi, *, only_rec):
         self.perf.roi_ocr_calls += 1
+        if roi == s.SKILL_PT_ROI:
+            return (item('現有技能Pt', 300, 432), item(str(self.screen[2]), 550, 432), item('80', 550, 500))
+        if roi == s.COMPACT_ROI:
+            return (item(self.screen[5], 120, 330),)
         if roi == s.TP_LINE:
             return LINE
         if isinstance(self.screen, dict):
@@ -85,6 +90,8 @@ class Replay:
 
     def ocr_roi_text(self, frame, roi):
         self.perf.roi_ocr_calls += 1
+        if roi == (605, 975, 95, 42):
+            return self.screen[4]
         if roi == (310, 999, 100, 29):
             return self.screen[999]
         return self.screen[1] if roi == s.REMAINING else '12345'
@@ -277,28 +284,58 @@ class TestTrain(TestCase):
         self.assertFalse(self.engine.clicks)
 
     def test_settlement(self):
-        p = s.SKILL_PAGE
-        r = self.play((s.TRAIN_PANEL, '0:00:00'), s.TRAIN_HISTORY, s.TRAIN_END, p, '靈感Lv', '靈感Lv',
-                      p, p, p, (p,), '確定', '關閉', p, '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
+        p = (s.SKILL_PAGE, 20, 600, (615,), '升序', '省略說明OFF')
+        reward = [item('新增粉絲', 200, 400), item('+12,345', 450, 400), item('玩家經驗值＋1,234', 200, 600)]
+        r = self.play((s.TRAIN_PANEL, '0:00:00'), s.TRAIN_HISTORY, s.TRAIN_END, p, p, p, p, p,
+                      '確定', '關閉', (s.SKILL_PAGE, 40, 107, (615,), '', ''), '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
                       (s.TRAIN_EVO, 300, 600), (s.TRAIN_EVO, 600), s.TRAIN_EVO, [item('確認', 517, 773)],
                       (s.TRAIN_AWAKEN, 400, 700), (s.TRAIN_AWAKEN, 400), (s.TRAIN_AWAKEN, 400),
                       (s.TRAIN_AWAKEN, 500), s.TRAIN_AWAKEN, (s.TRAIN_EVO, 600), s.TRAIN_EVO,
-                      (COMMON_HOME, s.TRAIN_RANK), COMMON_HOME)
+                      (COMMON_HOME, s.TRAIN_RANK), reward, COMMON_HOME)
         self.assertEqual((r.status, r.payload['score'], r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 12345, 0))
-        self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (230, 1100), (496, 996), (354, 220),
-                         (516, 1180), (644, 996), (652, 615), (378, 1078), (516, 1180), (359, 833), (80, 1169),
+        self.assertEqual(r.payload, dict(score=12345, fans=12345, exp=1234, remaining_skill_pt=107))
+        self.assertEqual(self.engine.swipes[0], ((360, 580, 360, 920, 400), s.SKILL_PAGE.screen_id))
+        self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (230, 1100),
+                         (644, 996), (130, 340), (652, 615), (378, 1078), (516, 1180), (359, 833), (80, 1169),
                          (517, 833), (510, 1100), (527, 783), (70, 300), (70, 600), (520, 1175), (527, 783),
                          (70, 700), (520, 1175), (70, 500), (520, 1175), (70, 600), (520, 1175), (362, 1175)])
         self.assertEqual(self.engine.swipes[-1], ((360, 900, 360, 620, 350), s.TRAIN_AWAKEN.screen_id))
 
     def test_scroll_warning_direct_return(self):
         p = s.SKILL_PAGE
-        r = self.play(s.TRAIN_END, p, '靈感Lv', '靈感Lv', p, p, p, (p, 'second'), (p,), (p,),
-                      '確定獲得', '不會發動', '獲得完畢關閉', p, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
-        self.assertEqual(r.status, Status.SUCCESS)
-        self.assertEqual(self.engine.swipes, [((360, 900, 360, 620, 350), p.screen_id)] * 2)
-        self.assertEqual(self.engine.clicks[5:13], [(652, 615), (652, 815), s.DECIDE, s.OK, s.OK, s.CLOSE,
-                                                   s.BACK, (510, 1100)])
+        first = (p, 0, 500, (), '降序', '')
+        empty = [(p, shade, 500, (), '', '') for shade in range(20, 120, 20) for _ in range(2)]
+        plus = (p, 120, 500, (615, 815), '', '')
+        with patch('maaura.tasks.train.skill_buy.sleep'):
+            r = self.play(s.TRAIN_END, first, first, *empty, plus, plus, plus, plus,
+                          '確定獲得', '不會發動', '獲得完畢關閉', (p, 130, 159, (615,), '', ''),
+                          s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+        self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 159))
+        self.assertEqual(self.engine.swipes, [((360, 580, 360, 920, 400), p.screen_id)] +
+                         [((360, 900, 360, 620, 750), p.screen_id)] * 6)
+        self.assertEqual(self.engine.clicks, [(230, 1100), (652, 615), (652, 815), s.DECIDE, s.OK, s.OK,
+                                              s.CLOSE, s.BACK, (510, 1100), (527, 783), (362, 1175)])
+
+    def test_skill_two_pass_limit(self):
+        plus = (s.SKILL_PAGE, 0, 500, (615,), '', '')
+        end = (s.SKILL_PAGE, 0, 160, (), '', '')
+        batch = [plus, plus, '確定', '關閉', end, end, end]
+        with patch('maaura.tasks.train.skill_buy.sleep'):
+            r = self.play(s.TRAIN_END, plus, *batch, *batch, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+        self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 160))
+        self.assertEqual([args[-1] for args, _ in self.engine.swipes], [400, 750, 750] * 2)
+        self.assertNotIn((496, 996), self.engine.clicks)
+        self.assertNotIn(s.DESC, self.engine.clicks)
+        self.assertEqual(self.engine.clicks.count(s.DECIDE), 2)
+
+    def test_skill_unknown_pt_page_limit(self):
+        pages = [(s.SKILL_PAGE, i * 8, '?', (), '', '') for i in range(25) for _ in range(2)]
+        reward = [item('累計粉絲數', 120, 400), item('99,999人（＋3,456人）', 200, 470), item('EXP+789', 200, 600)]
+        with patch('maaura.tasks.train.skill_buy.sleep'):
+            r = self.play(s.TRAIN_END, *pages, s.TRAIN_END, '結束', s.TRAIN_RANK, reward, COMMON_HOME)
+        self.assertEqual(r.payload, dict(score=12345, fans=3456, exp=789, remaining_skill_pt=None))
+        self.assertEqual([args[-1] for args, _ in self.engine.swipes], [400] + [750] * 24)
+        self.assertEqual(r.perf.fullscreen_ocr_calls, 0)
 
     def test_grade_without_evolution(self):
         grade = [item('培育等級', 169, 7), item('評價分數', 196, 621), item('10,527', 346, 618),
