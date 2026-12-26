@@ -1,0 +1,46 @@
+from datetime import datetime
+from typing import Any
+
+from maauma.runtime.context import TaskContext
+from maauma.tasks._base import RiskLevel, ScheduleDecision, ScreenSpec, TaskResult
+from maauma.tasks.home.runner import run_home
+from maauma.tasks.home.screens import SCREENS
+
+
+class HomePlugin:
+    id = 'home'
+    label = '回到主页与通用自愈'
+    help_text = '零消耗：清理常见关闭弹窗并回到主页面，同时刷新 TP/RP 估算账本'
+    verified = False
+    risk_level = RiskLevel.READ_ONLY
+
+    def default_settings(self) -> dict[str, Any]:
+        return dict(enabled=False, max_steps=20, sync_resources=True)
+
+    def validate_settings(self, raw: dict[str, Any]) -> dict[str, Any]:
+        defaults = self.default_settings()
+        if not isinstance(raw, dict) or raw.keys() != defaults.keys():
+            raise ValueError(f'home={raw!r}，期望字段 {tuple(defaults)}')
+        for key in ('enabled', 'sync_resources'):
+            if type(raw[key]) is not bool:
+                raise ValueError(f'{key}={raw[key]!r}，期望布尔值')
+        steps = raw['max_steps']
+        if type(steps) is not int or not 3 <= steps <= 30:
+            raise ValueError(f'max_steps={steps!r}，期望 3~30 的整数')
+        return raw.copy()
+
+    def settings_schema(self) -> list[dict[str, Any]]:
+        return [
+            dict(key='enabled', label='启用自动执行', type='bool', help='实机验收后才可自动执行'),
+            dict(key='max_steps', label='最大自愈步数', type='int', min=3, max=30, help='达到上限后停手留证'),
+            dict(key='sync_resources', label='到主页后刷新 TP/RP', type='bool', help='只更新成功识别的资源'),
+        ]
+
+    def screens(self) -> tuple[ScreenSpec, ...]:
+        return SCREENS
+
+    def can_schedule(self, state: dict, settings: dict, now: datetime) -> ScheduleDecision:
+        return ScheduleDecision(True) if settings['enabled'] else ScheduleDecision(False, '未启用')
+
+    def run(self, ctx: TaskContext) -> TaskResult:
+        return run_home(ctx)
