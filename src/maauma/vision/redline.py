@@ -1,0 +1,116 @@
+import logging
+from dataclasses import dataclass
+from enum import StrEnum
+from functools import wraps
+from typing import Any, Callable
+
+from maauma.core.text_norm import normalize_for_match
+from maauma.tasks._base import TaskStatus
+
+DANGER_Y_MIN, DANGER_Y_MAX = 1090, 1265
+SCREEN_WIDTH, SCREEN_HEIGHT = 720, 1280
+
+# 绝不把单独「轉蛋」加入整屏红线，否则首页常驻底栏也会误拦。
+GEM_STRONG_WORDS = ('转蛋确认', '抽转蛋', '抽1次', '抽10次')
+FORBID_CURRENCY_WORDS = ('宝石', '有偿')
+# 结晶仅拦消耗动词，不拦商店买入的结晶或结晶片商品。
+CRYSTAL_WORDS = ('彩虹结晶',)
+CRYSTAL_CONSUME_VERBS = ('将使用', '消耗', '使用')
+GEM_SPEND_VERBS = ('将使用', '使用', '消耗', '抽取', '购买', '兑换', '花费')
+REWARD_MARKERS = ('获得', '奖励', '報酬', '报酬', '領取', '领取')
+ASK_REFILL_WORDS = ('使用道具', '道具回复', '回复道具', '使用物品', '消耗道具', '补充',
+                    '恢复tp', '恢复rp', '回复tp', '回复rp', 'tp恢复', 'rp恢复')
+
+
+class RedlineKind(StrEnum):
+    NONE = 'none'
+    GACHA_FORBIDDEN = 'gacha_forbidden'
+    GEM_SPEND_FORBIDDEN = 'gem_spend_forbidden'
+    REFILL_ASK_USER = 'refill_ask_user'
+
+
+@dataclass(frozen=True, slots=True)
+class RedlineVerdict:
+    blocked: bool
+    kind: RedlineKind
+    matched: tuple[str, ...] = ()
+    reason: str = ''
+
+    @property
+    def task_status(self) -> TaskStatus | None:
+        return TaskStatus.BLOCKED_REDLINE if self.blocked else None
+
+
+class RedlineViolationError(RuntimeError):
+    def __init__(self, verdict: RedlineVerdict):
+        super().__init__(verdict.reason)
+        self.verdict = verdict
+
+
+class DangerZoneClickError(RuntimeError):
+    pass
+
+
+_SAFE = RedlineVerdict(False, RedlineKind.NONE)
+
+
+def check_redline_screen(screen_id: str | None) -> RedlineVerdict:
+    if screen_id == 'common.gacha':
+        return RedlineVerdict(True, RedlineKind.GACHA_FORBIDDEN, (screen_id,), '禁止转蛋')
+    if screen_id in ('common.refill_panel', 'common.refill_confirm'):
+        return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (screen_id,), '恢复需询问用户')
+    return _SAFE
+
+
+def _hit(text: str, words: tuple[str, ...]) -> str | None:
+    return next((word for word in words if word in text), None)
+
+
+def check_gem_screen(text: str) -> RedlineVerdict:
+    text = normalize_for_match(text)
+    if word := _hit(text, GEM_STRONG_WORDS):
+        return RedlineVerdict(True, RedlineKind.GACHA_FORBIDDEN, (word,), '禁止转蛋')
+    for resources, verbs in ((FORBID_CURRENCY_WORDS, GEM_SPEND_VERBS),
+                             (CRYSTAL_WORDS, CRYSTAL_CONSUME_VERBS)):
+        if (resource := _hit(text, resources)) and (verb := _hit(text, verbs)):
+            return RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN,
+                                  (resource, verb), f'禁止消耗{resource}')
+    return _SAFE
+
+
+def check_spend_guard(text: str) -> RedlineVerdict:
+    verdict = check_gem_screen(text)
+    if verdict.blocked:
+        return verdict
+    text = normalize_for_match(text)
+    if word := _hit(text, ASK_REFILL_WORDS):
+        return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (word,), '恢复需询问用户')
+    if (word := _hit(text, FORBID_CURRENCY_WORDS)) and not _hit(text, REWARD_MARKERS):
+        return RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (word,), '疑似付费确认')
+    return _SAFE
+
+
+def assert_safe_click(x: int, y: int, *, asserted_screen: str | None,
+                      allow_danger_band: bool = False) -> None:
+    for name, value, bound in (('x', x, SCREEN_WIDTH), ('y', y, SCREEN_HEIGHT)):
+        if type(value) is not int or not 0 <= value < bound:
+            raise ValueError(f'{name}={value!r}，应为 [0, {bound}) 内的整数')
+    screen = asserted_screen.strip().lower() if isinstance(asserted_screen, str) else None
+    verdict = check_redline_screen(screen)
+    if verdict.blocked:
+        raise RedlineViolationError(verdict)
+    if DANGER_Y_MIN <= y <= DANGER_Y_MAX:
+        if not screen or screen == 'unknown' or allow_danger_band is not True:
+            raise DangerZoneClickError(f'危险带 ({x}, {y}) 需要精确认屏与显式授权')
+
+
+def fail_closed_analyze(fn: Callable[..., Any]) -> Callable[..., Any]:
+    @wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except Exception:
+            # MaaFW 会将回调抛出的异常误判为已识别并放行，必须显式返回未命中。
+            logging.getLogger(__name__).warning('自定义识别异常，按未命中处理', exc_info=True)
+            return None
+    return wrapped
