@@ -28,7 +28,7 @@ DAILY_BATCH_CONFIRM = ScreenSpec('daily_race.batch_confirm', (
     _anchor('batch_confirm_instruction', 253, 749, 212, 23),
     _anchor('final_ticket_holdings', 220, 704, 34, 25), _anchor('final_ticket_cost', 403, 840, 34, 24)))
 # 模板只含券图标，必须另读右侧数字，不能把图标命中当作有票。
-TICKET_ROIS = ((255, 700, 68, 33), (438, 836, 65, 33))
+TICKET_ROIS = ((365, 701, 72, 32), (529, 840, 32, 24))
 DAILY_SUMMARY = ScreenSpec('daily_race.summary', (
     _anchor('summary_heading', 265, 42, 193, 48), _anchor('summary_rewards', 317, 524, 75, 27),
     _anchor('summary_close', 320, 1160, 80, 41)))

@@ -24,7 +24,7 @@ CONFIRM = {s.HEADER: s.CONFIRM, s.NAME: NAME, s.QUESTION: '要以此內容開始
 
 
 class TourTests(TestCase):
-    def play(self, *frames, hit=None, icon=None, **settings):
+    def play(self, *frames, hit=None, icon=None, manual=False, **settings):
         plugin = Plugin()
         engine = Mock(spec=['capture', 'match', 'tap', 'ocr_roi'], perf=PerfCounter())
         engine.capture.side_effect = frames
@@ -33,7 +33,7 @@ class TourTests(TestCase):
             engine.match.side_effect = [hit, icon] + [None]*(len(frames)-1)
         engine.ocr_roi.side_effect = lambda f, r, only_rec: (OcrItem(f[r], .99, r),) if r in f else ()
         cfg = plugin.default_settings() | {'enabled': True} | settings
-        result = plugin.run(TaskContext(plugin.id, cfg, engine, Navigator(engine), None))
+        result = plugin.run(TaskContext(plugin.id, cfg, engine, Navigator(engine), None, allow_unverified=manual))
         self.assertEqual(len(frames) + int(hit == COMMON_HOME), engine.match.call_count)
         if hit == COMMON_HOME:
             self.assertEqual(engine.match.call_args_list[1].args[1], (s.TOUR_HOME_ENTRY,))
@@ -75,6 +75,15 @@ class TourTests(TestCase):
         self.assertEqual(self.play(DUE, dry_run=False).status, S.SKIPPED)
         self.assertFalse(self.taps)
 
+    def test_live5_claim(self):
+        hub = {s.HEADER:s.HUB, banner:'巡演完成！', clock:'還有 0:00:00',
+               (285,768,150,40):'請選擇巡演', (285,912,150,40):'請選擇巡演'}
+        self.assertEqual(self.play(hub, manual=True, enabled=False, dry_run=False).status, S.SKIPPED)
+        self.assertFalse(self.taps)
+        reward = {s.RESULT:'巡演完成', s.CLOSE:'關閉'}
+        self.assertEqual(self.play(hub, reward, BUSY, manual=True, dry_run=False).status, S.WAITING)
+        self.assertEqual(self.taps, [(142,612), (360,1170)])
+
     def test_counts(self):
         for change in ({s.SELECTED: '515'}, {s.CAPACITY: ''}, {s.SELECTED: '4'}, {s.TUTORIAL: '繼續'}):
             self.assertEqual(self.play(*PATH, TEAM | change).status, S.NEEDS_REVIEW)
@@ -93,7 +102,7 @@ class TourTests(TestCase):
         back = {s.RESULT: '巡演完成', s.RETURN: '全國巡演首頁'}
         result = self.play(DUE, reward, back, *PATH, TEAM, CONFIRM, BUSY, dry_run=False)
         self.assertEqual((result.status, result.spent_tp, result.perf.fullscreen_ocr_calls), (S.WAITING, 0, 0))
-        self.assertEqual(self.taps, [(142, 612), (360, 1170), (192, 1170), (360, 640), (250, 693),
+        self.assertEqual(self.taps, [(142, 612), (360, 1170), (192, 1170), (360, 644), (250, 693),
                                     (365, 1080), (370, 1080), (365, 1080), (350, 1080)])
 
     def test_settings(self):

@@ -19,14 +19,17 @@ class Tour:
     def __init__(self, ctx):
         self.ctx, self.engine, self.cfg = ctx, ctx.engine, ctx.settings
 
-    def read(self, roi):
-        items = self.engine.ocr_roi(self.frame, roi, only_rec=True)
+    def read(self, roi, *, detect=False):
+        items = self.engine.ocr_roi(self.frame, roi, only_rec=not detect)
+        line = normalize_text(''.join(i.text for i in sorted(items, key=lambda i: i.box[0])))
+        if '缩短时间' in normalize_for_match(line).replace('縮', '缩'):
+            raise Stop('禁止缩时：' + line, Status.BLOCKED_REDLINE)
         for item in items:
             text = normalize_for_match(item.text).replace('縮', '缩')
             if check_spend_guard(text).blocked or any(w in text for w in ('缩短时间', '消耗tp', '使用tp')):
                 raise Stop('禁止缩时或消费：' + text, Status.BLOCKED_REDLINE)
-        if len(items) == 1 and .90 <= items[0].score <= 1:
-            return normalize_text(items[0].text)
+        if (detect or len(items) == 1) and all(.90 <= i.score <= 1 for i in items):
+            return line
         return ''
 
     def observe(self, expected=None, detail=None, *, timeout_s=25.0):
@@ -68,15 +71,15 @@ class Tour:
     def commit_guard(self):
         if self.cfg['dry_run']:
             raise Stop('dry_run 拦截：已核验巡演槽位与配置，开始/领取前停手', Status.SKIPPED)
-        if not NationwideTourPlugin.verified or not self.cfg['enabled']:
+        if not self.cfg['enabled'] or not (NationwideTourPlugin.verified is True or self.ctx.allow_unverified is True):
             raise Stop('巡演未验证或未启用', Status.SKIPPED)
 
     def slots(self):
         done, empty, timers = [], [], []
         for banner, blank, clock in s.SLOTS:
-            complete = self.read(banner).rstrip('!/') == '巡演完成'
-            vacant = self.read(blank) == '請選擇巡演'
-            seconds = parse_remaining_seconds(self.read(clock))
+            complete = self.read(banner, detect=True).rstrip('!/') == '巡演完成'
+            vacant = self.read(blank, detect=True) == '請選擇巡演'
+            seconds = parse_remaining_seconds(self.read(clock, detect=True))
             if complete and not vacant and seconds == 0:
                 done.append(banner)
             elif vacant and not complete and seconds is None:

@@ -1,4 +1,5 @@
 import unittest
+import numpy as np
 from datetime import datetime
 from unittest.mock import Mock, patch
 
@@ -9,7 +10,7 @@ from maaura.tasks.legend_race.screens import DAILY_CARD, LEGEND_CHALLENGE_HUB, L
 from maaura.tasks.legend_race.screens import LEGEND_ENTRY, LEGEND_LIST, LEGEND_RESULT, LEGEND_SELECT
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
 from maaura.vision.engine import PerfCounter
-from maaura.vision.matcher import MatchResult
+from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 
@@ -60,6 +61,16 @@ class LegendRaceTests(unittest.TestCase):
         result = self.play(LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
         self.assertIn('dry_run', result.reason)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list[:2]], [(200, 1082), (505, 1003)])
+
+    def test_card_offsets(self):
+        matcher = TemplateMatcher()
+        anchor = DAILY_CARD.anchors[0]
+        self.assertGreaterEqual(anchor.threshold, .90)
+        template, _, (w, h) = matcher.load_template(anchor.template)
+        for y in (1020, 1040, 1064):
+            frame = np.zeros((1280, 720), np.float32)
+            frame[y:y+h, 122:122+w] = template + 128
+            self.assertEqual(matcher.match_screen(frame, DAILY_CARD).matched_roi, (122, y, w, h))
 
     def test_card_without_ocr(self):
         self.card = MatchResult(DAILY_CARD.screen_id, .999, (122, 1064, 250, 32), 1, False)

@@ -30,8 +30,10 @@ def _read(ctx, frame, roi):
 
 
 def _tickets(ctx, frame, settings, plugin):
-    values = [_read(ctx, frame, roi) for roi in s.TICKET_ROIS]
-    if not all(re.fullmatch('[1-9][0-9]?', v) for v in values) or int(values[1]) > int(values[0]):
+    held, cost = [_read(ctx, frame, roi) for roi in s.TICKET_ROIS]
+    # 只接受同数满票分式，避免把部分余票或箭头后的预估余额当作可用票。
+    count = re.fullmatch(r'([1-9][0-9]?)(?:\s*[/／]\s*\1)?', held)
+    if not count or not re.fullmatch('[1-9][0-9]?', cost) or int(cost) > int(count[1]):
         return Status.SKIPPED, '免费票不足或票数不可读'
     if settings['dry_run']:
         return Status.SKIPPED, 'dry_run 拦截：已核验每日免费票，参赛确认前停手'

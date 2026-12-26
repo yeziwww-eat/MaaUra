@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 import numpy as np
@@ -77,6 +78,17 @@ class MonthlyShopTest(unittest.TestCase):
         self.assertEqual((result.status,result.next_run), (S.SUCCESS,reset))
         self.assertFalse(self.plugin.can_schedule({'payload':result.payload}, self.ctx.settings, now_local()).allow)
 
+    def test_gray_button(self):
+        frame = self.engine.capture.return_value
+        frame[524:569,565:658] = 155
+        frame[582:607,340:440] = 255
+        frame[585:606,275:336] = (30,150,255)
+        self.assertEqual(self.plugin.run(self.ctx).reason, '本月已兑清')
+        self.engine.tap.reset_mock()
+        self.row[265,579,260,33] = '本月還剩1次'
+        self.assertEqual(self.plugin.run(self.ctx).status, S.SKIPPED)
+        self.assertEqual(self.engine.tap.call_count, 2)
+
     def test_invalid_quotes(self):
         for key,value,status in [(s.COST,'消耗寶石',S.BLOCKED_REDLINE),(s.AFTER,'90',S.NEEDS_REVIEW),
                                  (s.TITLE,'其他',S.NEEDS_REVIEW),(s.COST,'好友Pt',S.NEEDS_REVIEW)]:
@@ -93,6 +105,9 @@ class MonthlyShopTest(unittest.TestCase):
         self.pages[-1] = {s.RECEIPT:'兌換完畢',s.PAID:'100',(279,710,125,35):'300'}
         with patch.object(MonthlyShopPlugin,'verified',True):
             self.assertEqual(self.plugin.run(self.ctx).status,S.SUCCESS)
+        self.assertEqual(self.engine.tap.call_args.args,(517,919))
+        self.engine.tap.reset_mock()
+        self.assertEqual(self.plugin.run(replace(self.ctx, allow_unverified=True)).status, S.SUCCESS)
         self.assertEqual(self.engine.tap.call_args.args,(517,919))
         self.engine.fullscreen_ocr_fallback.assert_not_called()
 

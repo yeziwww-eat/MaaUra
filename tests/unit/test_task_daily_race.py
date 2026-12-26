@@ -61,6 +61,13 @@ class DailyRaceTest(unittest.TestCase):
             self.assertEqual(self.play(entry=label).status, Status.NEEDS_REVIEW)
             self.assertEqual(len(self.clicks), 5)
 
+    def test_live5_tickets(self):
+        self.assertEqual(s.TICKET_ROIS, ((365, 701, 72, 32), (529, 840, 32, 24)))
+        for held in ('6', '6/6', '6 / 6'):
+            self.assertIn('dry_run', self.play(tickets=(held, '6')).reason)
+        for cost in ('', '0', '7', '6/6'):
+            self.assertIn('票数不可读', self.play(tickets=('6/6', cost)).reason)
+
     def test_ticket_gate(self):
         for tickets in [('0', '1'), (None, '1'), ('1', ''), ('2', '3'), ('3', '0'), ('1/3', '1')]:
             result = self.play(tickets=tickets, verified=True, enabled=True, dry_run=False)

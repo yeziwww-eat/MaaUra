@@ -6,7 +6,7 @@ from maaura.core.text_norm import normalize_for_match as norm, parse_int
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.monthly_shop import MonthlyShopPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.matcher import frame_diff_score
+from maaura.vision.matcher import color_ratio_in_roi, frame_diff_score
 from maaura.vision.redline import check_spend_guard
 
 
@@ -88,7 +88,8 @@ class _Shop:
                  and norm(self.read(s.CONFIRM)) == '兑换' and self.data['month'] == game_month_key(now_local()))
         if self.read(s.CANCEL) != '取消':
             raise _Stop('无法安全取消', Status.BLOCKED_REDLINE if blocked else Status.NEEDS_REVIEW)
-        if not valid or self.cfg['dry_run'] or not (MonthlyShopPlugin.verified is True and self.cfg['enabled']):
+        authorized = MonthlyShopPlugin.verified is True or self.ctx.allow_unverified is True
+        if not valid or self.cfg['dry_run'] or not self.cfg['enabled'] or not authorized:
             self.tap(s.CANCEL, 'monthly_shop.preview')
             if blocked:
                 raise _Stop('禁止消耗：'+cost, Status.BLOCKED_REDLINE)
@@ -112,10 +113,20 @@ class _Shop:
             names.remove(name)
             button = (556, y+12, 110, 60)
             action = norm(self.read(button))
-            if action == '已兑换' or norm(self.read((260,y+67,275,37))) in ('已兑换','本月还剩0次','本月還剩0次'):
+            state = norm(self.read((265, y+75, 260, 33)))
+            gray = color_ratio_in_roi(self.frame, (565, y+20, 93, 45), lambda b,g,r:
+                                      (b > 120) & (b < 190) & (abs(b-g) < 22) & (abs(b-r) < 22)) > .75
+            # 余额不足也可能灰显；漏读时只认三字橙标，长文案不能当作售罄。
+            orange = gray and not state and color_ratio_in_roi(self.frame, (275, y+81, 61, 21),
+                     lambda b,g,r: (r > 225) & (g < 200) & (g > 100) & (b < 115)) > .22
+            compact = orange and color_ratio_in_roi(self.frame, (340, y+78, 100, 25),
+                      lambda b,g,r: (b < 220) | (g < 220) | (r < 220)) < .01
+            if action == '已兑换' or state in ('已兑换', '本月还剩0次') or compact:
                 sold.add(name)
                 continue
-            price = self.number((260,y+(45 if self.key == 'friend_pt' else 33),120,38))
+            if gray:
+                continue
+            price = self.number((260,y+(42 if self.key == 'friend_pt' else 33),120,38))
             if check_spend_guard(name).blocked or not s.same_currency(self.frame, y):
                 raise _Stop('商品或扣款币种不安全', Status.BLOCKED_REDLINE)
             if not price or action != '兑换':
