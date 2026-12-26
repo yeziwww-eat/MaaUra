@@ -15,6 +15,8 @@ window.MaaApi = (() => {
   const task = id => `/api/tasks/${encodeURIComponent(id)}`;
   return {
     fetchState: () => request('/api/state'),
+    fetchLedgerStats: period => request('/api/ledger/stats?period=' + encodeURIComponent(period)),
+    revealLedger: () => request('/api/ledger/reveal', {}),
     updateScheduler: patch => request('/api/scheduler', patch),
     saveTaskSettings: (id, settings) => request(`${task(id)}/settings`, settings),
     runTask: (id, allow_unverified) => request(`${task(id)}/run`, {allow_unverified}),

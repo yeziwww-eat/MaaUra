@@ -9,6 +9,7 @@
   <script defer src="./vendor/vue.global.prod.js"></script>
   <script defer src="./vendor/index.full.min.js"></script>
   <script defer src="./api.js"></script>
+  <script defer src="./ledger_fx.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -16,7 +17,7 @@
   <aside class="nav-rail">
     <div class="brand">
       <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 18V7l7 5 7-5v11M5 18h14"/></svg></div>
-      <div class="brand-copy"><span class="brand-name">MaaUra</span><span class="brand-sub mono">v2 · TW</span></div>
+      <div class="brand-copy"><span class="brand-name">MaaUra</span><span v-if="devMode" class="brand-sub mono">v2 · TW</span></div>
     </div>
     <nav class="nav-list" aria-label="主导航">
       <button v-for="item in navItems" :key="item.key" class="nav-btn"
@@ -28,7 +29,7 @@
     </nav>
     <div class="nav-foot">
       <span class="dot" :class="statusDot"></span>
-      <div class="foot-copy"><strong>{{ runSummary }}</strong><span class="mono">{{ online ? 'SSE 已连接' : 'SSE 重连中' }}</span></div>
+      <div class="foot-copy"><strong>{{ runSummary }}</strong><span class="mono">{{ devMode ? (online ? 'SSE 已连接' : 'SSE 重连中') : (online ? '服务在线' : '重连中') }}</span></div>
     </div>
   </aside>
   <div class="workspace">
@@ -76,7 +77,7 @@
               <div class="kpi-sub mono"><span>轮询 {{ scheduler.poll_interval_s }}s</span><span>唤醒 {{ relTime(scheduler.wake_at) }}</span></div>
               <div class="kpi-foot">
                 <span class="micro-stat">已启用 <b class="mono">{{ enabledCount }}/{{ data.plugins.length }}</b></span>
-                <span class="micro-stat">已实机 <b class="mono">{{ verifiedCount }}/{{ data.plugins.length }}</b></span>
+                <span v-if="devMode" class="micro-stat">已实机 <b class="mono">{{ verifiedCount }}/{{ data.plugins.length }}</b></span>
               </div>
             </article>
             <article class="card kpi-card">
@@ -96,11 +97,11 @@
             </article>
             <article class="card kpi-card">
               <div class="card-head">
-                <span class="kicker">单次耗时与效率</span>
+                <span class="kicker">{{ devMode ? '单次耗时与效率' : '今日运行概览' }}</span>
                 <span class="status-chip" :class="data.lease ? 'chip-run' : 'chip-ok'">{{ data.lease ? '设备占用' : '设备空闲' }}</span>
               </div>
               <div class="kpi-value mono">{{ runStats.avgLabel }}</div>
-              <div class="kpi-sub"><span>近 {{ runStats.count }} 次均值</span><span class="mono">零全屏OCR {{ runStats.zeroFullRate }}</span></div>
+              <div class="kpi-sub"><span>近 {{ runStats.count }} 次均值</span><span v-if="devMode" class="mono">零全屏OCR {{ runStats.zeroFullRate }}</span></div>
               <div class="spark" v-if="runStats.bars.length" aria-label="近期单次耗时趋势">
                 <div v-for="(b,idx) in runStats.bars" :key="idx" class="spark-bar" :class="b.tone" :style="{height: b.h + '%'}" :title="b.tip"></div>
               </div>
@@ -109,7 +110,7 @@
           </section>
           <section class="grid-2">
             <article class="card">
-              <div class="card-head"><h2>NextRun · 排期队列</h2><span class="card-meta mono">下次唤醒 {{ shortTime(scheduler.wake_at) }}</span></div>
+              <div class="card-head"><h2>排期队列</h2><span class="card-meta mono">下次唤醒 {{ shortTime(scheduler.wake_at) }}</span></div>
               <div v-if="!queue.length" class="empty">当前没有已启用且已排期的任务，可前往「任务编排」开启。</div>
               <div v-else class="list">
                 <div v-for="p in queue" :key="p.id" class="list-row">
@@ -128,7 +129,7 @@
                   <div class="row-main"><strong>{{ label(r.task_id) }}</strong><span class="row-sub">{{ r.reason || statusLabel(r.status) }}</span></div>
                   <div class="row-metrics mono">
                     <span v-if="r.perf.total">{{ r.perf.total }}s</span>
-                    <span v-if="r.perf.full > 0" class="metric-warn">全屏 {{ r.perf.full }}</span>
+                    <span v-if="devMode && r.perf.full > 0" class="metric-warn">全屏 {{ r.perf.full }}</span>
                     <span class="dim">{{ shortTime(r.started_at) }}</span>
                   </div>
                 </div>
@@ -136,10 +137,49 @@
             </article>
           </section>
         </template>
+        <template v-else-if="page==='ledger'">
+          <section class="card book">
+            <div class="card-head">
+              <div><h2>周期统计</h2><p class="card-desc">每日 05:00 开始新的一天</p></div>
+              <div class="periods" role="group" aria-label="统计周期">
+                <button v-for="(name,k) in periods" :key="k" :aria-pressed="period===k" @click="loadStats(k)">{{ name }}</button>
+              </div>
+            </div>
+            <div class="book-grid">
+              <div v-for="(name,k) in metrics" :key="k"><span>{{ name }}</span><b class="mono">{{ number(summary?.[k]) }}</b></div>
+            </div>
+            <div class="net-grid">
+              <div v-for="(name,k) in assets" :key="k">{{ name }}净变化
+                <b class="mono" :class="changeTone(summary?.[k+'_delta'])">{{ change(summary?.[k+'_delta']) }}</b>
+              </div>
+            </div>
+          </section>
+          <section class="card book" :class="{reduced:reduceMotion}">
+            <div class="card-head">
+              <div><h2>我的资产 · 开箱揭晓</h2><p class="card-desc">上次查看 · {{ shortTime(locked?.revealed_at) }}</p></div>
+              <button class="btn primary reveal" :disabled="revealing || !locked" @click="reveal">
+                {{ revealing ? '揭晓中…' : '看看现在' }}<i v-if="newer && !revealing" class="dot danger" title="有新记录"></i>
+              </button>
+            </div>
+            <div class="asset-grid" ref="assets">
+              <article v-for="(name,k) in assets" :key="k" class="asset" :class="[k, k==='gems' && tier ? 'gem-tier-'+tier : '']">
+                <strong><svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+                  <path v-if="k==='gems'" d="M3 9l5-5h8l5 5-9 11zM3 9h18M9 9l3 11 3-11-3-5z"/>
+                  <path v-else-if="k==='gold'" d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 8l4 4-4 4-4-4z"/>
+                  <path v-else d="M4 19h16M5 14l6-6 4 4 5-7m-6 0h6v6"/>
+                </svg>{{ name }}</strong>
+                <b class="mono" :key="locked?.revealed_at">{{ rolling[k] ?? number(locked?.[k]) }}</b>
+                <span v-if="delta" class="mono badge" :class="changeTone(delta[k])">{{ change(delta[k]) }}</span>
+              </article>
+            </div>
+          </section>
+          <canvas class="ledger-fx" ref="fx" aria-hidden="true"></canvas>
+          <strong v-if="banner" class="honor" role="status">{{ banner }}</strong>
+        </template>
         <template v-else-if="page==='tasks'">
           <section class="card" v-for="group in taskGroups" :key="group.tier">
             <div class="card-head">
-              <div><h2>{{ group.title }}</h2><p class="card-desc">{{ group.desc }}</p></div>
+              <div><h2>{{ group.title }}</h2><p v-if="devMode" class="card-desc">{{ group.desc }}</p></div>
               <span class="card-meta mono">{{ group.items.filter(x=>x.settings.enabled!==false).length }} / {{ group.items.length }} 已开启</span>
             </div>
             <div class="task-list">
@@ -152,7 +192,7 @@
                 <div class="task-info">
                   <div class="task-title-line">
                     <strong>{{ p.label }}</strong>
-                    <span class="mini-tag" :class="p.verified ? 'ok' : 'muted'">{{ p.verified ? '已实机' : '待实机' }}</span>
+                    <span v-if="devMode" class="mini-tag" :class="p.verified ? 'ok' : 'muted'">{{ p.verified ? '已实机' : '待实机' }}</span>
                     <span class="mini-tag" :class="blocked(p) ? 'danger' : 'soft'">{{ riskLabel(p.risk_level) }}</span>
                     <span v-if="p.settings.dry_run" class="mini-tag soft">预演</span>
                   </div>
@@ -175,7 +215,7 @@
         </template>
         <section v-else-if="page==='history'" class="card">
           <div class="card-head">
-            <div><h2>执行记录与性能遥测</h2><p class="card-desc">近期任务终态、单次耗时、模板命中与全屏 OCR 兜底对比</p></div>
+            <div><h2>{{ devMode ? '执行记录与性能遥测' : '执行记录' }}</h2><p v-if="devMode" class="card-desc">近期任务终态、单次耗时、模板命中与全屏 OCR 兜底对比</p></div>
             <div class="inline-filters">
               <el-select v-model="historyTask" size="small" placeholder="全部任务" clearable style="width:150px">
                 <el-option v-for="p in data.plugins" :key="p.id" :label="p.label" :value="p.id"></el-option>
@@ -192,13 +232,15 @@
               <template #default="{row}"><span class="status-pill nowrap" :class="'st-' + statusTone(row.status)"><i class="dot" :class="statusTone(row.status)"></i>{{ statusLabel(row.status) }}</span></template>
             </el-table-column>
             <el-table-column prop="reason" label="详情说明" min-width="165"></el-table-column>
-            <el-table-column label="耗时与识别效率" width="275">
+            <el-table-column :label="devMode ? '耗时与识别效率' : '耗时'" :width="devMode ? 275 : 100">
               <template #default="{row}">
-                <div class="perf-pills mono" v-if="row.perf_line" :title="row.perf_line">
-                  <span class="perf-chip strong">{{ row.perf.total ? row.perf.total + 's' : '--' }}</span>
+                <div class="perf-pills mono" v-if="row.perf_line" :title="devMode ? row.perf_line : null">
+                  <span class="perf-chip strong">{{ row.perf.total != null ? row.perf.total.toFixed(1) + 's' : '--' }}</span>
+                  <template v-if="devMode">
                   <span class="perf-chip">模板 {{ row.perf.tpl }}</span>
                   <span class="perf-chip">小OCR {{ row.perf.roi }}</span>
                   <span class="perf-chip" :class="perfTone(row.perf_line)">全屏 {{ row.perf.full }}</span>
+                  </template>
                 </div>
                 <span v-else class="dim">—</span>
               </template>
@@ -221,8 +263,16 @@
               <el-switch :model-value="dark" active-text="夜间" inactive-text="浅色" @change="dark=$event"></el-switch>
             </div>
             <div class="setting-row">
-              <div><strong>右侧常驻日志侧栏</strong><p>实时展示 SSE 执行日志，运行与排障无需切页</p></div>
+              <div><strong>右侧常驻日志侧栏</strong><p>实时展示执行日志，运行与排障无需切页</p></div>
               <el-switch v-model="railOpen"></el-switch>
+            </div>
+            <div class="setting-row">
+              <div><strong>开发者视图</strong><p>显示 SSE 连接状态、模板与 OCR 遥测、恢复策略和验证标签</p></div>
+              <el-switch v-model="devMode" aria-label="开发者视图"></el-switch>
+            </div>
+            <div class="setting-row">
+              <div><strong>简化账本开箱动效</strong><p>仅淡入数字与变化徽章，不播放滚轮和全屏粒子</p></div>
+              <el-switch v-model="reduceMotion" aria-label="简化账本开箱动效"></el-switch>
             </div>
           </div>
         </section>
@@ -265,8 +315,8 @@
     <div class="drawer-head-info">
       <p>{{ selected.help_text }}</p>
       <div class="drawer-meta">
-        <span class="mini-tag" :class="selected.verified ? 'ok' : 'muted'">{{ selected.verified ? '已实机验证' : '待实机验证' }}</span>
-        <span class="mini-tag soft">恢复 · {{ recoveryLabel(selected.recovery_mode) }}</span>
+        <span v-if="devMode" class="mini-tag" :class="selected.verified ? 'ok' : 'muted'">{{ selected.verified ? '已实机验证' : '待实机验证' }}</span>
+        <span v-if="devMode" class="mini-tag soft">恢复 · {{ recoveryLabel(selected.recovery_mode) }}</span>
         <span class="mini-tag" :class="blocked(selected) ? 'danger' : 'soft'">{{ riskLabel(selected.risk_level) }}</span>
       </div>
     </div>

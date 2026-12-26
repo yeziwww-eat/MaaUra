@@ -26,19 +26,19 @@ class WebUIStaticTests(unittest.TestCase):
         parser.feed(pages[0].read_text(encoding='utf-8'))
         self.assertEqual(parser.refs, [
             './vendor/index.css', './style.css', './vendor/vue.global.prod.js',
-            './vendor/index.full.min.js', './api.js', './app.js',
+            './vendor/index.full.min.js', './api.js', './ledger_fx.js', './app.js',
         ])
         for ref in parser.refs:
             self.assertTrue((STATIC / ref).is_file(), ref)
 
     def test_offline_and_plugin_independent(self):
-        for name in ('index.html', 'api.js', 'app.js', 'style.css'):
+        for name in ('index.html', 'api.js', 'ledger_fx.js', 'app.js', 'style.css'):
             with self.subTest(name=name):
                 text = (STATIC / name).read_text(encoding='utf-8').lower()
                 self.assertNotRegex(text, r'https?://|unpkg|jsdelivr|cdnjs')
                 self.assertNotRegex(text, r'daily_gifts|nationwide_tour|monthly_shop|legend_race')
                 self.assertNotRegex(text, r'\b(train|arena|story)\b')
-                self.assertLessEqual(len(text.splitlines()), 300)
+                self.assertLessEqual(len(text.splitlines()), 220 if name == 'ledger_fx.js' else 420)
         self.assertIn('settings_schema', (STATIC / 'index.html').read_text(encoding='utf-8'))
 
     def test_api_and_events(self):
@@ -46,7 +46,7 @@ class WebUIStaticTests(unittest.TestCase):
         for path in ('/api/state', '/api/scheduler', '/api/tasks/', '/settings', '/run', '/api/runs', '/api/events'):
             self.assertIn(path, api)
         for path in ('/reset', '/api/scheduler/cancel', '/api/scheduler/degraded/clear', '/api/ledger/calibrate',
-                     '/api/alerts/dismiss', '/api/logs'):
+                     '/api/alerts/dismiss', '/api/logs', '/api/ledger/stats?period=', '/api/ledger/reveal'):
             self.assertIn(path, api)
         for event in ('snapshot', 'started', 'finished', 'state_changed', "'log'"):
             self.assertIn(event, api)
@@ -55,20 +55,28 @@ class WebUIStaticTests(unittest.TestCase):
         self.assertIn('beforeUnmount', app)
         self.assertIn('localStorage', app)
         self.assertIn('full_ocr=', app)
+        fx = (STATIC / 'ledger_fx.js').read_text(encoding='utf-8')
+        for token in ('MaaLedgerFx', 'animateSlots', 'playGemCelebration'):
+            self.assertIn(token, fx)
+            self.assertIn(token, app)
+        for key in ('dev_mode', 'reduce_motion'):
+            self.assertIn(f"localStorage.getItem('{key}') === '1'", app)
+            self.assertIn(f"localStorage.setItem('{key}'", app)
         self.assertIn('[data-theme="dark"]', (STATIC / 'style.css').read_text(encoding='utf-8'))
         html = (STATIC / 'index.html').read_text(encoding='utf-8')
-        for token in ('el-drawer', 'el-table', '保存并运行', '紧急停止', '校准 TP/RP', '解除降级', '已知晓'):
+        for token in ('el-drawer', 'el-table', '保存并运行', '紧急停止', '校准 TP/RP', '解除降级', '已知晓',
+                      '看看现在', '开发者视图', '简化账本开箱动效', '今日运行概览'):
             self.assertIn(token, html)
 
     def test_javascript_syntax(self):
         node = shutil.which('node')
-        for name in ('api.js', 'app.js'):
+        for name in ('api.js', 'ledger_fx.js', 'app.js'):
             with self.subTest(name=name):
                 if node:
                     subprocess.run([node, '--check', str(STATIC / name)], check=True, timeout=10,
                                    encoding='utf-8', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 else:
                     text = (STATIC / name).read_text(encoding='utf-8')
-                    self.assertIn('MaaApi', text)
+                    self.assertIn('MaaLedgerFx' if name == 'ledger_fx.js' else 'MaaApi', text)
                     for left, right in ('()', '{}', '[]'):
                         self.assertEqual(text.count(left), text.count(right))

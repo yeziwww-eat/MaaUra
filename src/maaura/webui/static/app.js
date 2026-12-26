@@ -20,6 +20,7 @@ const TIER_INFO = {
   standard: {title: '挂机玩法编排', desc: '按资源与排期串行调度，崩溃后自动重启并接管实态'}
 };
 const ICONS = {
+  ledger: ['M6 3h13v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z', 'M4 19q0-2 2-2h13M8 3v14M11 8h5m-5 4h3'],
   overview: ['M4 5h7v6H4z', 'M13 5h7v4h-7z', 'M13 11h7v8h-7z', 'M4 13h7v6H4z'],
   tasks: ['M9 6h11M9 12h11M9 18h11', 'M4 6h1.5M4 12h1.5M4 18h1.5'],
   history: ['M12 7v5l3 2', 'M21 12a9 9 0 1 1-2.6-6.4'],
@@ -60,12 +61,18 @@ function formatDuration(ms) {
 Vue.createApp({
   data: () => ({
     navItems: [
-      {key: 'overview', label: '总览'}, {key: 'tasks', label: '任务编排'},
+      {key: 'overview', label: '总览'}, {key: 'ledger', label: '账本'}, {key: 'tasks', label: '任务编排'},
       {key: 'history', label: '执行记录'}, {key: 'settings', label: '系统设置'}
     ],
     icons: ICONS, statusMap: STATUS_MAP, page: 'overview',
     railOpen: localStorage.getItem('rail') !== '0',
     dark: localStorage.getItem('theme') === 'dark',
+    devMode: localStorage.getItem('dev_mode') === '1',
+    reduceMotion: localStorage.getItem('reduce_motion') === '1',
+    periods: {day:'今日', week:'近 7 天', month:'本月', all:'总计'}, period: 'day',
+    metrics: {spent_tp:'消耗 TP (PT)', spent_rp:'消耗 RP', tp_runs:'育成场次', rp_runs:'竞技场场次', fans:'获得粉丝数'},
+    assets: {gems:'宝石', gold:'金币', exp:'经验'}, summary: null, newer: false, ledgerRev: 0,
+    locked: null, rolling: {}, delta: null, revealing: false, tier: 0, banner: '',
     online: false, busy: false, revision: 0, data: null, nowTick: Date.now(),
     drawer: false, selected: null, draft: {}, dialog: false, values: {}, limits: {tp: 200, rp: 20},
     logs: [], level: '', task: '', follow: true, historyTask: '', historyStatus: ''
@@ -136,15 +143,19 @@ Vue.createApp({
       );
     },
     runStats() {
-      const withPerf = this.parsedRuns.filter(r => r.perf.total != null).slice(0, 12);
+      const today = new Date(this.nowTick);
+      if (today.getHours() < 5) today.setDate(today.getDate() - 1);
+      today.setHours(5, 0, 0, 0);
+      const withPerf = this.parsedRuns.filter(r => r.perf.total != null &&
+        (this.devMode || Date.parse(r.started_at) >= today.getTime())).slice(0, 12);
       if (!withPerf.length) return {count: 0, avgLabel: '—', zeroFullRate: '—', bars: []};
       const avg = withPerf.reduce((s, r) => s + r.perf.total, 0) / withPerf.length;
       const zeroFull = withPerf.filter(r => r.perf.full === 0).length;
       const maxT = Math.max(...withPerf.map(r => r.perf.total), 1);
       const bars = [...withPerf].reverse().map(r => ({
         h: Math.max(14, Math.round(r.perf.total / maxT * 100)),
-        tone: r.perf.full > 0 ? 'warn' : (abnormal(r.status) ? 'danger' : 'ok'),
-        tip: `${this.label(r.task_id)} · ${r.perf.total}s · 全屏OCR ${r.perf.full}`
+        tone: this.devMode && r.perf.full > 0 ? 'warn' : (abnormal(r.status) ? 'danger' : 'ok'),
+        tip: `${this.label(r.task_id)} · ${r.perf.total}s` + (this.devMode ? ` · 全屏OCR ${r.perf.full}` : '')
       }));
       return {
         count: withPerf.length, avgLabel: `${avg.toFixed(1)}s`,
@@ -153,10 +164,14 @@ Vue.createApp({
     },
     logLevels() { return [...new Set(this.logs.map(x => x.level).filter(Boolean))]; },
     filteredLogs() {
-      return this.logs.filter(l => (!this.level || l.level === this.level) && (!this.task || l.task_id === this.task));
+      return this.logs.filter(l => (this.devMode || !/\[perf\]|full_ocr=|tpl_hits=|roi_ocr=/.test(l.message)) &&
+        (!this.level || l.level === this.level) && (!this.task || l.task_id === this.task));
     }
   },
   watch: {
+    devMode(v) { localStorage.setItem('dev_mode', v ? '1' : '0'); },
+    reduceMotion(v) { localStorage.setItem('reduce_motion', v ? '1' : '0'); },
+    page(v) { if (v === 'ledger') this.loadStats(); else this.leaveLedger(); },
     dark: {immediate: true, handler(v) {
       document.documentElement.dataset.theme = v ? 'dark' : 'light';
       localStorage.setItem('theme', v ? 'dark' : 'light');
@@ -173,10 +188,71 @@ Vue.createApp({
     }, message => ElMessage.error(message));
   },
   beforeUnmount() {
+    this.leaveLedger();
     clearInterval(this._timer);
     this._events?.close();
   },
   methods: {
+    number(n) { return n == null ? '—' : n.toLocaleString('en-US'); },
+    change(n) { return n === 0 ? '无变化' : (n > 0 ? '+' : '') + this.number(n); },
+    changeTone(n) { return n > 0 ? 'gain' : n < 0 ? 'loss' : 'dim'; },
+    async loadStats(period = this.period) {
+      const rev = ++this.ledgerRev;
+      if (period !== this.period) this.summary = null;
+      this.period = period;
+      try {
+        const stats = await MaaApi.fetchLedgerStats(period);
+        if (rev !== this.ledgerRev) return;
+        this.summary = stats.summary;
+        this.newer = stats.has_newer_observation;
+        // SSE 和周期切换只更新统计，停驻资产仅在进页时初始化。
+        if (!this.locked) this.locked = stats.locked;
+      } catch (error) { if (rev === this.ledgerRev) ElMessage.error(error.message); }
+    },
+    leaveLedger() {
+      ++this.ledgerRev;
+      this._slots?.forEach(slot => slot.cancel());
+      this._celebration?.cancel();
+      this.rolling = {}; this.newer = false;
+      this.locked = this.summary = this.delta = null;
+      if (this._slots) this.revealing = false;
+      this._slots = null;
+    },
+    async reveal() {
+      if (this.revealing || !this.locked) return;
+      const initial = this.locked;
+      this._celebration?.cancel();
+      this._slots = null;
+      this.revealing = true;
+      this.delta = null;
+      try {
+        const result = await MaaApi.revealLedger();
+        if (initial !== this.locked) {
+          this.revealing = false;
+          if (this.page === 'ledger') { this.locked = null; this.loadStats(); }
+          return;
+        }
+        this.newer = false;
+        this.loadStats();
+        this.spin(result);
+      } catch (error) { this.revealing = false; ElMessage.error(error.message); }
+    },
+    spin({before, after, delta, gem_tier, revealed_at}) {
+      const keys = Object.keys(this.assets), reduced = this.reduceMotion;
+      let remaining = keys.length;
+      this._slots = keys.map((key, i) => MaaLedgerFx.animateSlots(before[key], after[key], (text, done) => {
+        this.rolling[key] = text;
+        if (!done || --remaining) return;
+        this.locked = {...after, revealed_at};
+        this.rolling = {}; this.revealing = false; this.delta = delta;
+        if (gem_tier < 1) return;
+        this.tier = gem_tier;
+        this._celebration = MaaLedgerFx.playGemCelebration(this.$refs.fx, gem_tier, delta.gems, {
+          reduced, origin: this.$refs.assets.querySelector('.gems'), onEnd: () => { this.tier = 0; this.banner = ''; }
+        });
+        this.banner = this._celebration.banner;
+      }, {duration: 1250 + 180 * i, reduced}));
+    },
     blocked, abnormal,
     label(id) { return this.data?.plugins.find(p => p.id === id)?.label ?? id; },
     tierName(t) { return TIER_INFO[t]?.title ?? t; },
@@ -217,7 +293,9 @@ Vue.createApp({
       const rev = ++this.revision;
       try {
         const next = await MaaApi.fetchState();
-        if (rev === this.revision) this.data = next;
+        if (rev !== this.revision) return;
+        this.data = next;
+        if (this.page === 'ledger') this.loadStats();
       } catch (error) { ElMessage.error(error.message); }
     },
     async submit(action) {
