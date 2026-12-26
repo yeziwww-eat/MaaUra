@@ -63,7 +63,6 @@ class ArenaTests(TestCase):
         self.engine.fullscreen_ocr_fallback.assert_not_called()
         return result
 
-    @patch.object(ArenaPlugin, 'verified', True)
     def test_count(self):
         result = self.play(START + ROUND, opponent_slot=2)
         self.assertEqual((result.status, result.spent_rp, result.perf.fullscreen_ocr_calls), (Status.SUCCESS, 1, 0))
@@ -71,7 +70,6 @@ class ArenaTests(TestCase):
                                     (505, 905), (360, 1180), (360, 640), (359, 1173), (360, 1179),
                                     (573, 1179), (79, 1163)])
 
-    @patch.object(ArenaPlugin, 'verified', True)
     def test_drain(self):
         frames = ['arena.done_single' if p == 'arena.done' else p for p in ROUND]
         result = self.play(START + frames * 3, mode='drain', reserve_rp=1)
@@ -81,6 +79,15 @@ class ArenaTests(TestCase):
         self.assertEqual(self.taps.count((360, 1188)), 3)
         self.assertNotIn((190, 1179), self.taps)
 
+    def test_safe_defaults(self):
+        defaults = self.plugin.default_settings()
+        self.assertIs(defaults['enabled'], False)
+        self.assertIs(defaults['dry_run'], True)
+        result = self.play(START + ROUND[:3], **defaults)
+        self.assertEqual((result.status, result.spent_rp), (Status.SKIPPED, 0))
+        self.assertNotIn((505, 905), self.taps)
+
+    @patch.object(ArenaPlugin, 'verified', False)
     def test_dry_run_and_unverified(self):
         self.assertIs(self.ctx.allow_unverified, False)
         for dry in (True, False):
@@ -89,6 +96,7 @@ class ArenaTests(TestCase):
             self.assertEqual('dry_run' in result.reason, dry)
             self.assertNotIn((505, 905), self.taps)
 
+    @patch.object(ArenaPlugin, 'verified', False)
     def test_manual_approval(self):
         self.ctx = replace(self.ctx, allow_unverified=True)
         result = self.play(START + ROUND)
@@ -139,7 +147,6 @@ class ArenaTests(TestCase):
             self.engine.dump_failure_frames.assert_called_once()
             self.assertEqual(self.taps[-1], (357, 1085))
 
-    @patch.object(ArenaPlugin, 'verified', True)
     def test_spend_guard(self):
         self.engine.ocr_roi_text.side_effect = ['消耗寶石參賽', '消耗RP1']
         result = self.play(START + ROUND[:3])
@@ -155,7 +162,7 @@ class ArenaTests(TestCase):
             self.assertNotIn((505, 905), self.taps)
 
     def test_settings(self):
-        self.assertFalse(self.plugin.verified)
+        self.assertIs(self.plugin.verified, True)
         defaults = self.plugin.default_settings()
         self.assertEqual(set(defaults), {f['key'] for f in self.plugin.settings_schema()})
         for key, bad in [('mode', 'auto'), ('target_count', True), ('target_count', 6), ('reserve_rp', 5),

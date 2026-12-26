@@ -8,7 +8,7 @@ LIMITS = {'target_count': ('目标场次', 1, 5), 'reserve_rp': ('保留 RP', 0,
 class ArenaPlugin:
     id, label = 'arena', '队伍竞技场'
     help_text = '每场消耗 1 RP，不使用道具；演练在参赛前停手。'
-    verified = False
+    verified = True
     risk_level = RiskLevel.FREE_ENERGY
 
     def default_settings(self):
