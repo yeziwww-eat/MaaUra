@@ -99,7 +99,7 @@ class DailyGiftsTests(TestCase):
 
     def test_settings(self):
         self.assertIsInstance(self.plugin, TaskPlugin)
-        self.assertIs(self.plugin.verified, False)
+        self.assertIs(self.plugin.verified, True)
         self.settings.update(enabled=True, claim_gifts=False, claim_missions=False)
         self.assertFalse(self.plugin.can_schedule({}, self.settings, now_local()).allow)
         for key, value in [('enabled', 1), ('claim_gifts', 'true'), ('claim_missions', None),

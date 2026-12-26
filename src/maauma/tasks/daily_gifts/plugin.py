@@ -7,7 +7,7 @@ class DailyGiftsPlugin(TaskPlugin):
     id = 'daily_gifts'
     label = '领礼物与任务奖励'
     help_text = '零消耗：在主页面一键领取礼物箱与任务奖励'
-    verified = False
+    verified = True
     risk_level = RiskLevel.READ_ONLY
 
     def default_settings(self):

@@ -11,7 +11,7 @@ class HomePlugin:
     id = 'home'
     label = '回到主页与通用自愈'
     help_text = '零消耗：清理常见关闭弹窗并回到主页面，同时刷新 TP/RP 估算账本'
-    verified = False
+    verified = True
     risk_level = RiskLevel.READ_ONLY
 
     def default_settings(self) -> dict[str, Any]:

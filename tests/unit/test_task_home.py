@@ -162,7 +162,7 @@ class HomeTests(unittest.TestCase):
     def test_settings(self):
         plugin = HomePlugin()
         self.assertIsInstance(plugin, TaskPlugin)
-        self.assertIs(plugin.verified, False)
+        self.assertIs(plugin.verified, True)
         defaults = plugin.default_settings()
         self.assertEqual(plugin.validate_settings(defaults), defaults)
         legacy = defaults.copy()
