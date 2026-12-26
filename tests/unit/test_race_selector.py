@@ -22,17 +22,20 @@ class RaceSelectorTests(unittest.TestCase):
         self.ctx = Mock()
         self.engine = self.ctx.engine
         self.engine.match.return_value = None
-        self.engine.capture.side_effect = [frame(), frame('沙地', '一哩'), frame('草地', '沙地', '一哩'),
-                                           frame('草地', '一哩'), frame()]
-        self.text = {rs.RACE_INFO_ROI: '草地 一哩', rs.FILTER_OPEN_ROI: '顯示設定',
-                     rs.FILTER_RESET_ROI: '重設', rs.SORT_ROI: '評價 降序',
+        self.engine.capture.side_effect = [frame(), frame(), frame('草地'), frame('沙地', '一哩'),
+                                           frame('草地', '沙地', '一哩'), frame('草地', '一哩'), frame(), frame()]
+        self.text = {rs.RACE_INFO_ROI: '草地 一哩', rs.FILTER_OPEN_ROI: '評價',
+                     rs.TITLE_ROI: '顯示設定', rs.RATING_ROI: '評價', rs.TAB_ROI: '篩選',
+                     rs.GROUND_ROI: '場地資質', rs.FILTER_RESET_ROI: '重置篩選項目', rs.SORT_ROI: '降序',
                      rs.LIST_NOTICE_ROI: '', rs.FIRST_CARD_SCORE_ROI: '18,420'}
         self.engine.ocr_roi_text.side_effect = self.read_roi
 
     def read_roi(self, image, roi, *, only_rec=True):
         self.assertTrue(only_rec)
         if roi == rs.FILTER_OK_ROI:
-            return '確定' if self.engine.tap.call_count < 4 else ''
+            return 'OK' if 3 <= self.engine.tap.call_count < 6 else ''
+        if roi == rs.SORT_ROI and self.engine.tap.call_count < 7:
+            return '升序'
         return self.text[roi]
 
     def tearDown(self):
@@ -60,22 +63,24 @@ class RaceSelectorTests(unittest.TestCase):
     def test_selected(self):
         result = rs.select_best_runner(self.ctx)
         self.assertEqual((result.status, result.first_card_score), (rs.SelectorStatus.SELECTED, 18420))
-        self.assertEqual(self.engine.tap.call_args_list, [call(595, 132, asserted_screen='race.select'),
+        self.assertEqual(self.engine.tap.call_args_list, [call(492, 990, asserted_screen='race.select'),
+            call(70, 274, asserted_screen='race.sort'), call(530, 134, asserted_screen='race.sort'),
             call(71, 276, asserted_screen='race.filter'), call(295, 276, asserted_screen='race.filter'),
-            call(520, 1044, asserted_screen='race.filter'), call(120, 750, asserted_screen='race.select')])
+            call(518, 1182, asserted_screen='race.filter', allow_danger_band=True),
+            call(641, 992, asserted_screen='race.select'), call(120, 750, asserted_screen='race.select')])
 
     def test_empty(self):
         self.text[rs.LIST_NOTICE_ROI] = '沒有符合條件的賽馬娘'
         self.assertEqual(rs.select_best_runner(self.ctx).status, rs.SelectorStatus.NO_QUALIFIED_RUNNER)
-        self.assertEqual(self.engine.tap.call_count, 4)
+        self.assertEqual(self.engine.tap.call_count, 7)
 
     def test_no_score(self):
         self.text[rs.FIRST_CARD_SCORE_ROI] = '999'
         self.assertEqual(rs.select_best_runner(self.ctx).status, rs.SelectorStatus.FILTER_FAILED)
-        self.assertEqual(self.engine.tap.call_count, 4)
+        self.assertEqual(self.engine.tap.call_count, 7)
 
     def test_stuck(self):
-        self.engine.capture.side_effect = [frame(), frame(), frame()]
+        self.engine.capture.side_effect = [frame()] * 10
         self.assertEqual(rs.select_best_runner(self.ctx).status, rs.SelectorStatus.FILTER_FAILED)
         self.assertEqual(self.engine.tap.call_count, 2)
 
