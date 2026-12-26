@@ -16,7 +16,7 @@ BUSY = {s.HEADER: s.HUB, clock: '10:00:00', s.SLOTS[1][2]: '0:01:20', s.SLOTS[2]
 DUE = {**BUSY, banner: '巡演完成！', clock: '0:00:00'}
 EMPTY = {**BUSY, clock: '', blank: '請選擇巡演'}
 NAME = '【札幌賽場】迷你慶典'
-PATH = [EMPTY, {s.HEADER: s.MAP, s.CARDS[0]: '札幌賽場'},
+PATH = [EMPTY, {s.HEADER: s.MAP, s.CARDS[0]: '札幌賽場', (675, 305): (255,)*3},
         {s.HEADER: s.MAP, s.DETAIL: '札幌', s.NEXT: '繼續'},
         {s.HEADER: s.OPTIONS, s.OPTION: NAME, s.DURATION: '10小時', s.PICK: '前往選擇賽馬娘'}]
 TEAM = {s.HEADER: s.TEAM, s.SELECTED: '5', s.CAPACITY: '5', s.NEXT: '繼續'}
@@ -63,6 +63,7 @@ class TourTests(TestCase):
         with patch('maaura.tasks.nationwide_tour.runner.now_local', return_value=now):
             result = self.play(BUSY)
         self.assertEqual((result.status, result.next_run), (S.WAITING, now + timedelta(seconds=110)))
+        self.assertEqual(self.play(BUSY | {clock: '', (480, 601, 100, 34): '9:57:41'}).status, S.WAITING)
         self.assertEqual(self.play({**BUSY, clock: '0:00:00'}).status, S.NEEDS_REVIEW)
         self.assertFalse(self.taps)
 
@@ -93,6 +94,32 @@ class TourTests(TestCase):
         reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}
         self.assertEqual(self.play(hub, reward, BUSY, manual=True, dry_run=False).status, S.WAITING)
         self.assertEqual(self.taps, [(142, 612), (360, 1170)])
+
+    def test_story_notice(self):
+        notice = {s.STORY_TITLE: '開放賽馬娘故事', s.STORY_BODY: '已可開放賽馬娘故事',
+                  s.STORY_CLOSE: '關 閉', (410, 190): (0, 200, 110), (830, 260): (245,)*3}
+        reward = {s.RESULT: '巡演完成！'}
+        back = reward | {s.RETURN: '全國巡演首頁'}
+        result = self.play(DUE, reward, notice, notice, back, BUSY, manual=True, dry_run=False)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(self.taps, [(142, 612), (360, 835), (192, 1170)])
+        for change in ({s.STORY_BODY: ''}, {s.STORY_CLOSE: '前往'}, {(830, 260): (0,)*3}):
+            self.assertEqual(self.play(notice | change, manual=True, dry_run=False).status, S.NEEDS_REVIEW)
+            self.assertFalse(self.taps)
+        result = self.play(DUE, reward, {s.POPUP[0]: '使用寶石'}, manual=True, dry_run=False)
+        self.assertEqual(result.status, S.BLOCKED_REDLINE)
+        self.assertEqual(self.taps, [(142, 612)])
+
+    def test_map_info_icon(self):
+        frames = [EMPTY, {s.MAP_HEADER: s.MAP, s.CARDS[0]: '函館賽場', (675, 305): (165,)*3,
+                          s.CARDS[1]: '札幌賽場', (675, 640): (255,)*3},
+                  {s.MAP_HEADER: s.MAP, (325, 167, 70, 42): '札幌', s.NEXT: '繼續'}]
+        result = self.play(*frames, PATH[-1], TEAM, {s.HEADER: s.CONFIRM}, CONFIRM | {s.START: '開始！'},
+                           {s.HEADER: s.HUB}, BUSY,
+                           manual=True, dry_run=False)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(self.taps[1], (585, 693))
+        self.assertEqual(self.taps[-1], (350, 1080))
 
     def test_counts(self):
         for change in ({s.SELECTED: '515'}, {s.CAPACITY: ''}, {s.SELECTED: '4'}, {s.TUTORIAL: '繼續'}):

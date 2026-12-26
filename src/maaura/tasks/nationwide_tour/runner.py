@@ -34,17 +34,21 @@ class Tour:
             return line
         return ''
 
+    def capture(self):
+        self.ctx.check_cancelled()
+        self.frame = self.engine.capture(tag='nationwide_tour')
+        hit = self.engine.match(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS)
+        if hit and hit.is_redline:
+            raise Stop(hit.screen_id, Status.BLOCKED_REDLINE)
+        for roi in s.POPUP:
+            self.read(roi)
+        return hit
+
     def observe(self, expected=None, detail=None, *, timeout_s=25.0):
         # 实测进巡演的连接与漫画加载耗时 7～15 秒，旧的 6 秒上限会误判超时。
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            self.ctx.check_cancelled()
-            self.frame = self.engine.capture(tag='nationwide_tour')
-            hit = self.engine.match(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS)
-            if hit and hit.is_redline:
-                raise Stop(hit.screen_id, Status.BLOCKED_REDLINE)
-            for roi in s.POPUP:
-                self.read(roi)
+            hit = self.capture()
             if not expected and hit and hit.screen_id == COMMON_HOME.screen_id:
                 icon = self.engine.match(self.frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
                 if not icon:
@@ -54,21 +58,59 @@ class Tour:
                 self.page, self.entry = 'home', icon.matched_roi
                 return
             self.page = self.read(s.HEADER)
-            if expected == '巡演完成' and self.read(s.RESULT).rstrip('!/') == expected:
-                self.page = expected
+            if expected == s.MAP and not self.page:
+                self.page = self.read(s.MAP_HEADER)
             if not expected or (self.page == expected and (not detail or self.read(s.DETAIL) == detail)):
                 return
             time.sleep(.15)
         raise Stop(f'等待 {expected} 超时，不重放输入')
 
-    def advance(self, roi, target, detail=None):
+    def tap(self, roi):
         self.ctx.check_cancelled()
         x, y, w, h = roi
         home = self.page == 'home'
         self.engine.tap(x+w//2, y+h//2, asserted_screen=COMMON_HOME.screen_id if home else 'nationwide_tour.' + self.page,
                         allow_danger_band=home or roi in (s.CLOSE, s.RETURN))
         self.ctx.navigator.record_step()
+
+    def advance(self, roi, target, detail=None):
+        self.tap(roi)
         self.observe(target, detail)
+
+    def reward_action(self):
+        if self.read(s.STORY_TITLE) == '開放賽馬娘故事':
+            b, g, r = map(int, self.frame[410, 190])
+            if (g > 145 and g > max(b, r) + 40 and min(self.frame[830, 260]) > 215
+                    and self.read(s.STORY_BODY) == '已可開放賽馬娘故事'
+                    and self.read(s.STORY_CLOSE).replace(' ', '') == '關閉'):
+                return '故事通知', s.STORY_CLOSE
+            raise Stop('故事通知正文或关闭按钮不明')
+        if self.read(s.RESULT).rstrip('!/') == '巡演完成':
+            label = self.read(s.CLOSE)
+            if label in ('關閉', '確定') or (label == '繼續' and self.read(s.ITEMS) == '獲得道具'):
+                return label, s.CLOSE
+            if self.read(s.RETURN) == '全國巡演首頁':
+                return '全國巡演首頁', s.RETURN
+        return None
+
+    def rewards(self, *, resume=False):
+        deadline = time.monotonic() + 15
+        previous = None
+        while time.monotonic() < deadline:
+            if not resume:
+                self.capture()
+            resume = False
+            action = self.reward_action()
+            if action and action != previous:
+                self.page, roi = action
+                self.tap(roi)
+                previous = action
+            elif not action and previous and self.read(s.HEADER) == s.HUB:
+                self.page = s.HUB
+                return
+            else:
+                time.sleep(.15)
+        raise Stop('巡演结算动画或按钮等待超时，不重放输入')
 
     def commit_guard(self):
         if self.cfg['dry_run']:
@@ -76,12 +118,16 @@ class Tour:
         if not self.cfg['enabled'] or not (NationwideTourPlugin.verified is True or self.ctx.allow_unverified is True):
             raise Stop('巡演未验证或未启用', Status.SKIPPED)
 
-    def slots(self):
+    def slots(self, *, settling=False):
         done, empty, timers = [], [], []
         for banner, blank, clock in s.SLOTS:
             complete = self.read(banner, detect=True).rstrip('!/') == '巡演完成'
             vacant = self.read(blank) == '請選擇巡演'
             seconds = parse_remaining_seconds(self.read(clock))
+            if seconds is None and not vacant and not complete:
+                digits = self.read((480, clock[1]+1, 100, 34))
+                if re.fullmatch(r'\d{1,2}:\d{2}:\d{2}', digits):
+                    seconds = parse_remaining_seconds(digits)
             if complete and not vacant and seconds == 0:
                 done.append(banner)
             elif vacant and not complete and seconds is None:
@@ -89,6 +135,8 @@ class Tour:
             elif not complete and not vacant and seconds:
                 timers.append(seconds)
             else:
+                if settling:
+                    return None
                 raise Stop('槽位或倒计时无法核实')
         if not done and not empty:
             raise Stop('巡演进行中', Status.WAITING, now_local() + timedelta(seconds=min(timers)+30))
@@ -97,6 +145,10 @@ class Tour:
     def start(self, blank):
         self.advance(blank, s.MAP)
         for card in s.CARDS:
+            # 已派遣场地会灰掉，但仍能准确读出名称。
+            x, y, _, _ = card
+            if min(self.frame[y+5, x+130]) < 220:
+                continue
             venue = self.read(card).removesuffix('賽場')
             if venue in s.VENUES and self.cfg['venue'] in ('auto', venue):
                 break
@@ -118,9 +170,14 @@ class Tour:
         if self.read(s.TUTORIAL) == '繼續' or self.read(s.NEXT) != '繼續':
             raise Stop('无法核实选人页继续按钮')
         self.advance(s.NEXT, s.CONFIRM)
-        if (self.read(s.QUESTION) != '要以此內容開始巡演嗎?' or self.read(s.NAME) != name
-                or self.read(s.START) not in ('開始', '開始!')):
-            raise Stop('确认页与所选巡演不符')
+        # 标题比下方确认面板先到，空读时只刷新画面，不重放继续。
+        for _ in range(5):
+            question, selected, button = (self.read(r) for r in (s.QUESTION, s.NAME, s.START))
+            if question and selected and button:
+                break
+            self.observe(s.CONFIRM, timeout_s=3)
+        if question != '要以此內容開始巡演嗎?' or selected != name or button not in ('開始', '開始!'):
+            raise Stop(f'确认页与所选巡演不符：{question!r} {selected!r} {button!r}')
         self.commit_guard()
         self.advance(s.START, s.HUB)
 
@@ -131,24 +188,25 @@ class Tour:
         if self.page == s.CONFIRM and self.cfg['dry_run']:
             self.commit_guard()
         if self.page != s.HUB:
-            raise Stop('缺少巡演目录上下文')
+            if not self.cfg['auto_claim'] or not self.reward_action():
+                raise Stop('缺少巡演目录上下文')
+            self.commit_guard()
+            self.rewards(resume=True)
         claimed, started = set(), set()
         while True:
-            done, empty = self.slots()
+            # 开始后标题先出现，槽位仍在淡入；始终整帧重读，不能拼接多帧结果。
+            slots = self.slots(settling=bool(started))
+            if slots is None:
+                self.observe(s.HUB, timeout_s=3)
+                slots = self.slots()
+            done, empty = slots
             if done and self.cfg['auto_claim']:
                 self.commit_guard()
                 if done[0] in claimed:
                     raise Stop('领取未生效')
                 claimed.add(done[0])
-                self.advance(done[0], '巡演完成')
-                if self.read(s.CLOSE) == '繼續' and self.read(s.ITEMS) == '獲得道具':
-                    self.advance(s.CLOSE, '巡演完成')
-                if self.read(s.CLOSE) in ('關閉', '確定'):
-                    self.advance(s.CLOSE, s.HUB)
-                elif self.read(s.RETURN) == '全國巡演首頁':
-                    self.advance(s.RETURN, s.HUB)
-                else:
-                    raise Stop('奖励按钮不明')
+                self.tap(done[0])
+                self.rewards()
             elif empty and self.cfg['auto_start']:
                 if empty[0] in started:
                     raise Stop('开始未生效')
