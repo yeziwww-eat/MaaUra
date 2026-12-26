@@ -34,7 +34,7 @@ class LegendRaceTests(unittest.TestCase):
 
     def match(self, frame, candidates, *, redline_specs):
         self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
-        if candidates == (DAILY_CARD,):
+        if candidates == (DAILY_CARD,) and frame not in redline_specs:
             self.assertIs(frame, LEGEND_RACE_HUB)
             return self.card
         self.assertIn(frame, (*redline_specs, *candidates))
@@ -57,14 +57,50 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(self.engine.tap.call_count, 1)
         self.assertEqual(self.engine.ocr_roi_text.call_count, 2)
 
-    def test_challenge_hub(self):
+    @patch('maaura.tasks.legend_race.runner.time')
+    def test_challenge_hub(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .15
         self.card = None
         self.engine.ocr_roi.side_effect = [
+            (),
             (OcrItem('每日挑戰內容', .99, (120, 1068, 160, 28)),),
             (OcrItem('每日傳奇競賽', .99, (430, 988, 150, 30)),), *self.engine.ocr_roi.side_effect]
-        result = self.play(LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
+        result = self.play(*([LEGEND_RACE_HUB]*17), LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
         self.assertIn('dry_run', result.reason)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list[:2]], [(200, 1082), (505, 1003)])
+
+    @patch('maaura.tasks.legend_race.runner.time')
+    def test_mixed_card(self, timer):
+        timer.monotonic.side_effect = [0, 0, 2.5]
+        self.card = None
+        self.engine.ocr_roi.side_effect = [(), (OcrItem('每日挑戰内容', .913, (120, 1068, 160, 28)),),
+            (OcrItem('每日传奇竞赛', .99, (430, 988, 150, 30)),), *self.engine.ocr_roi.side_effect]
+        result = self.play(LEGEND_RACE_HUB, LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
+        self.assertIn('dry_run', result.reason)
+        self.assertEqual(self.engine.tap.call_args_list[0].args, (200, 1082))
+
+    @patch('maaura.tasks.legend_race.runner.time.sleep')
+    def test_card_slides_in(self, sleep):
+        cards = iter([None, None, MatchResult(DAILY_CARD.screen_id, .999, (122, 1064, 250, 32), 1, False)])
+        def match(frame, candidates, *, redline_specs):
+            if candidates == (DAILY_CARD,):
+                self.card = next(cards)
+            return self.match(frame, candidates, redline_specs=redline_specs)
+        self.engine.match.side_effect = match
+        self.engine.ocr_roi.side_effect = [(), (OcrItem('傳奇競賽', .99, (430, 988, 150, 30)),),
+                                           *self.engine.ocr_roi.side_effect]
+        result = self.play(*([LEGEND_RACE_HUB]*3), LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
+        self.assertIn('dry_run', result.reason)
+        self.assertEqual([c.args for c in sleep.call_args_list], [(.15,), (.15,)])
+        self.assertEqual(self.engine.tap.call_args_list[0].args, (201, 1083))
+
+    @patch('maaura.tasks.legend_race.runner.time.sleep')
+    def test_card_transition_redline(self, sleep):
+        self.card = None
+        self.engine.ocr_roi.side_effect = [()]
+        result = self.play(LEGEND_RACE_HUB, COMMON_REFILL_PANEL)
+        self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
+        self.engine.tap.assert_not_called()
 
     def test_card_offsets(self):
         matcher = TemplateMatcher()

@@ -21,7 +21,9 @@ class Tour:
 
     def read(self, roi, *, detect=False):
         items = self.engine.ocr_roi(self.frame, roi, only_rec=not detect)
-        line = normalize_text(''.join(i.text for i in sorted(items, key=lambda i: i.box[0])))
+        raw = ''.join(i.text for i in sorted(items, key=lambda i: i.box[0]))
+        # 时钟图标会被读作①，必须在 NFKC 把它变成数字 1 之前剔除。
+        line = normalize_text(re.sub(r'^\s*①(?=\s*[還还]有)', '', raw))
         if '缩短时间' in normalize_for_match(line).replace('縮', '缩'):
             raise Stop('禁止缩时：' + line, Status.BLOCKED_REDLINE)
         for item in items:
@@ -78,8 +80,8 @@ class Tour:
         done, empty, timers = [], [], []
         for banner, blank, clock in s.SLOTS:
             complete = self.read(banner, detect=True).rstrip('!/') == '巡演完成'
-            vacant = self.read(blank, detect=True) == '請選擇巡演'
-            seconds = parse_remaining_seconds(self.read(clock, detect=True))
+            vacant = self.read(blank) == '請選擇巡演'
+            seconds = parse_remaining_seconds(self.read(clock))
             if complete and not vacant and seconds == 0:
                 done.append(banner)
             elif vacant and not complete and seconds is None:

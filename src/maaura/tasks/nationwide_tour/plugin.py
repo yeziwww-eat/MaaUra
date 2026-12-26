@@ -1,4 +1,4 @@
-from maaura.tasks._base import RiskLevel, ScheduleDecision
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskTier
 from maaura.tasks.nationwide_tour import screens as s
 
 
@@ -6,6 +6,8 @@ class NationwideTourPlugin:
     id, label = 'nationwide_tour', '全国巡演'
     help_text = '零消耗自动领取到期巡演并派发新巡演，按实际结束时刻精准等待；绝不使用 TP 缩短时间'
     verified, risk_level = False, RiskLevel.READ_ONLY
+    tier = TaskTier.STANDARD
+    recovery_mode = RecoveryMode.SESSION_REENTER
 
     def default_settings(self):
         return dict(enabled=False, dry_run=True, venue='auto', auto_claim=True, auto_start=True)

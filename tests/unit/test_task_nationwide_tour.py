@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from maaura.runtime.context import TaskContext
-from maaura.tasks._base import TaskStatus as S
+from maaura.tasks._base import RecoveryMode, TaskStatus as S, TaskTier
 from maaura.tasks.nationwide_tour import NationwideTourPlugin as Plugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import MatchResult
@@ -84,6 +84,16 @@ class TourTests(TestCase):
         self.assertEqual(self.play(hub, reward, BUSY, manual=True, dry_run=False).status, S.WAITING)
         self.assertEqual(self.taps, [(142,612), (360,1170)])
 
+    def test_live_a2(self):
+        hub = {s.HEADER: s.HUB, banner: '巡演完成！', blank: '剩餘時間', clock: '①還有0：00:00',
+               s.SLOTS[1][1]: '請選擇巡演', s.SLOTS[2][1]: '請選擇巡演'}
+        for change in ({banner: ''}, {blank: '請選擇巡演'}, {clock: '1還有0：00:00'}):
+            self.assertEqual(self.play(hub | change, manual=True, dry_run=False).status, S.NEEDS_REVIEW)
+            self.assertFalse(self.taps)
+        reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}
+        self.assertEqual(self.play(hub, reward, BUSY, manual=True, dry_run=False).status, S.WAITING)
+        self.assertEqual(self.taps, [(142, 612), (360, 1170)])
+
     def test_counts(self):
         for change in ({s.SELECTED: '515'}, {s.CAPACITY: ''}, {s.SELECTED: '4'}, {s.TUTORIAL: '繼續'}):
             self.assertEqual(self.play(*PATH, TEAM | change).status, S.NEEDS_REVIEW)
@@ -106,6 +116,8 @@ class TourTests(TestCase):
                                     (365, 1080), (370, 1080), (365, 1080), (350, 1080)])
 
     def test_settings(self):
+        self.assertIs(Plugin.tier, TaskTier.STANDARD)
+        self.assertIs(Plugin.recovery_mode, RecoveryMode.SESSION_REENTER)
         cfg = Plugin().default_settings()
         schema = {f['key']: f['type'] for f in Plugin().settings_schema()}
         self.assertEqual(schema, {k: 'select' if k == 'venue' else 'bool' for k in cfg})

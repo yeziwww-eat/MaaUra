@@ -1,6 +1,9 @@
 import re
+import time
+from dataclasses import replace
 
 from maaura.core.clock import next_game_day_reset, now_local
+from maaura.core.text_norm import normalize_for_match
 from maaura.runtime.race_selector import SelectorStatus, select_best_runner
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.legend_race.plugin import LegendRacePlugin
@@ -44,11 +47,16 @@ def _items(ctx, page, roi):
     return items
 
 
+def _label(text):
+    return normalize_for_match(text).translate(str.maketrans('戰內傳', '战内传'))
+
+
 def _locate(items, roi, labels, *, first=False):
-    hits = [i for i in items if i.score >= .9 and i.text.strip() in labels]
+    labels = tuple(map(_label, labels))
+    hits = [i for i in items if i.score >= .9 and _label(i.text) in labels]
     if not hits or (not first and len(hits) != 1):
         raise _Skip('未找到明确可用目标或按钮')
-    hit = min(hits, key=lambda i: (labels.index(i.text.strip()), i.box[1]))
+    hit = min(hits, key=lambda i: (labels.index(_label(i.text)), i.box[1]))
     x, y, w, h = hit.box
     if not (0 < w and 0 < h and roi[0] <= x < x+w <= roi[0]+roi[2]
             and roi[1] <= y < y+h <= roi[1]+roi[3]):
@@ -56,22 +64,39 @@ def _locate(items, roi, labels, *, first=False):
     return x + w//2, y + h//2
 
 
+def _hub_match(ctx, frame, spec):
+    hit = ctx.engine.match(frame, (spec,), redline_specs=COMMON_REDLINE_SPECS)
+    if hit and hit.is_redline:
+        raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN,
+                                                  (hit.screen_id,), hit.screen_id))
+    return hit
+
+
 def _hub_target(ctx, page):
     # 左下卡片文字跨过旧搜索框下缘，不能只截到字的上半部分。
     roi = (40, 245, 640, 865)
     items = _items(ctx, page, roi)
     labels = ('每日傳奇競賽', '傳奇競賽')
-    if page.match.screen_id == LEGEND_RACE_HUB.screen_id and not any(i.score >= .9 and i.text.strip() in labels for i in items):
-        hit = ctx.engine.match(page.frame, (DAILY_CARD,), redline_specs=COMMON_REDLINE_SPECS)
-        if hit and hit.is_redline:
-            raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN,
-                                                      (hit.screen_id,), hit.screen_id))
+    direct = tuple(map(_label, labels))
+    if page.match.screen_id != LEGEND_RACE_HUB.screen_id or any(i.score >= .9 and _label(i.text) in direct for i in items):
+        return _locate(items, roi, labels), LEGEND_LIST
+    # 顶部标题先于底部卡片到位，不能沿用过渡帧的文字坐标。
+    deadline = time.monotonic() + 2.5
+    while True:
+        hit = _hub_match(ctx, page.frame, DAILY_CARD)
         if hit:
             # 模板右端包含箭头和卡片边缘，取左侧文字中心。
             x, y, _, _ = hit.matched_roi
             return (x + 79, y + 19), LEGEND_CHALLENGE_HUB
-        return _locate(items, roi, ('每日挑戰內容', '每日挑战内容')), LEGEND_CHALLENGE_HUB
-    return _locate(items, roi, labels), LEGEND_LIST
+        if time.monotonic() + .15 > deadline:
+            break
+        ctx.check_cancelled()
+        time.sleep(.15)
+        page = replace(page, frame=ctx.engine.capture(tag='legend_race'))
+    if not _hub_match(ctx, page.frame, LEGEND_RACE_HUB):
+        raise _Skip('无法核实竞赛大厅')
+    items = _items(ctx, page, roi)
+    return _locate(items, roi, ('每日挑戰內容',)), LEGEND_CHALLENGE_HUB
 
 
 def _target(ctx, page, settings, failed):
