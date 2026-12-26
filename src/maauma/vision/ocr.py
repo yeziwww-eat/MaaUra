@@ -35,8 +35,14 @@ class OcrRunner:
         job = self._tasker.post_recognition(JRecognitionType.OCR, params, image)
         wait_job_bounded(job, timeout_s=self._timeout, require_succeeded=False, label='OCR')
         detail = job.get(wait=False)
-        if detail is None:
-            return ()
+        # MaaFw 5.14.3 的 post_recognition 返回 TaskDetail，而非裸 RecognitionDetail。
+        if not hasattr(detail, 'all_results'):
+            for node in getattr(detail, 'nodes', ()):
+                if (recognition := node.recognition) is not None:
+                    detail = recognition
+                    break
+            else:
+                return ()
         items = []
         for result in detail.all_results:
             if text := result.text.strip():

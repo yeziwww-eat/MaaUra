@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
@@ -41,15 +42,34 @@ class VisionTests(unittest.TestCase):
         self.assertIs(self.post.call_args.args[2], self.frame)
         self.assertEqual(self.engine.perf.to_metrics(1, 2), PerfMetrics(1, 2, 0, 0, 1, 1))
 
+    def test_task_detail_first_recognition(self):
+        nodes = [SimpleNamespace(recognition=None)]
+        for text in ('26/100', '99/100'):
+            recognition = SimpleNamespace(all_results=[OcrItem(text, .9, (1, 2, 3, 4))])
+            nodes.append(SimpleNamespace(recognition=recognition))
+        self.result.return_value = SimpleNamespace(nodes=nodes)
+        self.assertEqual(self.engine.read_tp(self.frame), (26, 100))
+        self.result.assert_called_once_with(wait=False)
+        self.post.return_value.wait.assert_not_called()
+
+    def test_empty_task_detail(self):
+        empty = SimpleNamespace(all_results=[])
+        for nodes in ([], [SimpleNamespace(recognition=None)], [SimpleNamespace(recognition=empty)]):
+            with self.subTest(nodes=nodes):
+                self.result.return_value = SimpleNamespace(nodes=nodes)
+                self.assertEqual(self.engine.ocr_roi(self.frame, (1, 1, 10, 10)), ())
+
     def test_resources(self):
         self.result.side_effect = [Mock(all_results=[OcrItem(t, 1, (0, 0, 1, 1))])
-                                   for t in ('量利05:1826/100', '11/100', '3/5', '', '', '')]
+                                   for t in ('量利05:1826/100', '11/100', '3/5', '', '', '')] + [None, object()]
         self.assertEqual(self.engine.read_tp(self.frame), (26, 100))
         self.assertEqual(self.engine.read_rp(self.frame), (3, 5))
         self.assertFalse(self.post.call_args.args[1].only_rec)
         self.assertIsNone(self.engine.read_tp(self.frame))
         self.assertIsNone(self.engine.read_rp(self.frame))
         self.assertEqual(self.engine.perf.roi_ocr_calls, 6)
+        self.assertEqual(self.engine.ocr_roi(self.frame, (1, 1, 10, 10)), ())
+        self.assertEqual(self.engine.fullscreen_ocr_fallback(self.frame, reason='未知弹窗'), ())
 
     def test_reuse_and_dump(self):
         e = self.engine
