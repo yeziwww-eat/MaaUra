@@ -7,7 +7,7 @@ from maaura.core.text_norm import normalize_for_match
 from maaura.runtime.apk_updater import perform_official_apk_update
 from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
-from maaura.runtime.recovery import wait_data_download
+from maaura.runtime.recovery import login_reward_allowed, wait_data_download
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, LOGIN_SKIP, REDLINES
 from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
@@ -135,6 +135,11 @@ def _icon_change(ctx, items, text):
 
 
 def _startup_dialog(ctx, items, text):
+    if (allowed := login_reward_allowed(items, text)) is not None:
+        if not allowed:
+            return None, 'hold'
+        ctx.engine.tap(360, 640, asserted_screen='home.login_reward', allow_danger_band=False)
+        return None, 'advance'
     # 2.30.5 登录促销含购买动词，只允许三锚同帧确认后取消，不能放宽通用购买拦截。
     if (_unique(items, '可購買高級通行證', 340, 400, 380, 430)
             and _unique(items, '取消', 185, 815, 215, 850)

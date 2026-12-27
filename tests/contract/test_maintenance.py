@@ -261,6 +261,33 @@ class ServiceNoticeContract(TestCase):
             perform_hard_recovery(engine, Mock(), **clock)
         engine.tap.assert_not_called()
 
+    def test_recovery_login_reward(self):
+        from maaura.vision.redline import RedlineViolationError
+
+        reward = [OcrItem('寶石', .9945, (300, 700, 60, 28)),
+                  OcrItem('已獲得以上內容', .9361, (271, 894, 175, 28)),
+                  OcrItem('GET!', .97, (325, 1009, 70, 30))]
+        for word in ('', '消耗', '購買', '取消', '確認'):
+            with self.subTest(word=word):
+                engine, waits = Mock(), []
+                engine.capture.side_effect = lambda: engine.tap.called
+                engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame else None
+                engine.read_tp.return_value = engine.read_rp.return_value = None
+                engine.ocr_roi.return_value = []
+                engine.fullscreen_ocr_fallback.return_value = reward + (
+                    [OcrItem(word, .99, (350, 820, 60, 28))] if word else [])
+                clock = dict(sleep_fn=waits.append, monotonic_fn=lambda: sum(waits), home_timeout_s=2)
+                if word in ('消耗', '購買'):
+                    with self.assertRaises(RedlineViolationError):
+                        perform_hard_recovery(engine, Mock(), **clock)
+                else:
+                    self.assertEqual(perform_hard_recovery(engine, Mock(), **clock).ok, not word)
+                if word:
+                    engine.tap.assert_not_called()
+                else:
+                    engine.tap.assert_called_once_with(360, 640, asserted_screen='common.login_reward',
+                                                       allow_danger_band=False)
+
     def test_recovery_date_changed(self):
         from unittest.mock import ANY, call
 

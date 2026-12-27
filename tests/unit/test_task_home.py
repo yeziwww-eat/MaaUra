@@ -200,6 +200,23 @@ class HomeTests(unittest.TestCase):
         self.engine.tap.assert_not_called()
         self.engine.press_key.assert_called_once_with(4)
 
+    def test_login_reward(self):
+        summary = OcrItem('已獲得以上內容', .9361, (271, 894, 175, 28))
+        get = OcrItem('GET!', .97, (325, 1009, 70, 30))
+        frames = [None] * 11 + [HOME]
+        for anchor in (get, OcrItem('登录奖励', .9, (290, 259, 140, 32))):
+            result = self.simulate(frames, ['寶石', summary, anchor])
+            self.assertEqual(result.status, TaskStatus.SUCCESS)
+            self.engine.tap.assert_called_once_with(360, 640, asserted_screen='home.login_reward', allow_danger_band=False)
+        for word in ('消耗', '購買', '取消', '確認', '確定', '刪除', '放棄'):
+            with self.subTest(word=word):
+                self.simulate(frames, ['寶石', summary, get, word, '關閉'])
+                self.engine.tap.assert_not_called()
+        for items in ([get], [summary], [summary, OcrItem('GET', .89, get.box)],
+                      [summary, OcrItem('GET', .99, (325, 949, 70, 30))]):
+            self.simulate(frames, items)
+            self.engine.tap.assert_not_called()
+
     def test_login_dialogs_require_exact_anchors(self):
         notice = [OcrItem('公告', .999, (325, 44, 69, 41)), OcrItem('關閉', .987, (325, 1164, 69, 34))]
         promo = [OcrItem('可購買高級通行證', .999, (234, 396, 251, 36)),
