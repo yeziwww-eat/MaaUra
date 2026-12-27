@@ -12,6 +12,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
     & $csc /nologo /codepage:65001 /target:winexe /optimize+ /reference:System.Windows.Forms.dll "/win32icon:$icon" "/out:$exe" $source
     if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
+    # 若工作区目录带 Low Mandatory Level（例如 DSH 沙箱工作区 ACL），继承到 .exe 会导致 Windows
+    # 以 Low IL 启动子进程，进而被 UIPI 拒绝 Shell_NotifyIconW (error=5) 而静默闪退。
+    & icacls $exe /setintegritylevel Medium | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to set Medium integrity level on MaaUra.exe' }
     $size = (Get-Item -LiteralPath $exe).Length
     if ($size -lt 1024 -or $size -gt 20KB) { throw "Unexpected launcher size: $size" }
     Write-Output "Built MaaUra.exe ($size bytes)"
