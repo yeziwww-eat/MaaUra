@@ -309,6 +309,19 @@ class LegendRaceTests(unittest.TestCase):
                          [(110, 515), (145, 686), (513, 1181), (360, 1080), (361, 1182)])
         self.assertTrue(self.engine.tap.call_args_list[2].kwargs['allow_danger_band'])
 
+    def test_modal_border_noise(self):
+        result = self.modal(entry='[', select=('[', ']', '', '['))
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(self.engine.tap.call_args_list[2].args, (513, 1181))
+
+    def test_modal_unknown_entry(self):
+        self.assertEqual(self.modal(entry='未知').status, TaskStatus.SKIPPED)
+        self.assertEqual(self.engine.tap.call_count, 2)
+
+    def test_modal_select_body_not_ticket_proof(self):
+        self.assertEqual(self.modal(select=('1/1', '')).status, TaskStatus.SKIPPED)
+        self.select.assert_not_called()
+
     def test_modal_expired(self):
         self.assertEqual(self.modal(entry='0/1').status, TaskStatus.SKIPPED)
         self.assertEqual(self.engine.tap.call_count, 2)

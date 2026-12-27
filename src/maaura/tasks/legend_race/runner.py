@@ -41,6 +41,10 @@ def _check_ticket_text(ctx, text):
     return text
 
 
+def _is_blank(text: str) -> bool:
+    return not re.search(r'[\u4e00-\u9fff0-9A-Za-z]', text)
+
+
 def _ticket(ctx, page, *, resumed=False, from_opponent=False, modal=False):
     roi = (360, 210, 340, 50) if page.match.screen_id == LEGEND_LIST.screen_id else (330, 956, 360, 54)
     text = ctx.engine.ocr_roi_text(page.frame, roi, only_rec=True)
@@ -50,17 +54,16 @@ def _ticket(ctx, page, *, resumed=False, from_opponent=False, modal=False):
     text = _check_ticket_text(ctx, text or '')
     if modal:
         top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
-        if top == '1/1' or (not top and not text and from_opponent):
+        if top == '1/1' or (from_opponent and _is_blank(top) and _is_blank(text)):
             return True
-        if top:
-            raise _Skip('选马页顶部免费券无法核验')
+        raise _Skip('选马页顶部免费券无法核验')
     if text == '1/1' or re.fullmatch(r'(?:今日)?剩[餘余](?:次[數数][:：]?1(?:/1)?|[:：]?1/1)', text):
         return True
     # 模态框背后的顶栏已模糊，不能把它当作新的券数证据。
     if from_opponent and page.match.screen_id == LEGEND_ENTRY.screen_id:
-        if not text:
+        if _is_blank(text):
             return False
-    elif not modal:
+    else:
         top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
         if top == '1/1':
             return True
