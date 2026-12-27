@@ -305,6 +305,43 @@ def _item_confirm(ctx, frame):
     return True
 
 
+def _paddock(ctx, frame, playback):
+    # 扣券后可能停在展示页；灰色「觀看結果」带锁，只有右侧绿钮能进入演出。
+    if 'paid_lineup' in playback:
+        return False
+    if 'paddock' in playback:
+        if frame[1145:1200, 230:490, 1].mean() < 185:
+            return False
+        buttons = ctx.engine.ocr_roi(frame, (180, 1090, 540, 155), only_rec=False)
+        _guard(ctx, ' '.join(i.text for i in buttons))
+        if len(buttons) != 1 or buttons[0].text != '參賽！' or not buttons[0].score >= .95:
+            return False
+        pos = _locate(buttons, (300, 1140, 120, 60), ('參賽！',))
+        title = ctx.engine.ocr_roi_text(frame, (210, 65, 370, 48), only_rec=True)
+        badge = ctx.engine.ocr_roi_text(frame, (40, 77, 46, 25), only_rec=True)
+        _guard(ctx, (title or '') + (badge or ''))
+        if not title or _label(title) != _label(playback['paddock']) or badge != 'EX':
+            return False
+        _click(ctx, pos, 'legend_race.paid_lineup')
+        playback['paid_lineup'] = True
+        return True
+    blue, green, red = frame[1145:1200, 380:550, :3].mean(axis=(0, 1))
+    if not (green > 185 and green - blue > 100 and green - red > 30):
+        return False
+    anchors = (((380, 1148, 170, 55), '前往競賽'), ((175, 1148, 155, 55), '觀看結果'),
+               ((32, 1150, 90, 50), '返回'), ((195, 27, 360, 36), r'[\u4e00-\u9fff（）() ]{2,30}HARD'))
+    for roi, pattern in anchors:
+        items = ctx.engine.ocr_roi(frame, roi, only_rec=True)
+        _guard(ctx, ' '.join(i.text for i in items))
+        if len(items) != 1 or not items[0].score >= .95 or not re.fullmatch(pattern, items[0].text):
+            return False
+    if 'pre_lineup' in playback and _label(items[0].text) != _label(playback['pre_lineup']):
+        raise _Skip('展示页赛事与出赛名单不一致')
+    _click(ctx, (464, 1174), 'legend_race.paddock')
+    playback['paddock'] = items[0].text
+    return True
+
+
 def _settlement(ctx, frame, stage, playback):
     def read(roi):
         text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True) or ''
@@ -319,10 +356,11 @@ def _settlement(ctx, frame, stage, playback):
         title = read((135, 25, 510, 36))
         won = title.startswith('恭喜獲勝')
         if not won and not _LOSS.search(title):
-            if 'item_confirmed' not in playback:
+            if 'item_confirmed' not in playback or (stage == 'race' and _paddock(ctx, frame, playback)):
                 return stage
             return _return_from_opponent(ctx, read, stage, playback)
-        buttons = ctx.engine.ocr_roi(frame, (80, 1130, 560, 100), only_rec=False)
+        # 下沿的背景字会被识别成第三个按钮，且拉低「繼續」的置信度。
+        buttons = ctx.engine.ocr_roi(frame, (80, 1140, 560, 70), only_rec=False)
         _guard(ctx, ' '.join(i.text for i in buttons))
         texts = [i.text for i in buttons if i.score >= .9]
         if len(texts) == len(buttons) and (texts == ['名次表', '繼續'] or (not won and texts == ['繼續'])):
@@ -347,6 +385,12 @@ def _return_from_opponent(ctx, read, stage, playback):
             playback.setdefault('outcome', None)
             _click(ctx, (75, 1078), 'legend_race.opponent')
             return 'returning'
+    elif stage == 'reward' and 'sale_cancelled' not in playback and read((240, 387, 240, 52)) == '限時特賣開放':
+        if read((140, 809, 125, 50)) == '取消' and read((410, 805, 215, 55)) == '前往限時特賣':
+            _click(ctx, (200, 834), 'legend_race.sale_cancel')
+            playback['sale_cancelled'] = True
+            # 取消特卖后仍停在原奖励页，须重新核验奖励与继续按钮。
+            return 'victory' if playback['outcome'] == 'WIN' else 'defeat'
     return stage
 
 
@@ -379,9 +423,16 @@ def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='legend_race')
         expected = (LEGEND_LIST, COMMON_HOME) if stage in ('defeat', 'reward', 'returning') else targets
+        if stage == 'reward' and 'item_confirmed' in playback:
+            expected += (LEGEND_CHALLENGE_HUB,)
         hit = _hub_match(ctx, frame, DATE_CHANGED, *expected)
         if hit and hit.screen_id == DATE_CHANGED.screen_id:
             raise _Skip('日期已变更，停止本轮')
+        if stage == 'reward' and hit and hit.screen_id == LEGEND_CHALLENGE_HUB.screen_id:
+            ticket = ctx.engine.ocr_roi_text(frame, (575, 830, 55, 30), only_rec=True)
+            _guard(ctx, ticket or '')
+            if ticket != '0/1':
+                hit = None
         if not hit and playback is None:
             hit = _opponent(ctx, frame) if opponent else _is_resume_dialog(ctx, frame)
             if not hit and LEGEND_LIST in targets:
@@ -562,7 +613,7 @@ def _finish(ctx, page, settings, verified, name, failed, payload, *, resumed, fr
 
 def _complete(ctx, page, name, failed, payload, playback, *, resumed):
     name = payload['resumed_race'] if resumed else name
-    if page.match.screen_id in (LEGEND_LIST.screen_id, COMMON_HOME.screen_id):
+    if page.match.screen_id in (LEGEND_LIST.screen_id, COMMON_HOME.screen_id, LEGEND_CHALLENGE_HUB.screen_id):
         _result(playback['outcome'], name, failed, payload)
         if resumed:
             payload['resumed_win'] = playback['outcome'] == 'WIN'
