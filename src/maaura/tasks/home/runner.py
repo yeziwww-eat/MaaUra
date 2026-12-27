@@ -88,6 +88,17 @@ def _recover(ctx, frame, *, starting):
             return None, action
     if not text or any(word in text for word in ('connecting', 'loading', '下載中', '下载中')):
         return None, 'loading'
+    # 2.30.5 登录促销含购买动词，只允许三锚同帧确认后取消，不能放宽通用购买拦截。
+    if (_unique(items, '可購買高級通行證', 340, 400, 380, 430)
+            and _unique(items, '取消', 185, 815, 215, 850)
+            and _unique(items, '購買', 500, 815, 535, 850)):
+        ctx.engine.tap(200, 832, asserted_screen='home.pass_cancel', allow_danger_band=False)
+        return None, 'advance'
+    # 空白公告的关闭键位于危险带，不能复用通用关闭按钮规则。
+    if (len(items) == 2 and _unique(items, '公告', 345, 50, 375, 80)
+            and _unique(items, '關閉', 345, 1170, 375, 1195)):
+        ctx.engine.tap(360, 1181, asserted_screen='home.blank_notice', allow_danger_band=True)
+        return None, 'advance'
     if any(v in text for v in GEM_SPEND_VERBS):
         return None, 'hold'
     if any(word in text for word in DESKTOP):

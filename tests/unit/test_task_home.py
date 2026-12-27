@@ -163,6 +163,18 @@ class HomeTests(unittest.TestCase):
         self.engine.tap.assert_not_called()
         self.engine.press_key.assert_called_once_with(4)
 
+    def test_login_dialogs_require_exact_anchors(self):
+        notice = [OcrItem('公告', .999, (325, 44, 69, 41)), OcrItem('關閉', .987, (325, 1164, 69, 34))]
+        promo = [OcrItem('可購買高級通行證', .999, (234, 396, 251, 36)),
+                 OcrItem('取消', .999, (162, 814, 76, 36)), OcrItem('購買', .999, (476, 810, 81, 43))]
+        for items, point, screen, danger in ((notice, (360, 1181), 'home.blank_notice', True),
+                                             (promo, (200, 832), 'home.pass_cancel', False)):
+            self.simulate([None] * 11 + [HOME], items)
+            self.engine.tap.assert_called_once_with(*point, asserted_screen=screen, allow_danger_band=danger)
+            for partial in (items[1:], items[:-1], items + ['將使用寶石'], items + [items[-1]]):
+                self.simulate([None] * 11 + [HOME], partial)
+                self.engine.tap.assert_not_called()
+
     def test_race_tab_needs_all_three_anchors(self):
         items = [OcrItem('競賽', .999, (47, 160, 86, 50)), OcrItem('隊伍競技場', .998, (135, 901, 153, 37)),
                  OcrItem('主頁面', .948, (326, 1240, 59, 20))]
