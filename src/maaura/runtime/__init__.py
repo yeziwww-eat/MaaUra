@@ -9,7 +9,14 @@ from maaura.runtime.recovery import RecoveryOutcome
 from maaura.runtime.server_probe import ProbeState, ServerProbeResult, ServerStatusProbe, safe_probe_server
 from maaura.runtime.stats_store import StatsStore, gem_celebration_tier
 
+from maaura.runtime.updater import (
+    UpdateApplyResult, UpdateCheckResult, UpdateError, UpdateIntegrityError, UpdateSecurityError,
+    apply_update_zip, check_for_update, is_newer_version, parse_version, verify_sha256,
+)
+
 __all__ = (
+    'UpdateApplyResult', 'UpdateCheckResult', 'UpdateError', 'UpdateIntegrityError', 'UpdateSecurityError',
+    'apply_update_zip', 'check_for_update', 'is_newer_version', 'parse_version', 'verify_sha256',
     'ProbeState', 'ServerProbeResult', 'ServerStatusProbe', 'safe_probe_server', 'RecoveryOutcome',
     'StatsStore', 'gem_celebration_tier',
     'HardRecoveryResult', 'perform_hard_recovery',
