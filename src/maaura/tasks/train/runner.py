@@ -189,29 +189,52 @@ def _running(ctx, frame, *, menu=False):
     return ((top, middle) if running else ()), (*header, *items, *buttons)
 
 
+def _menu_home_button(items) -> tuple[int, int] | None:
+    # 右侧是「放棄」，即使误读成主页也不能让识别框跨过中线。
+    home = [i for i in items if i.score >= .90 and i.box[0] + i.box[2] <= 360
+            and normalize_for_match(i.text) == '前往主頁面']
+    return _button(home, '前往主頁面') if len(home) == 1 else None
+
+
+def _return_home(ctx, text, items):
+    home = _menu_home_button(items)
+    menu_seen = any(i.score >= .90 and normalize_for_match(i.text) == '选單' for i in items)
+    for point in s.MENU_ICON_POINTS:
+        if home:
+            break
+        if not menu_seen and text:
+            s.tap(ctx, 'train.auto_running', point)
+        deadline = monotonic() + 2.0
+        while monotonic() < deadline:
+            sleep(.20)
+            frame, spec = s.observe(ctx, (COMMON_HOME,))
+            if spec == COMMON_HOME:
+                return True
+            text, items = _running(ctx, frame, menu=True)
+            home = _menu_home_button(items)
+            if home:
+                break
+            # 淡入时标题可能先于按钮出现，后续漏识别也不能再点三横线关闭菜单。
+            menu_seen |= any(i.score >= .90 and normalize_for_match(i.text) == '选單' for i in items)
+        if home or menu_seen or not text:
+            break
+    if not home:
+        return False
+    s.tap(ctx, 'train.auto_menu', home)
+    try:
+        s.wait(ctx, (COMMON_HOME,), timeout=20)
+    except s.Review:
+        return False
+    return True
+
+
 def _background(ctx, text, items, payload):
     rem = next((n for n in map(parse_panel_remaining, text) if n is not None), None)
     delay = rem + 15 if rem and rem > 0 else s.DEFAULT_AUTO_TRAIN_MINUTES * 60
+    # 菜单轮询中途触发红线时，异常出口也必须知道已扣 TP。
     payload['backgrounded'] = False
-    points = iter(s.MENU_ICON_POINTS)
-    for _ in range(len(s.MENU_ICON_POINTS) + 3):
-        home = [i for i in items if normalize_for_match(i.text) == '前往主頁面']
-        if len(home) == 1 and home[0].score >= .90:
-            s.tap(ctx, 'train.auto_menu', _button(home, '前往主頁面'))
-            try:
-                s.wait(ctx, (COMMON_HOME,), timeout=20)
-                payload['backgrounded'] = True
-            except s.Review:
-                break
-            break
-        if text and not home and (point := next(points, None)):
-            s.tap(ctx, 'train.auto_running', point)
-        sleep(.15)
-        frame, spec = s.observe(ctx, (COMMON_HOME,))
-        if spec == COMMON_HOME:
-            payload['backgrounded'] = True
-            break
-        text, items = _running(ctx, frame, menu=True)
+    if _return_home(ctx, text, items):
+        payload['backgrounded'] = True
     reason = '自主训练已启动并放后台' if payload['backgrounded'] else '自主训练已启动（待人工回主页）'
     return TaskResult(Status.WAITING, reason, now_local() + timedelta(seconds=delay),
                       spent_tp=ctx.settings['tp_cost'], payload=payload)

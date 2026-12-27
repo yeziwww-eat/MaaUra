@@ -31,7 +31,8 @@ FINAL = '最後確認開始自主訓練培育'
 URA = {0: ['選擇劇本'], 270: ['URA'], 680: ['新設立！URA 決勝系列賽'], 925: ['劇本一覽', '繼續'], 999: '1/11'}
 ISLAND = {**URA, 270: [], 680: ['歡迎来到 無人鳥 DESIGN YOUR ISLAND 突如其來的無人島計畫。'], 999: '１１ / １１'}
 RUNNING = {0: ['自主訓練中'], 320: [], 925: []}
-MENU = {0: [], 320: ['前往主頁面'], 925: []}
+MENU = [item('選單', 320, 80), OcrItem('前往主頁面', .9929, (155, 541, 146, 32)),
+        OcrItem('放棄', .99, (519, 537, 76, 37))]
 
 
 class Replay:
@@ -395,15 +396,40 @@ class TestTrain(TestCase):
             self.assertEqual(r.reason, '确认后未核实进入自主训练（严禁重试扣 TP）')
             self.assertEqual(self.engine.clicks, [(510, 1180)])
 
+    def menu_clock(self):
+        clock = self.enterContext(patch('maaura.tasks.train.runner.monotonic', return_value=0))
+
+        def advance(seconds):
+            clock.return_value = round(clock.return_value + seconds, 2)
+
+        self.enterContext(patch('maaura.tasks.train.runner.sleep', side_effect=advance))
+
+    def test_menu_fade_in(self):
+        self.menu_clock()
+        r = self.play(FINAL, RUNNING, RUNNING, MENU[:1], MENU, COMMON_HOME,
+                      enabled=True, dry_run=False, allow_unverified=True)
+        self.assertEqual((r.status, r.spent_tp, r.payload['backgrounded']), (Status.WAITING, 15, True))
+        self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225), (228, 557)])
+
+    def test_menu_rejects_right_home_and_remembers_title(self):
+        self.menu_clock()
+        fake = [MENU[0], OcrItem('前往主頁面', .99, (450, 541, 146, 32))]
+        r = self.play(FINAL, RUNNING, fake, *([RUNNING] * 9),
+                      enabled=True, dry_run=False, allow_unverified=True)
+        self.assertEqual((r.status, r.spent_tp, r.payload['backgrounded']), (Status.WAITING, 15, False))
+        self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225)])
+
     def test_manual_background(self):
+        self.menu_clock()
         now = now_local()
         for mark, points in [('！', [(638, 1225)]), ('!', [(638, 1225), (638, 1218)])]:
             with patch('maaura.tasks.train.runner.now_local', return_value=now):
-                r = self.play(FINAL + mark, FINAL, 'Connecting', *([RUNNING] * len(points)), MENU, COMMON_HOME,
+                missed = [RUNNING] * (10 * (len(points) - 1))
+                r = self.play(FINAL + mark, FINAL, 'Connecting', RUNNING, *missed, MENU, COMMON_HOME,
                               enabled=True, dry_run=False, allow_unverified=True)
             self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(minutes=50)))
             self.assertEqual(r.payload, dict(confirm_clicked=True, backgrounded=True, tp_before=50, tp_after=35))
-            self.assertEqual(self.engine.clicks, [(510, 1180), *points, (360, 350)])
+            self.assertEqual(self.engine.clicks, [(510, 1180), *points, (228, 557)])
 
     def test_ura_running_footer(self):
         running = {0: ['自主訓練培育'], 320: [], 925: ['剩餘時間', '自主訓練中.', '還有0:49:35']}
@@ -413,7 +439,7 @@ class TestTrain(TestCase):
                           enabled=True, dry_run=False, allow_unverified=True)
         self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(seconds=2990)))
         self.assertTrue(r.payload['backgrounded'])
-        self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225), (360, 350)])
+        self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225), (228, 557)])
 
     def test_manual_gates(self):
         for enabled, dry in [(False, False), (True, True)]:
@@ -421,9 +447,11 @@ class TestTrain(TestCase):
             self.assertEqual((r.status, r.spent_tp, self.engine.clicks), (Status.SKIPPED, 0, []))
 
     def test_menu_failure_keeps_spend(self):
+        self.menu_clock()
         now = now_local()
         with patch('maaura.tasks.train.runner.now_local', return_value=now):
-            r = self.play(FINAL, {**RUNNING, 320: ['剩餘時間 0：02：03']}, *([RUNNING] * 7),
+            missed = [RUNNING] * (10 * len(s.MENU_ICON_POINTS))
+            r = self.play(FINAL, {**RUNNING, 320: ['剩餘時間 0：02：03']}, *missed,
                           enabled=True, dry_run=False, allow_unverified=True)
         self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(seconds=138)))
         self.assertFalse(r.payload['backgrounded'])
