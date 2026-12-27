@@ -13,6 +13,7 @@ from maaura.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB,
 from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_GACHA,
                                           COMMON_HOME, COMMON_MAINTENANCE)
 from maaura.vision.maintenance import detect_maintenance_or_update
+from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineViolationError,
                                    check_gem_screen, check_spend_guard)
 
@@ -88,6 +89,32 @@ def _recover(ctx, frame, *, starting):
             return None, action
     if not text or any(word in text for word in ('connecting', 'loading', '下載中', '下载中')):
         return None, 'loading'
+    if dialog := _startup_dialog(ctx, items, text):
+        return dialog
+    return _navigate(ctx, frame, items, text, starting)
+
+
+ICON_CHARS = str.maketrans('後遊戲圖', '后游戏图')
+
+
+def _icon_change(ctx, items, text):
+    if any(word in text for word in (*GEM_SPEND_VERBS, '宝石', '购买', '道具', '刪除', '删除', '取消')):
+        return None, 'hold'
+    # 通用归一化未覆盖「後、遊戲、圖」，仅在本弹窗兼容繁简混排。
+    labels = [OcrItem(normalize_for_match(i.text).translate(ICON_CHARS), i.score, i.box) for i in items]
+    buttons = [i for i in labels if i.text == '确认']
+    if not (_unique(labels, '更换app图示', 340, 315, 380, 345)
+            and any('确认更换后将关闭游戏' in i.text and i.score >= .9 and 825 <= i.box[1] <= 845 for i in labels)
+            and len(buttons) == 1 and _unique(buttons, '确认', 345, 900, 375, 935)):
+        return None, 'hold'
+    x, y, w, h = buttons[0].box
+    if not (0 <= x < x+w <= 720 and 0 <= y < y+h <= DANGER_Y_MIN):
+        return None, 'hold'
+    ctx.engine.tap(x+w//2, y+h//2, asserted_screen='home.icon_change', allow_danger_band=False)
+    return None, 'icon_change'
+
+
+def _startup_dialog(ctx, items, text):
     # 2.30.5 登录促销含购买动词，只允许三锚同帧确认后取消，不能放宽通用购买拦截。
     if (_unique(items, '可購買高級通行證', 340, 400, 380, 430)
             and _unique(items, '取消', 185, 815, 215, 850)
@@ -99,6 +126,11 @@ def _recover(ctx, frame, *, starting):
             and _unique(items, '關閉', 345, 1170, 375, 1195)):
         ctx.engine.tap(360, 1181, asserted_screen='home.blank_notice', allow_danger_band=True)
         return None, 'advance'
+    if '更换app图示' in text.translate(ICON_CHARS) or '确认更换后将关闭游戏' in text.translate(ICON_CHARS):
+        return _icon_change(ctx, items, text)
+
+
+def _navigate(ctx, frame, items, text, starting):
     if any(v in text for v in GEM_SPEND_VERBS):
         return None, 'hold'
     if any(word in text for word in DESKTOP):
@@ -212,6 +244,11 @@ def _recover_unknown(ctx, frame, starting, sleep_fn, monotonic_fn):
     reason, action = _recover(ctx, frame, starting=starting)
     if reason:
         return action, (TaskStatus.BLOCKED_REDLINE, reason)
+    if action == 'icon_change':
+        # Android 切换 ActivityAlias 后异步关闭游戏，避免在旧窗口重复确认。
+        for _ in range(10):
+            ctx.check_cancelled()
+            sleep_fn(.25)
     if action in PROGRESS:
         return action, _wait_progress(ctx, action, sleep_fn, monotonic_fn)
     return action, None
@@ -272,6 +309,10 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                     action, result = _recover_unknown(ctx, frame, loading or launched, sleep_fn, monotonic_fn)
                     if result:
                         return _finish(ctx, started, *result)
+                    if action == 'icon_change':
+                        launched = loading = inspected = False
+                        stagnant = unknown = 0
+                        continue
                     if action in PROGRESS:
                         inspected, stagnant, unknown = False, 0, 0
                     loading = action in ('desktop', 'loading', 'advance', *PROGRESS)

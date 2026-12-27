@@ -78,6 +78,18 @@ class VisionTests(unittest.TestCase):
                       (('1', 50), ('-2', 300)), (('1', 50), ('5/5', 300))):
             self.assertIsNone(read(*boxes))
 
+    def test_gold_separator_requires_narrow_confirmation(self):
+        wide = SimpleNamespace(all_results=[OcrItem('38.955.280', .96, (44, 16, 104, 20)),
+                                            OcrItem('77,316', .97, (255, 15, 66, 25))])
+        for text, score, expected in [('38,955,280', .97, (38955280, 77316)), ('38,955,280', .84, None),
+                                      ('38,955,260', .97, None), ('38.955.280', .97, None)]:
+            narrow = SimpleNamespace(all_results=[OcrItem(text, score, (0, 0, 116, 26))])
+            self.result.side_effect = [wide, narrow]
+            self.assertEqual(self.engine.read_gold_gems(self.frame), expected)
+            _, params, crop = self.post.call_args.args
+            self.assertTrue(params.only_rec)
+            self.assertEqual(crop.shape, (26, 116, 3))
+
     def test_gold_icon_noise_and_low_confidence(self):
         icon = OcrItem('0', .18, (0, 16, 10, 24))
         gems = OcrItem('76,986', .99, (255, 5, 80, 20))

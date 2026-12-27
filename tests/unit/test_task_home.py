@@ -251,6 +251,26 @@ class HomeTests(unittest.TestCase):
         engine.start_app.assert_called_once_with('test.app')
         sleep.assert_called_once_with(.5)
 
+    ICON = [OcrItem('更換App圖示', .983966, (260, 308, 197, 45)),
+            OcrItem('確認更換後將關閉遊戲！', .983421, (260, 834, 228, 23)),
+            OcrItem('確認', .999745, (321, 900, 77, 34))]
+
+    def test_icon_change_relaunch(self):
+        frames = [0]*11 + [1]*5 + [0]*11 + [HOME]
+        result = self.simulate(frames, {0: ['系統應用'], 1: self.ICON}, auto_launch=True, max_steps=len(frames))
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(self.engine.start_app.call_args_list, [call(DEFAULT_PACKAGE_NAME)]*2)
+        self.engine.tap.assert_called_once_with(359, 917, asserted_screen='home.icon_change', allow_danger_band=False)
+        self.engine.press_key.assert_not_called()
+
+    def test_icon_change_rejects_unsafe_dialog(self):
+        missing = [self.ICON[:n] + self.ICON[n+1:] for n in range(3)]
+        for lines in missing + [self.ICON + [extra] for extra in ('寶石', '刪除', '道具', '購買', '確認')]:
+            with self.subTest(lines=lines):
+                self.simulate([0]*11, lines, max_steps=11)
+                self.engine.tap.assert_not_called()
+                self.engine.press_key.assert_not_called()
+
     def test_cold_start(self):
         frames = [0] * 11 + [1] * 6 + [2] * 6 + ['home.login_skip', HOME]
         result = self.simulate(frames, {0: ['系統應用'], 1: ['Loading'], 2: ['Tap To Start']})
