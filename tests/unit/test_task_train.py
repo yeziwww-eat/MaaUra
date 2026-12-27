@@ -53,6 +53,8 @@ class Replay:
         # 连续主页模拟静止残影，其余帧模拟页面或选中状态变化。
         shade = 0 if self.screen == COMMON_HOME else self.perf.captures * 8 % 255
         frame = np.full((1280, 720, 3), shade, np.uint8)
+        if self.screen == s.TRAIN_END:
+            frame[1056:1076, 95:320] = (224, 207, 57)
         if isinstance(self.screen, list):
             for i in self.screen:
                 if i.text == '持有SP':
@@ -81,6 +83,8 @@ class Replay:
 
     def ocr_roi(self, frame, roi, *, only_rec):
         self.perf.roi_ocr_calls += 1
+        if only_rec and roi == (476, 1164, 84, 36):
+            return (OcrItem('決定', .999313, roi),)
         if roi == s.SKILL_PT_ROI:
             return (item('現有技能Pt', 300, 432), item(str(self.screen[2]), 550, 432), item('80', 550, 500))
         if roi == (20, 963, 160, 53):
@@ -479,7 +483,7 @@ class TestTrain(TestCase):
     def test_settlement(self):
         p = (s.SKILL_PAGE, 20, 600, (615,), '升序', '省略說明OFF')
         reward = [item('新增粉絲', 200, 400), item('+12,345', 450, 400), item('玩家經驗值＋1,234', 200, 600)]
-        r = self.play((s.TRAIN_PANEL, '0:00:00'), s.TRAIN_HISTORY, s.TRAIN_END, p, p, p, p, p,
+        r = self.play((s.TRAIN_PANEL, '0:00:00'), s.TRAIN_HISTORY, (s.TRAIN_END,), s.TRAIN_END, p, p, p, p, p,
                       '確定', '關閉', (s.SKILL_PAGE, 40, 107, (615,), '', ''), '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
                       (s.TRAIN_EVO, 300, 600), (s.TRAIN_EVO, 600), s.TRAIN_EVO, [item('確認', 517, 773)],
                       (s.TRAIN_AWAKEN, 400, 700), (s.TRAIN_AWAKEN, 400), (s.TRAIN_AWAKEN, 400),
@@ -488,7 +492,7 @@ class TestTrain(TestCase):
         self.assertEqual((r.status, r.payload['score'], r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 12345, 0))
         self.assertEqual(r.payload, dict(score=12345, fans=12345, exp=1234, remaining_skill_pt=107))
         self.assertEqual(self.engine.swipes[0], ((360, 580, 360, 920, 400), s.SKILL_PAGE.screen_id))
-        self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (230, 1100),
+        self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (207, 1063),
                          (644, 996), (100, 989), (652, 615), (378, 1078), (516, 1180), (359, 833), (80, 1169),
                          (517, 833), (510, 1100), (527, 783), (70, 300), (70, 600), (520, 1175), (527, 783),
                          (70, 700), (520, 1175), (70, 500), (520, 1175), (70, 600), (520, 1175), (362, 1175)])
@@ -506,7 +510,7 @@ class TestTrain(TestCase):
         self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 159))
         self.assertEqual(self.engine.swipes, [((360, 580, 360, 920, 400), p.screen_id)] +
                          [((360, 900, 360, 620, 750), p.screen_id)] * 6)
-        self.assertEqual(self.engine.clicks, [(230, 1100), (652, 615), (652, 815), s.DECIDE, s.OK, s.OK,
+        self.assertEqual(self.engine.clicks, [(207, 1063), (652, 615), (652, 815), s.DECIDE, s.OK, s.OK,
                                               s.CLOSE, s.BACK, (510, 1100), (527, 783), (362, 1175)])
 
     def test_skill_two_pass_limit(self):
@@ -538,11 +542,19 @@ class TestTrain(TestCase):
         reward = [item('獲得報酬', 176, 12), item('累計粉絲數', 45, 427),
                   item('186,639,572人(+488,932人)', 45, 485), item('繼續', 350, 1160)]
         with patch('maaura.tasks.train.skill_buy.sleep'), patch('maaura.tasks.train.runner.sleep'):
-            r = self.play(s.TRAIN_END, '結束', dialog, dialog, [tap], animation, s.TRAIN_RANK,
+            r = self.play(s.TRAIN_END, '結束', dialog, dialog, [tap], animation, animation, *([[]] * 13), s.TRAIN_RANK,
                           *([[]] * 15), reward, *([[]] * 13), COMMON_HOME, buy_skills=False)
         self.assertEqual((r.status, r.payload['fans'], r.payload['exp']), (Status.SUCCESS, 488932, None))
         self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (488, 1172), (360, 640),
                                              (362, 1175), (360, 1170)])
+
+    def test_resume_evolution_rechecks_dim_button_once(self):
+        dialog = [item('確認技能進化', 267, 51), item('確定要讓技能照此進化嗎？', 217, 1060),
+                  OcrItem('決定', .687056, (478, 1162, 78, 38))]
+        with patch('maaura.tasks.train.skill_buy.sleep'), patch('maaura.tasks.train.runner.sleep'):
+            r = self.play(dialog, dialog, dialog, s.TRAIN_RANK, COMMON_HOME)
+        self.assertEqual((r.status, r.spent_tp), (Status.SUCCESS, 0))
+        self.assertEqual(self.engine.clicks, [(518, 1182), (362, 1175)])
 
     def test_grade_without_evolution(self):
         grade = [item('培育等級', 169, 7), item('評價分數', 196, 621), item('10,527', 346, 618),
@@ -550,6 +562,9 @@ class TestTrain(TestCase):
         r = self.play(s.TRAIN_END, '結束', grade, s.TRAIN_RANK, COMMON_HOME, buy_skills=False)
         self.assertEqual((r.status, r.payload['score'], r.spent_tp), (Status.SUCCESS, 10527, 0))
         self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (360, 1178), (362, 1175)])
+        r = self.play(grade, s.TRAIN_RANK, COMMON_HOME)
+        self.assertEqual((r.status, r.payload['score'], r.spent_tp), (Status.SUCCESS, 10527, 0))
+        self.assertEqual(self.engine.clicks, [(360, 1178), (362, 1175)])
 
     def test_factor_and_reward(self):
         factor = [item('因子獲得', 200, 80), item('再次獲得', 160, 1168), item('確定', 502, 1168)]
@@ -576,6 +591,11 @@ class TestTrain(TestCase):
         self.assertEqual(self.engine.clicks, [(362, 1175), (512, 1178)])
         self.assertEqual(self.play(s.TRAIN_RANK, [*f, item('消耗TP', 420, 790)]).status, Status.NEEDS_REVIEW)
         self.assertEqual(self.engine.clicks, [(362, 1175)])
+        event = [f[0], f[1], OcrItem('TP 消耗0', .910424, (154, 1185, 103, 21)), f[3]]
+        self.assertEqual(self.play(event, COMMON_HOME).status, Status.SUCCESS)
+        self.assertEqual(self.engine.clicks, [(512, 1178)])
+        self.assertEqual(self.play([*event, item('TP 消耗0', 454, 1185)]).status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.engine.clicks, [])
 
     def test_island_factor_full_height_confirmation(self):
         dialog = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050),

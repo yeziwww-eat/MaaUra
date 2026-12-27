@@ -192,10 +192,32 @@ def _option(ctx, frame, spec, selected):
         return x, cy
 
 
+def _confirm_evolution(ctx, frame, text, items):
+    if '确定要讓技能照此進化嗎' not in text or any(w in text for w in ('tp', '消耗', '使用', '花费')):
+        return False
+    buttons = [i for i in items if i.text == '決定' and 445 <= i.box[0] <= 530 and 1140 <= i.box[1] <= 1190]
+    if len(buttons) != 1:
+        return False
+    button = buttons[0]
+    if button.score < .9:
+        # 绿底白字检测框实测仅 0.687，固定内框单行复读 0.999；不降低危险带阈值。
+        checks = ctx.engine.ocr_roi(frame, (476, 1164, 84, 36), only_rec=True)
+        if len(checks) != 1 or checks[0].text != '決定' or checks[0].score < .9:
+            return False
+        button = checks[0]
+    x, y, w, h = button.box
+    s.tap(ctx, 'train.evo_confirm', (x+w//2, y+h//2))
+    return True
+
+
 def resolve_evolutions(ctx):
     last, selected, decided = None, [], False
     confirmed = False
-    for _ in range(16):
+    # 无人岛 TAP 后的「培育完畢」动画实测跨过第 16 帧，仅此时追加一次等待预算。
+    animated = False
+    for step in range(32):
+        if step >= 16 and not animated:
+            break
         frame, spec = s.observe(ctx, (s.TRAIN_EVO, s.TRAIN_AWAKEN, s.TRAIN_RANK))
         if spec == s.TRAIN_RANK:
             return frame, spec
@@ -210,17 +232,13 @@ def resolve_evolutions(ctx):
             if (any(i.score >= .9 and i.text == '技能進化！' and 800 <= i.box[1] <= 890 for i in items)
                     and any(i.score >= .9 and i.text == 'TAP' and 300 <= i.box[0] <= 340
                             and 1160 <= i.box[1] <= 1205 for i in items)):
-                s.tap(ctx, 'train.evo_animation', (360, 640))
+                if not animated:
+                    s.tap(ctx, 'train.evo_animation', (360, 640))
+                    animated = True
                 sleep(.2)
                 continue
             if any(i.score >= .9 and i.text == '確認技能進化' and i.box[1] < 90 for i in items):
-                buttons = [i for i in items if i.score >= .9 and i.text == '決定'
-                           and 445 <= i.box[0] <= 530 and 1140 <= i.box[1] <= 1190]
-                if not confirmed and len(buttons) == 1 and '确定要讓技能照此進化嗎' in text and not any(
-                        word in text for word in ('tp', '消耗', '使用', '花费')):
-                    x, y, w, h = buttons[0].box
-                    s.tap(ctx, 'train.evo_confirm', (x+w//2, y+h//2))
-                    confirmed = True
+                confirmed = confirmed or _confirm_evolution(ctx, frame, text, items)
                 sleep(.2)
                 continue
             buttons = [i for i in items if normalize_for_match(i.text) in ('确认', '決定', '确定')

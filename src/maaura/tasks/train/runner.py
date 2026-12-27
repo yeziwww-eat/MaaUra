@@ -12,7 +12,7 @@ from maaura.tasks.train.guards import (is_hall_of_fame_limit_dialog, is_rental_a
 from maaura.tasks.train.scenarios import LATEST_SCENARIO_ID, choose_carousel_direction, matches_scenario as _matches_scenario
 from maaura.tasks.train.skill_buy import buy_skills, resolve_evolutions
 from maaura.vision.common_screens import COMMON_HOME
-from maaura.vision.matcher import frame_diff_score
+from maaura.vision.matcher import color_ratio_in_roi, frame_diff_score
 from maaura.tasks.train.hall_retire import handle_limit
 from maaura.vision.redline import RedlineViolationError
 
@@ -68,14 +68,28 @@ def _gain(items, labels):
     return None
 
 
+def _enter_skills(ctx, frame):
+    # 履历切场时标题先于底部按钮出现；旧落点压在 Pt 数字下缘，可能吞点。
+    deadline = monotonic() + 8
+    spec = s.TRAIN_END
+    while monotonic() < deadline:
+        if spec == s.TRAIN_END and color_ratio_in_roi(
+                frame, (95, 1056, 225, 20), lambda b, g, r: (b > 175) & (g > 150) & (g-r > 65)) > .65:
+            s.tap(ctx, spec, (207, 1063))
+            return
+        sleep(.12)
+        frame, spec = s.observe(ctx, (s.TRAIN_END,))
+    raise s.Review('培育结束确认页技能按钮未就绪')
+
+
 def _settle(ctx, spec, frame=None):
     fans = exp = remaining_pt = None
     if spec == s.TRAIN_HISTORY:
         s.tap(ctx, spec, (360, 1178))
-        _, spec = s.wait(ctx, (s.TRAIN_END,))
+        frame, spec = s.wait(ctx, (s.TRAIN_END,))
     if spec == s.TRAIN_END:
         if ctx.settings['buy_skills']:
-            s.tap(ctx, spec, (230, 1100))
+            _enter_skills(ctx, frame)
             remaining_pt = buy_skills(ctx)
         s.tap(ctx, spec, (510, 1100))
         s.wait(ctx, word='結束', roi=(405, 730, 230, 110))
@@ -131,7 +145,7 @@ def _result_action(spec, text, items):
         # 只排除完全落在左键内的费用行，其他区域出现消耗仍拦截。
         other = ''.join(i.text for i in items if not (
             70 <= i.box[0] and i.box[0]+i.box[2] <= 342 and 1178 <= i.box[1] < 1215
-            and normalize_for_match(i.text) == 'tp消耗30'))
+            and normalize_for_match(i.text) in ('tp消耗30', 'tp消耗0')))
         if not any(t in normalize_for_match(other) for t in ('tp', '消耗', '使用', '花费')):
             return 'train.factor', (512, 1178)
     if '确定要再次获得' in text or ('tp' in text and any(t in text for t in ('消耗', '使用', '花费'))):
@@ -366,6 +380,11 @@ def _start(ctx, payload):
             s.tap(ctx, 'train.rental', s.RENTAL_CANCEL)
             return TaskResult(Status.SKIPPED, '已取消租借')
         header, _ = s.read(ctx, frame, (0, 0, 720, 210))
+        if spec is None and '培育等級' in header and s.is_grade(s.settlement(ctx, frame)[1]):
+            return _settle(ctx, None, frame)
+        if spec is None and '确认技能進化' in header:
+            frame, spec = resolve_evolutions(ctx)
+            return _settle(ctx, spec, frame)
         if ctx.settings['dry_run'] and ctx.settings['hall_limit_policy'] == 'auto' and '殿堂赛馬娘一覽' in header:
             return handle_limit(ctx, frame, items, payload, rehearse=True)
         if spec is None and '赛馬娘詳情' in header and '培育資訊' in text and (
