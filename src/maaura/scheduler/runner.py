@@ -2,17 +2,19 @@ import logging
 from dataclasses import replace
 from threading import Event, Lock, Thread, current_thread
 from uuid import uuid4
-from maaura.core.clock import now_local
+from maaura.core.clock import game_day_key, now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.core.device_lease import DeviceLease
 from maaura.runtime.context import TaskContext
-from maaura.runtime.recovery import TaskCancelledError, perform_hard_recovery, probe_baseline
+from maaura.runtime.recovery import HardRecoveryResult, TaskCancelledError, perform_hard_recovery, probe_baseline
 from maaura.runtime.server_probe import ProbeState, ServerStatusProbe, safe_probe_server
 from maaura.scheduler.models import TaskRuntimeState
 from maaura.scheduler.policy import (HARD_RECOVERY_MAX_GLOBAL, HARD_RECOVERY_MAX_PER_TASK, PAUSED,
                                      clear_maintenance, compute_next_state, enter_or_advance_maintenance,
-                                     pick_next_due_task, prune_recovery_timestamps, record_hard_recovery, refusal)
-from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_MAINTENANCE
+                                     needs_daily_reset_restart, pick_next_due_task, pre_reset_quiet_until,
+                                     prune_recovery_timestamps, record_hard_recovery, refusal)
+from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS
+from maaura.vision.frame_buffer import FrameRingBuffer
 from maaura.vision.maintenance import detect_maintenance_or_update
 from maaura.scheduler.store import SchedulerStore
 from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus, TaskTier, get_plugin_tier, get_recovery_mode
@@ -55,6 +57,7 @@ class SchedulerRunner:
         self.on_event, self.notifier = on_event, notifier
         self._serial, self._control, self._stop = Lock(), Lock(), Event()
         self._thread, self._delay = None, 1
+        self._daily_restart_retries: dict[str, int] = {}
         self._recover, self._current, self._cancel = hard_recovery_fn, None, None
 
     @property
@@ -179,6 +182,62 @@ class SchedulerRunner:
                 self._wake.set()
             return _maintenance_snapshot(cfg)
 
+    def _daily_recovery(self, engine, cancel):
+        recover = self._recover or perform_hard_recovery
+        buffer = engine.frame_buffer if hasattr(engine, 'frame_buffer') else None
+        previous = buffer.latest() if isinstance(buffer, FrameRingBuffer) else None
+        outcome = recover(engine, self.ledger, cancel_event=cancel)
+        # 续接弹窗也可能恢复成功，只读本次恢复新增且确认为主页的缓存帧。
+        if (outcome.ok and not cancel.is_set() and isinstance(buffer, FrameRingBuffer)
+                and hasattr(engine, 'read_gold_gems') and (latest := buffer.latest()) and latest is not previous):
+            hit = engine.match(latest.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS)
+            if hit and hit.is_redline:
+                return HardRecoveryResult(False, hit.screen_id, status=TaskStatus.BLOCKED_REDLINE)
+            if hit and hit.screen_id == COMMON_HOME.screen_id:
+                assets = engine.read_gold_gems(latest.frame)
+                if assets is not None:
+                    self.ledger.observe_assets(gold=assets[0], gems=assets[1])
+        return outcome
+
+    def _run_daily_reset_restart(self, cfg, at):
+        day = game_day_key(at)
+        with DeviceLease('scheduler', runtime_root=self.store.runtime_root, task_id='daily_reset'):
+            cancel = Event()
+            with self._control:
+                self._current, self._cancel = 'daily_reset', cancel
+            try:
+                ctx = self.context_factory('daily_reset', {}, TaskRuntimeState())
+                outcome = self._daily_recovery(ctx.engine, cancel)
+            except RedlineViolationError as exc:
+                outcome = HardRecoveryResult(False, str(exc), status=TaskStatus.BLOCKED_REDLINE)
+            except (DeviceConnectionError, JobTimeoutError, TaskCancelledError, OSError) as exc:
+                outcome = HardRecoveryResult(False, str(exc))
+            finally:
+                with self._control:
+                    self._current = self._cancel = None
+        if outcome.status == TaskStatus.MAINTENANCE:
+            return self._advance_maintenance(cfg, at, outcome.reason)
+        if outcome.status == TaskStatus.APP_UPDATE_REQUIRED:
+            return self._halt_for_app_update(cfg, 'daily_reset', outcome.reason)
+        if outcome.status == TaskStatus.BLOCKED_REDLINE:
+            cfg.enabled = False
+            self._stop.set()
+            self._alert(cfg, 'daily_reset', 'error', outcome.reason)
+            return
+        if not outcome.ok:
+            retries = self._daily_restart_retries.get(day, 0)
+            logging.warning('跨日重启 %s 第 %d 次失败：%s', day, retries + 1, outcome.reason)
+            if retries < 2:
+                self._daily_restart_retries = {day: retries + 1}
+                self._delay = 30
+                return
+        self._daily_restart_retries.clear()
+        cfg.last_daily_restart_day, cfg.wake_at = day, None
+        self.store.save(cfg)
+        self._delay = 0.1
+        if outcome.ok:
+            self._emit('daily_reset_completed', {'day': day}, False)
+
     def tick_once(self, now=None):
         with self._serial:
             cfg, at = self.store.load(), now or now_local()
@@ -190,6 +249,17 @@ class SchedulerRunner:
                     self._delay = (cfg.maintenance_next_probe - at).total_seconds()
                     return
                 return self._probe_maintenance(cfg, at)
+            if cfg.enabled and cfg.daily_reset_restart:
+                if not cfg.last_daily_restart_day:
+                    cfg.last_daily_restart_day = game_day_key(at)
+                    self.store.save(cfg)
+                if resume_at := pre_reset_quiet_until(at):
+                    cfg.wake_at = resume_at
+                    self.store.save(cfg)
+                    self._delay = (resume_at - at).total_seconds()
+                    return
+                if needs_daily_reset_restart(cfg, at):
+                    return self._run_daily_reset_restart(cfg, at)
             states = {k: s.for_day(at) for k, s in cfg.task_states.items()}
             changed = states != cfg.task_states
             cfg.task_states = states

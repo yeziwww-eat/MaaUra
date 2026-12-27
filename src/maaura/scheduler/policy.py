@@ -1,13 +1,27 @@
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from typing import NamedTuple
-from maaura.core.clock import next_game_day_reset
+from maaura.core.clock import game_day_key, next_game_day_reset
 from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
 from maaura.tasks._base import RiskLevel, TaskPlugin, TaskResult, TaskStatus, TaskTier, get_plugin_tier
 
 PAUSED = (TaskStatus.BLOCKED_REDLINE, TaskStatus.NEEDS_REVIEW, TaskStatus.APP_UPDATE_REQUIRED)
 MAINTENANCE_INITIAL_BACKOFF_S = 300
 MAINTENANCE_MAX_BACKOFF_S = 1800
+PRE_RESET_QUIET_S = 120
+POST_RESET_GRACE_S = 5
+
+
+def pre_reset_quiet_until(now: datetime) -> datetime | None:
+    reset_at = next_game_day_reset(now)
+    if 0 < (reset_at - now).total_seconds() <= PRE_RESET_QUIET_S:
+        return reset_at + timedelta(seconds=POST_RESET_GRACE_S)
+    return None
+
+
+def needs_daily_reset_restart(config: SchedulerConfig, now: datetime) -> bool:
+    return (config.enabled and config.daily_reset_restart and not config.maintenance_mode
+            and bool(config.last_daily_restart_day) and config.last_daily_restart_day != game_day_key(now))
 
 
 def next_maintenance_backoff(attempt: int) -> int:

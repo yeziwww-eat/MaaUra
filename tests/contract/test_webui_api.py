@@ -47,6 +47,21 @@ class Contract(unittest.TestCase):
             self.assertEqual(response.status, code)
             return json.load(response)
 
+    def test_daily_reset_settings(self):
+        path = '/api/scheduler'
+        initial = self.request('/api/state')['scheduler']
+        self.assertIs(initial['daily_reset_restart'], True)
+        self.assertEqual(initial['last_daily_restart_day'], '')
+        settings = dict(daily_reset_restart=False, last_daily_restart_day='2024-02-29')
+        self.assertEqual(self.request(path, settings), settings)
+        for invalid in (dict(daily_reset_restart=1), dict(last_daily_restart_day='2025-02-29'),
+                        dict(last_daily_restart_day='20240229'), dict(last_daily_restart_day=None)):
+            self.request(path, invalid, 400)
+        saved = self.request('/api/state')['scheduler']
+        self.assertIs(saved['daily_reset_restart'], False)
+        self.assertEqual(saved['last_daily_restart_day'], '2024-02-29')
+        self.request(path, dict(daily_reset_restart=True, last_daily_restart_day=''))
+
     def test_device_config(self):
         path = '/api/device/config'
         self.assertIsNone(self.request(path))

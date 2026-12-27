@@ -43,3 +43,5 @@ class SchedulerConfig:
     maintenance_backoff_s: int = 300
     maintenance_next_probe: datetime | None = None
     maintenance_since: datetime | None = None
+    daily_reset_restart: bool = True
+    last_daily_restart_day: str = ''

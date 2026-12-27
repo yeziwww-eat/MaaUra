@@ -74,6 +74,7 @@ class WebApi:
     def state(self):
         cfg = self.view.load()
         scheduler = dict(enabled=cfg.enabled, poll_interval_s=cfg.poll_interval_s, wake_at=cfg.wake_at,
+                         daily_reset_restart=cfg.daily_reset_restart, last_daily_restart_day=cfg.last_daily_restart_day,
                          notify_enabled=cfg.notify_enabled, running=self.runner.is_running,
                          close_action=cfg.close_action, confirm_on_exit=cfg.confirm_on_exit,
                          maintenance_mode=cfg.maintenance_mode, maintenance_reason=cfg.maintenance_reason,
@@ -140,7 +141,7 @@ class WebApi:
                 return self.changed(result)
             if path == '/api/scheduler':
                 check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int,
-                      close_action=str, confirm_on_exit=bool)
+                      daily_reset_restart=bool, last_daily_restart_day=str, close_action=str, confirm_on_exit=bool)
                 if 'close_action' in body and body['close_action'] not in ('exit', 'tray'):
                     raise ValueError(f"close_action={body['close_action']!r} 应为 exit 或 tray")
                 if 'poll_interval_s' in body and not 1 <= body['poll_interval_s'] <= 86400:

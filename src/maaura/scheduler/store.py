@@ -1,3 +1,4 @@
+from datetime import date
 from dataclasses import asdict
 from maaura.core.atomic_io import read_json_with_backup, write_json_atomic
 from maaura.core.clock import format_iso, parse_iso
@@ -10,7 +11,18 @@ from maaura.tasks.registry import list_plugins
 _CONFIG_DATES = ('wake_at', 'maintenance_next_probe', 'maintenance_since')
 
 
-def _validate_maintenance(cfg):
+def _validate_config(cfg):
+    for name, default in asdict(SchedulerConfig()).items():
+        value = getattr(cfg, name)
+        if default is not None and type(value) is not type(default):
+            raise ValueError(f'{name}={value!r} 应为 {type(default).__name__}')
+    day = cfg.last_daily_restart_day
+    if day:
+        try:
+            if date.fromisoformat(day).isoformat() != day:
+                raise ValueError(day)
+        except ValueError as exc:
+            raise ValueError(f'last_daily_restart_day={day!r} 应为空串或合法 YYYY-MM-DD') from exc
     if type(cfg.maintenance_attempts) is not int or cfg.maintenance_attempts < 0:
         raise ValueError(f'{cfg.maintenance_attempts=} 应为非负整数')
     delay = cfg.maintenance_backoff_s
@@ -39,11 +51,7 @@ class SchedulerStore:
             raise ValueError(f'scheduler={raw!r} 应为对象')
         archive = raw.pop('_orphaned', {})
         cfg = SchedulerConfig(**_dates(raw, parse_iso, *_CONFIG_DATES), orphaned=archive)
-        _validate_maintenance(cfg)
-        for name, default in asdict(SchedulerConfig()).items():
-            value = getattr(cfg, name)
-            if default is not None and type(value) is not type(default):
-                raise ValueError(f'{name}={value!r} 应为 {type(default).__name__}')
+        _validate_config(cfg)
         if cfg.close_action not in ('exit', 'tray'):
             raise ValueError(f'close_action={cfg.close_action!r} 应为 exit 或 tray')
         if cfg.schema_version != 1 or not 1 <= cfg.poll_interval_s <= 86400:
@@ -74,7 +82,7 @@ class SchedulerStore:
         return cfg
 
     def save(self, config: SchedulerConfig, *, keep_backup=True):
-        _validate_maintenance(config)
+        _validate_config(config)
         raw = _dates(asdict(config), format_iso, *_CONFIG_DATES)
         raw['recovery_timestamps'] = [format_iso(t) for t in config.recovery_timestamps]
         raw['_orphaned'] = raw.pop('orphaned')
