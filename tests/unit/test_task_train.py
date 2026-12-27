@@ -576,8 +576,9 @@ class TestTrain(TestCase):
         title = (item('技能進化！', 45, 837),)
         animation = {0: [], (45, 270, 630, 650): title, (45, 300, 630, 665): title,
                      (25, 965, 670, 290): (), (260, 1140, 200, 90): (OcrItem('TAP', .989, (318, 1182, 88, 33)),)}
+        dark = {**animation, (260, 1140, 200, 90): ()}
         with patch('maaura.tasks.train.skill_buy.sleep'), patch('maaura.tasks.train.runner.sleep'):
-            r = self.play(animation, animation, animation, [], animation, s.TRAIN_RANK, COMMON_HOME, tp=0)
+            r = self.play(dark, animation, animation, [], animation, s.TRAIN_RANK, COMMON_HOME, tp=0)
         self.assertEqual((r.status, r.spent_tp, r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 0, 0))
         self.assertEqual(self.engine.clicks, [(360, 640), (360, 640), (362, 1175)])
 
