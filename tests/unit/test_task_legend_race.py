@@ -60,7 +60,7 @@ class LegendRaceTests(unittest.TestCase):
         if 'watch' in pages:
             items.append((OcrItem('觀看結果', .99, (300, 1150, 120, 40)),))
         self.engine.ocr_roi.side_effect = [*items, *self.engine.ocr_roi.side_effect]
-        tickets = ['剩餘 1/1']*4 + ['WIN'] if pages.count(LEGEND_RESULT) == 2 else ['剩餘 0/1']
+        tickets = ['剩餘 1/1']*4 + ['WIN'] if pages.count(LEGEND_RESULT) == 2 else ['剩餘 0/1', '0 / 1']
         spent = ['剩餘 0/1']*2 if pages[0:1] == (LEGEND_SELECT,) else []
         self.engine.ocr_roi_text.side_effect = ['繼續競賽', '東京優駿 HARD', *spent, result, *tickets]
         start = (LEGEND_CHALLENGE_HUB, 'resume') if hub else ('resume',)
@@ -88,7 +88,7 @@ class LegendRaceTests(unittest.TestCase):
         title = '東京優駿（日本打比）HARD'
         self.engine.ocr_roi_text.side_effect = ['繼續競賽', '[', title, '', title, '自主訓練賽馬娘', '', '',
             '新的獎盃已置於獎盃室', '傳奇競賽VS勝利獎券', '關閉', '恭喜獲勝！', '勝利報酬', '梦赛報酬',
-            '繼續', '每日傳奇競賽', '返回', '剩餘 0/1']
+            '繼續', '每日傳奇競賽', '返回', '剩餘 0/1', '0 / 1']
         with patch('maaura.tasks.legend_race.runner.time.sleep'):
             result = self.play('resume', *(['watch'] * 7), LEGEND_LIST, enabled=True, dry_run=False)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
@@ -186,11 +186,42 @@ class LegendRaceTests(unittest.TestCase):
         self.assertIn('dry_run', self.play(LEGEND_RACE_HUB, LEGEND_LIST, LEGEND_ENTRY).reason)
         self.assertEqual(self.engine.tap.call_args_list[0].args, (460, 915))
 
+    @patch('maaura.tasks.legend_race.runner.time.sleep')
+    def test_grid_playback(self, sleep):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        cards = tuple(OcrItem('NEW', .99, (x, 837, 64, 33)) for x in (465, 240, 30)) + (
+            OcrItem('重砲', .99, (259, 859, 106, 47)), OcrItem('目白麥昆', .99, (495, 857, 120, 40)),
+            OcrItem('距離開放還剩', .99, (59, 924, 151, 20)), OcrItem('升序', .99, (600, 950, 60, 15)))
+        for failed, title, x, name in [('', '第18名', 135, '日本打比'), ('日本打比', '敗北', 360, '重砲'),
+                                       ('日本打比,重砲', '恭喜獲勝！', 585, '目白麥昆'),
+                                       ('日本打比,重砲,目白麥昆', '恭喜獲勝！', 135, '日本打比')]:
+            self.engine.tap.reset_mock()
+            self.engine.ocr_roi.side_effect = [cards, (OcrItem('日本打比', .99, (91, 952, 92, 32)),),
+                (OcrItem('參賽！', .99, (300, 1020, 120, 40)),),
+                (OcrItem('參賽！', .99, (313, 1152, 85, 36)),),
+                (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
+            win = title.startswith('恭喜')
+            trophy = ['新的獎盃已置於獎盃室', '傳奇競賽VS勝利獎券', '關閉'] if win else ['']
+            self.engine.ocr_roi_text.side_effect = ['其他文字', '1 / 1', '', '1 / 1', '剩餘 1/1',
+                '剩餘 1/1', '東京優駿HARD', '自主訓練賽馬娘', *trophy, title, *(['勝利報酬'] if win else []),
+                '參賽報酬', '繼續', '每日傳奇競賽', '返回']
+            r = self.play(LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT, *(['watch']*(4+win)),
+                          LEGEND_LIST, enabled=True, dry_run=False, failed_skip=failed)
+            self.assertEqual(r.status, TaskStatus.SUCCESS)
+            self.assertEqual([c.args for c in self.engine.tap.call_args_list], [(x, 892), (360, 1040),
+                (360, 1080), (360, 1170), *([(360, 918)] if win else []), (515, 1177), (360, 1178), (75, 1078)])
+            if not win:
+                self.assertEqual(r.payload['lost_target'], name)
+                self.assertEqual(r.payload['persist_settings']['failed_skip'], (failed+','+name).strip(','))
+                self.assertEqual(r.payload['alert']['level'], 'warning')
+            elif x == 135:
+                self.assertEqual(r.payload['persist_settings']['failed_skip'], '')
+
     def test_grid_ambiguous_new(self):
         self.engine.ocr_roi_text.side_effect = ['', '1/1']
         self.engine.ocr_roi.side_effect = [(OcrItem('NEW', .93, (30, 837, 64, 33)),
                                             OcrItem('NEW', .99, (240, 837, 78, 33)),
-                                            OcrItem('重砲', .99, (259, 859, 106, 47)))]
+                                            OcrItem('重砲', .99, (259, 859, 106, 47))), ()]
         result = self.play(LEGEND_LIST)
         self.assertEqual(result.status, TaskStatus.SKIPPED)
         self.assertIn('同排多个', result.reason)

@@ -37,15 +37,16 @@ def _ticket(ctx, page, *, resumed=False):
     _guard(ctx, text or '')
     if resumed:
         return
-    if not text and page.match.screen_id == LEGEND_LIST.screen_id:
-        text = ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True)
-        _guard(ctx, text or '')
-        if text == '1/1':
+    text = ''.join((text or '').split())
+    if re.fullmatch(r'(?:今日)?剩[餘余](?:次[數数][:：]?1(?:/1)?|[:：]?1/1)', text):
+        return
+    if page.match.screen_id == LEGEND_LIST.screen_id or (
+            page.match.screen_id == LEGEND_ENTRY.screen_id and not re.search(r'剩[餘余].*0|0/1', text)):
+        text = ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or ''
+        _guard(ctx, text)
+        if ''.join(text.split()) == '1/1':
             return
-    if not text:
-        raise _Skip('免费传奇券不可读')
-    if not re.fullmatch(r'(?:今日)?剩[餘余](?:次[數数][:：]?1(?:/1)?|[:：]?1/1)', ''.join(text.split())):
-        raise _Skip('免费传奇券不足或无法核验')
+    raise _Skip('免费传奇券不足或无法核验' if text else '免费传奇券不可读')
 
 
 def _items(ctx, page, roi):
@@ -108,39 +109,69 @@ def _hub_target(ctx, page):
     return _locate(items, roi, ('每日挑戰內容',)), LEGEND_CHALLENGE_HUB
 
 
+def _col(item):
+    x = item.box[0] + item.box[2] // 2
+    return 0 if x < 245 else 1 if x < 475 else 2
+
+
+def _card_name(ctx, page, badge, items, labels, x):
+    y, c = badge.box[1], _col(badge)
+    noise = r'NEW|VS|距離|開放|還剩|★|可[綻绽]放|篩選|競賽新增順序|升序|降序'
+    names = [i for i in items if _col(i) == c and y-10 <= i.box[1] <= y+185
+             and i.text.strip() not in labels and re.search(r'[\u4e00-\u9fff]', i.text)
+             and not re.search(noise, i.text, re.I)]
+    if names:
+        return min(names, key=lambda i: i.box[1]).text.strip()
+    # 第三排白底赛名被列表 ROI 截断，艺术字低置信时仅补读本列。
+    if y+145 > 965 and y+147 <= 1027:
+        line = ctx.engine.ocr_roi(page.frame, (x-44, y+115, 92, 32), only_rec=True)
+        _guard(ctx, ' '.join(i.text for i in line))
+        if not line:
+            raise _Skip('同排多个传奇目标，无法核验本列赛名')
+        if len(line) == 1 and line[0].score >= .9 and not re.search(noise, line[0].text, re.I):
+            return line[0].text
+    # 浮条遮挡时只记录真实徽标和位置，不把低置信的乱码当作对手名。
+    return f'col{c}_{y}_{badge.text.strip()}'
+
+
 def _target(ctx, page, settings, failed):
     roi = (30, 260, 660, 705)
-    items = [i for i in _items(ctx, page, roi) if i.score >= .9]
+    items = [i for i in _items(ctx, page, roi) if i.score >= .9 and i.box[1]+i.box[3]//2 < 955]
     if settings['mode'] == 'target_name':
         name = settings['target_name'].strip()
         if name in failed:
             raise _Skip('指定赛事已标记跳过')
         return name, _locate(items, roi, (name,))
     labels = ('未首通', 'NEW', '可挑戰')
-    rows = []
-    for badge in sorted((i for i in items if i.text.strip() in labels),
-                        key=lambda i: (labels.index(i.text.strip()), i.box[1])):
-        # 三列卡片同排可能只读出中间一名，不能据此把首列误认为该对手。
-        if any(i != badge and i.text.strip() in labels and abs(i.box[1]-badge.box[1]) <= 48 for i in items):
-            raise _Skip('同排多个传奇目标，无法唯一核验首通对手')
-        names = {i.text.strip() for i in items if abs(i.box[1]-badge.box[1]) <= 48
-                 and i.text.strip() not in labels and i.text.strip()}
-        if len(names) == 1:
-            rows.append((names.pop(), _locate([badge], roi, labels)))
-    for row in rows:
-        if row[0] not in failed:
-            return row
-    if rows and settings['retry_skipped_on_cycle']:
+    badges = [i for i in items if i.text.strip() in labels]
+    grid = len({_col(i) for i in badges}) > 1 or any('距離' in i.text for i in items)
+    first = None
+    for badge in sorted(badges, key=lambda i: (labels.index(i.text.strip()), i.box[1] // 60, _col(i), i.box[1])):
+        pos = _locate([badge], roi, labels)
+        y, c = badge.box[1], _col(badge)
+        if grid:
+            x = (135, 360, 585)[c]
+            name = _card_name(ctx, page, badge, items, labels, x)
+            pos = x, min(y+55, 940)
+        else:
+            names = {i.text.strip() for i in items if abs(i.box[1]-y) <= 48 and i.text.strip() not in labels}
+            name = names.pop() if len(names) == 1 else ''
+        if name and name not in failed:
+            return name, pos
+        if name and not first:
+            first = name, pos
+    if first and settings['retry_skipped_on_cycle']:
         failed.clear()
-        return rows[0]
+        return first
     raise _Skip('未找到明确可用的未跳过赛事')
 
 
-def _result(ctx, page, name, failed, payload):
-    text = ctx.engine.ocr_roi_text(page.frame, (50, 110, 620, 390), only_rec=False)
-    _guard(ctx, text or '')
+_LOSS = re.compile(r'LOSE|[敗败]北|(?<!\d)(?:[2-9]|1[0-8])[名着]')
+
+
+def _result(text, name, failed, payload):
     text = ''.join(text.split()).upper() if text else ''
-    if re.search(r'LOSE|[敗败]北|(?<!\d)(?:[2-9]|1[0-8])[名着]', text):
+    if _LOSS.search(text):
         failed.append(name)
         message = f'每日传奇竞赛「{name}」跑输，已自动标记下次跳过（可在配置清空重试）'
         payload.update(lost_target=name, alert=dict(level='warning', message=message))
@@ -182,7 +213,7 @@ def _lineup(ctx, frame, button):
         return title
 
 
-def _settlement(ctx, frame, stage):
+def _settlement(ctx, frame, stage, playback):
     def read(roi):
         text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True) or ''
         _guard(ctx, text)
@@ -192,18 +223,25 @@ def _settlement(ctx, frame, stage):
         if read((260, 610, 270, 45)).startswith('傳奇競賽VS') and read((300, 890, 120, 55)) == '關閉':
             _click(ctx, (360, 918), 'legend_race.trophy')
             return 'trophy'
-    elif stage in ('race', 'trophy') and read((135, 25, 510, 36)).startswith('恭喜獲勝'):
+    elif stage in ('race', 'trophy'):
+        title = read((135, 25, 510, 36))
+        won = title.startswith('恭喜獲勝')
+        if not won and not _LOSS.search(title):
+            return stage
         buttons = ctx.engine.ocr_roi(frame, (80, 1130, 560, 100), only_rec=False)
         _guard(ctx, ' '.join(i.text for i in buttons))
-        if len(buttons) == 2 and [i.text for i in buttons if i.score >= .9] == ['名次表', '繼續']:
+        texts = [i.text for i in buttons if i.score >= .9]
+        if len(texts) == len(buttons) and (texts == ['名次表', '繼續'] or (not won and texts == ['繼續'])):
             pos = _locate(buttons, (400, 1140, 230, 80), ('繼續',))
-            _click(ctx, pos, 'legend_race.victory')
-            return 'victory'
-    elif stage == 'victory' and read((28, 513, 78, 26)) == '勝利報酬':
+            stage = 'victory' if won else 'defeat'
+            playback['outcome'] = 'WIN' if won else title
+            _click(ctx, pos, 'legend_race.' + stage)
+            return stage
+    elif stage == 'defeat' or (stage == 'victory' and read((28, 513, 78, 26)) == '勝利報酬'):
         if read((28, 321, 78, 26)).endswith('報酬') and read((300, 1150, 120, 55)) == '繼續':
             _click(ctx, (360, 1178), 'legend_race.reward')
             return 'reward'
-    elif stage == 'reward' and read((15, 10, 145, 36)) == '每日傳奇競賽':
+    if stage in ('reward', 'defeat') and read((15, 10, 145, 36)) == '每日傳奇競賽':
         if read((40, 1060, 74, 40)) == '返回':
             _click(ctx, (75, 1078), 'legend_race.opponent')
             return 'returning'
@@ -217,17 +255,17 @@ def _wait(ctx, *targets, playback=None):
     for attempt in range(1, 401):
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='legend_race')
-        expected = (LEGEND_LIST, COMMON_HOME) if stage in ('reward', 'returning') else targets
+        expected = (LEGEND_LIST, COMMON_HOME) if stage in ('defeat', 'reward', 'returning') else targets
         hit = _hub_match(ctx, frame, DATE_CHANGED, *expected)
         if hit and hit.screen_id == DATE_CHANGED.screen_id:
             raise _Skip('日期已变更，停止本轮')
-        if not hit and not playback:
+        if not hit and playback is None:
             hit = _is_resume_dialog(ctx, frame)
         if hit:
             return WaitOutcome(hit, frame, attempt, time.perf_counter() - started)
         if stage:
-            stage = _settlement(ctx, frame, stage)
-        elif playback:
+            stage = _settlement(ctx, frame, stage, playback)
+        elif playback is not None:
             # 限于演出底部，避免把尚未消失的存档「繼續」再次点击。
             roi = (180, 1090, 540, 155)
             items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
@@ -302,7 +340,7 @@ def _race(ctx, settings, verified, payload):
         _ticket(ctx, page)
         _authorize(settings, verified or ctx.allow_unverified is True)
         roi = (150, 1010, 440, 78)
-        pos = _locate(_items(ctx, page, roi), roi, ('出賽', '參賽', '出賽！'))
+        pos = _locate(_items(ctx, page, roi), roi, ('出賽', '參賽', '出賽！', '參賽！'))
         page = _tap(ctx, page, pos, LEGEND_SELECT, LEGEND_RESULT)
     if had_failed and not failed:
         payload['cleared_failed_skip'] = True
@@ -310,6 +348,7 @@ def _race(ctx, settings, verified, payload):
 
 
 def _finish(ctx, page, settings, verified, name, failed, payload, *, resumed):
+    playback = payload if resumed else {}
     if page.match.screen_id == LEGEND_SELECT.screen_id:
         _ticket(ctx, page, resumed=resumed)
         _authorize(settings, verified or ctx.allow_unverified is True)
@@ -319,15 +358,17 @@ def _finish(ctx, page, settings, verified, name, failed, payload, *, resumed):
             return
         page = ctx.navigator.wait_for_screen((LEGEND_SELECT,), runtime_root=ctx.runtime_root)
         _ticket(ctx, page, resumed=resumed)
+        _click(ctx, (360, 1080), page.match.screen_id)
+        page = _wait(ctx, LEGEND_RESULT, playback=playback)
+    name = payload['resumed_race'] if resumed else name
+    if page.match.screen_id in (LEGEND_LIST.screen_id, COMMON_HOME.screen_id):
+        _result(playback['outcome'], name, failed, payload)
         if resumed:
-            _click(ctx, (360, 1080), page.match.screen_id)
-            page = _wait(ctx, LEGEND_RESULT, playback=payload)
-        else:
-            page = _tap(ctx, page, (360, 1080), LEGEND_RESULT)
-    if resumed and page.match.screen_id in (LEGEND_LIST.screen_id, COMMON_HOME.screen_id):
-        payload['resumed_win'] = True
+            payload['resumed_win'] = playback['outcome'] == 'WIN'
         return page
-    _result(ctx, page, payload['resumed_race'] if resumed else name, failed, payload)
+    text = ctx.engine.ocr_roi_text(page.frame, (50, 110, 620, 390), only_rec=False)
+    _guard(ctx, text or '')
+    _result(text, name, failed, payload)
     return _tap(ctx, page, (361, 1182), LEGEND_LIST, COMMON_HOME, danger=True)
 
 
