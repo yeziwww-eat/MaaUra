@@ -68,7 +68,10 @@ class HomeTests(unittest.TestCase):
         engine.capture.side_effect = capture
         engine.match.side_effect = match
         engine.fullscreen_ocr_fallback.side_effect = fallback
-        engine.read_tp.return_value = tp
+        if isinstance(tp, list):
+            engine.read_tp.side_effect = tp
+        else:
+            engine.read_tp.return_value = tp
         engine.read_rp.return_value = (3, 5)
         if assets is not None:
             engine.read_gold_gems.return_value = assets
@@ -143,9 +146,19 @@ class HomeTests(unittest.TestCase):
         self.assertEqual((result.perf.captures, result.perf.fullscreen_ocr_calls), (1, 0))
         self.ledger.observe_tp.assert_called_once_with(26, maximum=100, now=ANY)
         self.ledger.observe_rp.assert_called_once_with(3, maximum=5, now=ANY)
-        self.simulate([HOME], tp=None)
+        self.simulate([HOME] * 4, tp=None)
+        self.assertEqual(self.engine.capture.call_count, 4)
         self.ledger.observe_tp.assert_not_called()
         self.ledger.observe_rp.assert_called_once()
+
+    def test_home_banner_retry(self):
+        for blocked in (0, 1, 2):
+            result = self.simulate([HOME] * (blocked + 1), tp=[None] * blocked + [(26, 100)], assets=(12345, 50))
+            self.assertEqual(result.status, TaskStatus.SUCCESS)
+            self.assertEqual((self.engine.capture.call_count, self.ms), (blocked + 1, blocked * 400))
+            self.ledger.observe_tp.assert_called_once_with(26, maximum=100, now=ANY)
+            self.ledger.observe_rp.assert_called_once_with(3, maximum=5, now=ANY)
+            self.ledger.observe_assets.assert_called_once_with(gold=12345, gems=50)
 
     def test_back_contains_live_mission_button(self):
         x, y, w, h = BACK.anchors[0].roi

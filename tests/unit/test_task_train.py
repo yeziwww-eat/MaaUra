@@ -364,6 +364,20 @@ class TestTrain(TestCase):
         self.assertEqual((result.status, result.spent_tp, self.engine.perf.captures), (Status.SKIPPED, 0, 9))
         self.assertEqual(self.engine.clicks, [(360, 300)] + [(360, 955)] * 3 + [(360, 1030)] + [(360, 800)] * 2)
 
+    def test_delayed_schedule_before_confirm(self):
+        self.menu_clock()
+        character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
+        inherit = {0: ['選擇繼承賽馬娘'], 270: [], 925: ['繼續']}
+        support = {0: ['編組支援'], 270: [], 925: [], 1000: ['開始培育！']}
+        schedule = {0: ['最後確認'], 925: ['開始自主訓練培育！'],
+                    270: ['確認載入我的賽程表', '要載入這份我的賽程表嗎？'],
+                    (400, 770, 220, 110): [item('決定', 500, 820)]}
+        loaded = {**schedule, 270: ['參加競賽設定完成', '已載入我的賽程表'], 770: ['關閉']}
+        result = self.play(ISLAND, character, inherit, support, FINAL, schedule, loaded, FINAL,
+                           (s.TRAIN_PANEL, '0:30:00'), enabled=True, dry_run=False, allow_unverified=True)
+        self.assertEqual((result.status, result.spent_tp), (Status.WAITING, 15))
+        self.assertEqual(self.engine.clicks, [(360, 955)] * 3 + [(360, 1030), (510, 830), (360, 800), (510, 1180)])
+
     def test_schedule_2305_overlay_and_fade(self):
         title = '參加競賽設定完成'
         overlay = {0: ['最後確認'], 270: [title], 925: ['開始自主訓練培育！'], 770: ['關閉']}

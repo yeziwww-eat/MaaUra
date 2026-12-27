@@ -19,11 +19,25 @@ from maaura.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS, 
                                    check_gem_screen, check_spend_guard)
 
 
-def _refresh(ctx, frame):
+def _refresh(ctx, frame, *, sleep_fn=time.sleep):
+    # 刚回主页时任务横幅可能遮住顶栏，不能用旧帧推断新帧仍是主页。
+    for attempt in range(4):
+        if attempt:
+            ctx.check_cancelled()
+            sleep_fn(.4)
+            frame = ctx.engine.capture(tag='home.resources')
+            hit = ctx.engine.match(frame, (COMMON_HOME,), redline_specs=REDLINES)
+            if hit and hit.is_redline:
+                return TaskStatus.BLOCKED_REDLINE, f'{hit.screen_id}：停手询问用户'
+            if not hit or hit.screen_id != COMMON_HOME.screen_id:
+                return TaskStatus.NEEDS_REVIEW, '重读顶栏时未确认主页'
+        tp, rp = ctx.engine.read_tp(frame), ctx.engine.read_rp(frame)
+        if tp is not None and rp is not None:
+            break
     now = now_local()
-    if tp := ctx.engine.read_tp(frame):
+    if tp is not None:
         ctx.ledger.observe_tp(tp[0], maximum=tp[1], now=now)
-    if rp := ctx.engine.read_rp(frame):
+    if rp is not None:
         ctx.ledger.observe_rp(rp[0], maximum=rp[1], now=now)
     pair = ctx.engine.read_gold_gems(frame)
     if isinstance(pair, tuple) and len(pair) == 2 and all(type(x) is int for x in pair):
@@ -192,14 +206,14 @@ def _finish(ctx, started, status, reason):
     return ctx.make_result(status, reason, perf=perf)
 
 
-def _known(ctx, frame, hit, escaping):
+def _known(ctx, frame, hit, escaping, sleep_fn):
     sid = hit.screen_id
     if sid == COMMON_GACHA.screen_id:
         if not escaping:
             ctx.engine.press_key(BACK_KEY)
     elif sid == COMMON_HOME.screen_id:
-        if ctx.settings['sync_resources']:
-            _refresh(ctx, frame)
+        if ctx.settings['sync_resources'] and (failure := _refresh(ctx, frame, sleep_fn=sleep_fn)):
+            return failure
         return TaskStatus.SUCCESS, '已回主页'
     elif sid in (CLOSE.screen_id, BACK.screen_id, LOGIN_SKIP.screen_id):
         x, y, w, h = hit.matched_roi
@@ -233,7 +247,7 @@ def _wait_progress(ctx, action, sleep_fn, monotonic_fn):
         if hit := ctx.engine.match(frame, (COMMON_HOME,), redline_specs=REDLINES):
             if hit.is_redline:
                 return TaskStatus.BLOCKED_REDLINE, f'{hit.screen_id}：停手询问用户'
-            return _known(ctx, frame, hit, False)
+            return _known(ctx, frame, hit, False, sleep_fn)
         # 下载确认框会模糊底部进度字；此时交回主循环重新验屏，不复用旧帧。
         items = ctx.engine.ocr_roi(frame, roi, only_rec=True)
         if not any(i.text == label and i.score >= .90 for i in items):
@@ -341,7 +355,7 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
         if hit is not None:
             unknown = stagnant = 0
             inspected = loading = False
-            if result := _known(ctx, frame, hit, escaping):
+            if result := _known(ctx, frame, hit, escaping, sleep_fn):
                 return _finish(ctx, started, *result)
             escaping |= hit.screen_id == COMMON_GACHA.screen_id
         sleep_fn(.4 if loading else .15)

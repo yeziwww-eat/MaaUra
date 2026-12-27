@@ -284,6 +284,7 @@ def _confirm(ctx, frame, items, payload):
 
 
 LOADED_TITLES = ('竞赛預約完畢', '參加竞赛設定完成')
+SCHEDULE_OVERLAYS = (*LOADED_TITLES, '确认載入我的赛程表', '要載入這份我的赛程表', '已載入我的赛程表')
 SCENARIO_NEXT = (694, 584)
 # 2.30.5 宽底栏活动角标会拉低绿钮置信度。
 CONTINUE_ROI = (210, 1025, 300, 100)
@@ -353,10 +354,33 @@ def _advance(ctx, frame, action, seen, carousel):
     return True
 
 
+def _resume_settlement(ctx, frame, header, text):
+    if '培育等級' in header and s.is_grade(s.settlement(ctx, frame)[1]):
+        return _settle(ctx, None, frame)
+    if '确认技能進化' in header:
+        frame, spec = resolve_evolutions(ctx)
+        return _settle(ctx, spec, frame)
+    if '赛馬娘詳情' in header and '培育資訊' in text and (
+            ctx.engine.ocr_roi_text(frame, (349, 203, 190, 33)) == '自主訓練賽馬娘'):
+        return _settle(ctx, None, frame)
+    if '确认获得因子' in header or '因子获得' in header and _factor_ready(s.settlement(ctx, frame)[1]):
+        return _settle(ctx, None, frame)
+
+
+def _next_label(spec, seen, header, footer):
+    if spec == COMMON_HOME:
+        return '培育'
+    if spec == s.TRAIN_MODE:
+        return '決定' if ('', '一般模式') in seen else '一般模式'
+    if '下一步' in footer and any(w in header for w in ('培育赛馬娘', '继承', '支援卡')):
+        return '下一步'
+
+
 def _start(ctx, payload):
     expected = (s.TRAIN_PANEL, s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_RANK, s.TRAIN_MODE, COMMON_HOME)
     seen = set()
     carousel = _Carousel()
+    confirm_ready_at = None
     prev_frame, last_action = None, float('-inf')
     deadline = monotonic() + 12
     while monotonic() < deadline:
@@ -380,24 +404,22 @@ def _start(ctx, payload):
             s.tap(ctx, 'train.rental', s.RENTAL_CANCEL)
             return TaskResult(Status.SKIPPED, '已取消租借')
         header, _ = s.read(ctx, frame, (0, 0, 720, 210))
-        if spec is None and '培育等級' in header and s.is_grade(s.settlement(ctx, frame)[1]):
-            return _settle(ctx, None, frame)
-        if spec is None and '确认技能進化' in header:
-            frame, spec = resolve_evolutions(ctx)
-            return _settle(ctx, spec, frame)
+        if spec is None and (result := _resume_settlement(ctx, frame, header, text)):
+            return result
         if ctx.settings['dry_run'] and ctx.settings['hall_limit_policy'] == 'auto' and '殿堂赛馬娘一覽' in header:
             return handle_limit(ctx, frame, items, payload, rehearse=True)
-        if spec is None and '赛馬娘詳情' in header and '培育資訊' in text and (
-                ctx.engine.ocr_roi_text(frame, (349, 203, 190, 33)) == '自主訓練賽馬娘'):
-            return _settle(ctx, None, frame)
-        if spec is None and ('确认获得因子' in header or
-                             '因子获得' in header and _factor_ready(s.settlement(ctx, frame)[1])):
-            return _settle(ctx, None, frame)
         footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
-        # 预约弹窗淡出时底层确认按钮也能读到，不能把两屏重叠帧当作确认页。
-        if (not any(t in text for t in LOADED_TITLES) and '最后确认' in header.replace('後', '后')
+        # 支援页后底层确认会先于赛程弹窗出现；已处理弹窗或直接恢复确认页时无需等待。
+        if (not any(t in text for t in SCHEDULE_OVERLAYS) and '最后确认' in header.replace('後', '后')
                 and '开始自主训练培育' in footer):
+            if ('support', '開始培育！') in seen and not seen.intersection({('schedule', '決定'), ('loaded', '關閉')}):
+                if confirm_ready_at is None:
+                    confirm_ready_at = monotonic() + 1.5
+                if monotonic() < confirm_ready_at:
+                    sleep(.2)
+                    continue
             return _confirm(ctx, frame, buttons, payload)
+        confirm_ready_at = None
         if spec != COMMON_HOME and (result := _balance(ctx)):
             return result
         action = _setup(header, text, footer, seen)
@@ -407,13 +429,8 @@ def _start(ctx, payload):
                 deadline = last_action + 20
             sleep(.15)
             continue
-        if spec == COMMON_HOME:
-            label = '培育'
-        elif spec == s.TRAIN_MODE:
-            label = '決定' if ('', '一般模式') in seen else '一般模式'
-        elif '下一步' in footer and any(w in header for w in ('培育赛馬娘', '继承', '支援卡')):
-            label = '下一步'
-        else:
+        label = _next_label(spec, seen, header, footer)
+        if not label:
             sleep(0.15)
             continue
         key = (header if label == '下一步' else '', label)
