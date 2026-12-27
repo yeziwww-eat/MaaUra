@@ -13,6 +13,7 @@ from maaura.tasks.train.scenarios import LATEST_SCENARIO_ID, choose_carousel_dir
 from maaura.tasks.train.skill_buy import buy_skills, resolve_evolutions
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.matcher import frame_diff_score
+from maaura.tasks.train.hall_retire import handle_limit
 from maaura.vision.redline import RedlineViolationError
 
 
@@ -331,12 +332,13 @@ def _start(ctx, payload):
             if '再次培育' in final and '前往主頁面' in final:
                 return _settle(ctx, None, frame)
         if is_hall_of_fame_limit_dialog(text):
-            skip = ctx.settings['hall_limit_policy'] == 'skip'
-            return TaskResult(Status.SKIPPED if skip else Status.NEEDS_REVIEW, '殿堂上限，停止育成')
+            return handle_limit(ctx, frame, items, payload)
         if is_rental_auto_select_dialog(text):
             s.tap(ctx, 'train.rental', s.RENTAL_CANCEL)
             return TaskResult(Status.SKIPPED, '已取消租借')
         header, _ = s.read(ctx, frame, (0, 0, 720, 210))
+        if ctx.settings['dry_run'] and ctx.settings['hall_limit_policy'] == 'auto' and '殿堂赛馬娘一覽' in header:
+            return handle_limit(ctx, frame, items, payload, rehearse=True)
         if spec is None and '赛馬娘詳情' in header and '培育資訊' in text and (
                 ctx.engine.ocr_roi_text(frame, (349, 203, 190, 33)) == '自主訓練賽馬娘'):
             return _settle(ctx, None, frame)

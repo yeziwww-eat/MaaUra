@@ -52,6 +52,16 @@ class Replay:
         # 连续主页模拟静止残影，其余帧模拟页面或选中状态变化。
         shade = 0 if self.screen == COMMON_HOME else self.perf.captures * 8 % 255
         frame = np.full((1280, 720, 3), shade, np.uint8)
+        if isinstance(self.screen, list):
+            for i in self.screen:
+                if i.text == '持有SP':
+                    frame[110:130, 55:115] = (40, 90, 255)
+                if i.text == '粉徽':
+                    frame[122:142, 300:320] = (120, 40, 245)
+                if i.text == '亮绿':
+                    frame[1064:1092, 324:344] = (135, 233, 197)
+                if i.text == 'OK':
+                    frame[1165:1195, 400:450] = (10, 210, 150)
         if isinstance(self.screen, tuple) and self.screen[0] == s.SKILL_PAGE:
             _, shade, pt, rows, order, compact = self.screen
             frame.fill(shade)
@@ -142,7 +152,8 @@ class TestTrain(TestCase):
             elif key == 'hall_limit_policy':
                 self.assertEqual(f['type'], 'select')
                 self.assertEqual(f['options'], [{'label': '停手待人工处理', 'value': 'stop'},
-                                                {'label': '跳过本次育成', 'value': 'skip'}])
+                                                {'label': '跳过本次育成', 'value': 'skip'},
+                                                {'label': '永久转籍可见非编组最低分一张（不排除收藏）', 'value': 'auto'}])
             else:
                 self.assertEqual(f['type'], 'bool')
         for key, bad in [('daily_limit', 21), ('tp_cost', 20), ('tp_cost', True), ('tp_cost', 15.0),
@@ -204,6 +215,51 @@ class TestTrain(TestCase):
         for policy, status in [('stop', Status.NEEDS_REVIEW), ('skip', Status.SKIPPED)]:
             self.assertEqual(self.play('殿堂賽馬娘上限340/340', hall_limit_policy=policy).status, status)
             self.assertFalse(self.engine.clicks)
+
+    def hall_frames(self):
+        cap = [item('殿堂賽馬娘上限340/340', 250, 500), item('前往', 507, 808)]
+        title = item('殿堂賽馬娘一覽', 84, 18)
+        normal = [title, item('轉籍', 428, 1069), item('特殊轉籍', 610, 1069), item('OFF', 330, 978)]
+        entry = normal + [item('登錄數340/340', 110, 978)]
+        cards = [item(f'{33000+n:,}', x-10, y-10) for n, (x, y) in enumerate(
+            (x, y) for y in (256, 411, 569, 725, 882) for x in (90, 224, 357, 488, 620))]
+        common = [title, item('轉籍', 350, 1069), item('登錄數340/340', 110, 900), item('OFF', 330, 900),
+                  item('持有SP', 110, 972), item('編組中', 214, 115), *cards]
+        preview = '2,372,305 2,373,105(+800)'
+        grid = common + [item('2,372,305-', 220, 972)]
+        selected = common + [item('粉徽', 300, 122), item('亮绿'), item(preview, 220, 972)]
+        confirm = [item('轉籍', 349, 55), item('持有SP', 90, 1051), item(preview, 220, 1051),
+                   item('轉籍後的賽馬娘資料將遭到刪除', 130, 1105), item('取消', 191, 1170), item('OK', 506, 1170)]
+        return [cap, entry, grid, selected, confirm, normal + [item('登錄數339/340', 110, 978)]]
+
+    def test_hall_read_only_and_authorization(self):
+        cap, _, grid, *_ = self.hall_frames()
+        for options in ({}, {'enabled': True, 'dry_run': False}, {'dry_run': False, 'allow_unverified': True}):
+            self.assertEqual(self.play(cap, hall_limit_policy='auto', **options).status, Status.SKIPPED)
+            self.assertFalse(self.engine.clicks)
+        self.assertEqual(self.play(grid, hall_limit_policy='auto').payload['hall_target'], (33002, 357, 256))
+        self.assertFalse(self.engine.clicks)
+        with self.assertRaisesRegex(ValueError, 'hall_limit_policy'):
+            TrainPlugin().validate_settings({'hall_limit_policy': 'ignore'})
+
+    def test_hall_single_ok_and_poll(self):
+        frames = self.hall_frames()
+        frames.insert(-1, frames[1])
+        result = self.play(*frames, enabled=True, dry_run=False, allow_unverified=True, hall_limit_policy='auto')
+        self.assertEqual(result.status, Status.SKIPPED)
+        self.assertIn('340→339', result.reason)
+        self.assertEqual(self.engine.clicks, [(517, 818), (438, 1079), (357, 186), (360, 1078), (516, 1180)])
+
+    def test_hall_fail_closed(self):
+        for stage, index in [(0, 1), (1, 2), (1, 3), (1, 4), (2, 6), (2, -1), (3, -3), (3, -2), (3, -1),
+                             *((4, i) for i in range(6)), (5, -1)]:
+            with self.subTest(stage=stage, index=index), patch('maaura.tasks.train.hall_retire.sleep'):
+                frames = self.hall_frames()[:stage+1]
+                frames[-1].pop(index)
+                with patch('maaura.tasks.train.hall_retire.monotonic', side_effect=[0, 1] * stage + [30]):
+                    result = self.play(*frames, enabled=True, dry_run=False, allow_unverified=True, hall_limit_policy='auto')
+                self.assertEqual(result.status, Status.NEEDS_REVIEW)
+                self.assertEqual(len(self.engine.clicks), stage)
 
     def test_dry_run(self):
         r = self.play(FINAL)

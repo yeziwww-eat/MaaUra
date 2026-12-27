@@ -27,7 +27,7 @@ class TrainPlugin:
                                    ('scenario', data['scenario'] in VALID_SCENARIO_IDS, sorted(VALID_SCENARIO_IDS)),
                                    ('tp_cost', data['tp_cost'] in (15, 30), '15 或 30'),
                                    ('confirm_grace_s', 1 <= data['confirm_grace_s'] <= 120, '1..120'),
-                                   ('hall_limit_policy', data['hall_limit_policy'] in ('stop', 'skip'), 'stop 或 skip')]:
+                                   ('hall_limit_policy', data['hall_limit_policy'] in ('stop', 'skip', 'auto'), 'stop / skip / auto')]:
             if not valid:
                 raise ValueError(f'{k}={data[k]!r} 应为 {expected}')
         return data
@@ -44,7 +44,8 @@ class TrainPlugin:
                 help='必须与最后确认页实扣 TP 一致，否则拒点'),
             dict(key='buy_skills', label='结算时购买技能', type='bool'),
             dict(key='hall_limit_policy', label='殿堂已满时', type='select', options=[
-                dict(label='停手待人工处理', value='stop'), dict(label='跳过本次育成', value='skip')]),
+                dict(label='停手待人工处理', value='stop'), dict(label='跳过本次育成', value='skip'),
+                dict(label='永久转籍可见非编组最低分一张（不排除收藏）', value='auto')]),
             dict(key='confirm_grace_s', label='确认后等待时间（秒）', type='int', min=5, max=120),
         ]
 
