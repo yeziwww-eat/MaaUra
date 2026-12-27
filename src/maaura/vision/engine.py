@@ -8,7 +8,8 @@ from maa.resource import Resource
 from maa.tasker import Tasker
 
 from maaura.core import paths
-from maaura.core.device import (DEFAULT_JOB_TIMEOUT_S, DEFAULT_PACKAGE_NAME, ConnectedDevice, DeviceConnectionError,
+from maaura.core.region import get_region
+from maaura.core.device import (DEFAULT_JOB_TIMEOUT_S, ConnectedDevice, DeviceConnectionError,
                                 capture_frame_bounded, check_frame_health, connect_controller, wait_job_bounded)
 from maaura.core.device_config import DeviceConfig, load_device_config
 from maaura.tasks._base import PerfMetrics, ScreenSpec
@@ -39,6 +40,19 @@ class PerfCounter:
                            self.roi_ocr_calls, self.fullscreen_ocr_calls)
 
 
+_AUTO_PACKAGE = object()
+
+
+class _RegionOcr(OcrRunner):
+    def __init__(self, tasker, model, **kwargs):
+        super().__init__(tasker, **kwargs)
+        self.model = model
+
+    def _run(self, image, x, y, *, model='', **kwargs):
+        # 比例读数与全屏兜底不经过 ocr_roi，必须在共同入口选择模型。
+        return super()._run(image, x, y, model=model or self.model, **kwargs)
+
+
 class VisionEngine:
     def __init__(self, config: DeviceConfig | None = None, *, resource_dir: Path | None = None,
                  templates_root: Path | None = None, buffer_capacity: int = 8,
@@ -47,7 +61,9 @@ class VisionEngine:
         self._config, self._timeout = config, job_timeout_s
         self._injected = controller, resource, tasker
         self._root = resource_dir or paths.resource_dir()
-        self.matcher = matcher if matcher is not None else TemplateMatcher(templates_root)
+        self._owns_matcher = matcher is None
+        self.matcher = matcher if matcher is not None else TemplateMatcher(
+            templates_root, region=get_region(config.region if config is not None else None).id)
         self.frame_buffer = FrameRingBuffer(buffer_capacity)
         self.perf = PerfCounter()
         self._device: ConnectedDevice | None = None
@@ -65,12 +81,29 @@ class VisionEngine:
     def screencap_method(self):
         return self._device.screencap_method if self.is_connected else None
 
+    @property
+    def region(self):
+        if self._config is None and self._injected[0] is None:
+            self._config = load_device_config()
+        return get_region(self._config.region if self._config is not None else None)
+
+    @property
+    def package_name(self) -> str:
+        return self.region.package_name
+
     def connect(self, *, address: str | None = None) -> ConnectedDevice:
         if self._device is not None:
             return self._device
         controller, resource, tasker = self._injected
+        region = self.region
+        if self._owns_matcher and self.matcher.region != region.id:
+            self.matcher.region = region.id
+            self.matcher._templates.clear()
+        model = region.ocr_model_subdir
+        if not (self._root / 'model' / 'ocr' / model).is_dir():
+            model = ''
         if controller is None:
-            device = connect_controller(self._config or load_device_config(), address=address,
+            device = connect_controller(self._config, address=address,
                                         connect_timeout_s=self._timeout, screencap_timeout_s=self._timeout)
         else:
             health = check_frame_health(controller.cached_image, expected_resolution=None)
@@ -82,7 +115,7 @@ class VisionEngine:
             tasker = Tasker()
         if not tasker.bind(resource, device.controller):
             raise DeviceConnectionError('Tasker.bind 失败')
-        self._runner = OcrRunner(tasker, timeout_s=self._timeout, on_call=self.perf.count_ocr)
+        self._runner = _RegionOcr(tasker, model, timeout_s=self._timeout, on_call=self.perf.count_ocr)
         self._device, self._resource = device, resource
         return device
 
@@ -133,12 +166,16 @@ class VisionEngine:
         job = self.connect().controller.post_swipe(x1, y1, x2, y2, duration_ms)
         wait_job_bounded(job, timeout_s=self._timeout, label='swipe')
 
-    def start_app(self, package: str = DEFAULT_PACKAGE_NAME) -> None:
+    def start_app(self, package=_AUTO_PACKAGE) -> None:
+        if package is _AUTO_PACKAGE:
+            package = self.package_name
         if not isinstance(package, str) or not package.strip():
             raise ValueError(f'package={package!r}，期望非空白字符串')
         wait_job_bounded(self.connect().controller.post_start_app(package), timeout_s=self._timeout, label='start_app')
 
-    def stop_app(self, package: str = DEFAULT_PACKAGE_NAME) -> None:
+    def stop_app(self, package=_AUTO_PACKAGE) -> None:
+        if package is _AUTO_PACKAGE:
+            package = self.package_name
         if not isinstance(package, str) or not package.strip():
             raise ValueError(f'package={package!r}，期望非空白字符串')
         wait_job_bounded(self.connect().controller.post_stop_app(package), timeout_s=self._timeout, label='stop_app')

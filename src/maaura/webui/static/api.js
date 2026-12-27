@@ -14,6 +14,10 @@ window.MaaApi = (() => {
   }
   const task = id => `/api/tasks/${encodeURIComponent(id)}`;
   return {
+    fetchDevice: () => request('/api/device/config'),
+    saveDevice: config => request('/api/device/config', config),
+    updaterStatus: () => request('/api/updater/status'),
+    checkUpdate: () => request('/api/updater/check', {}),
     fetchNotify: () => request('/api/notify'),
     saveNotify: patch => request('/api/notify', patch),
     testNotify: () => request('/api/notify/test', {}),

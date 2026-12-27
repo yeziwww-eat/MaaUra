@@ -20,6 +20,10 @@ class TaskContext:
     log_sink: Callable[[str], None] | None = None
     allow_unverified: bool = False
 
+    @property
+    def package_name(self) -> str:
+        return self.engine.package_name
+
     def is_cancelled(self) -> bool:
         return self.cancel_event is not None and self.cancel_event.is_set()
 

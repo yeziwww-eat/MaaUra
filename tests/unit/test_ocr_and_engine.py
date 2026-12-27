@@ -1,11 +1,15 @@
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
+from PIL import Image
 
 from maaura.core.device import DEFAULT_PACKAGE_NAME, DeviceConnectionError, JobTimeoutError
+from maaura.core.device_config import DeviceConfig
+from maaura.runtime.context import TaskContext
 from maaura.tasks._base import PerfMetrics
 from maaura.vision.engine import VisionEngine
 from maaura.vision.ocr import OcrItem
@@ -148,6 +152,40 @@ class VisionTests(unittest.TestCase):
                               matcher=Mock(), job_timeout_s=.001)
         self.controller.post_start_app.return_value.done = False
         self.assertRaises(JobTimeoutError, engine.start_app)
+
+    def test_jp_package_and_ocr_model(self):
+        config = DeviceConfig(Path('adb'), None, 0, None, region='jp')
+        self.result.return_value.all_results = []
+        with tempfile.TemporaryDirectory() as root:
+            for model in ('', 'jp'):
+                if model:
+                    (Path(root) / 'model/ocr/jp').mkdir(parents=True)
+                engine = VisionEngine(config, resource_dir=Path(root), controller=self.controller,
+                                      resource=self.resource, tasker=self.tasker)
+                self.assertEqual(engine.matcher.region, 'jp')
+                engine.ocr_roi(self.frame, (1, 1, 10, 10))
+                self.assertEqual(self.post.call_args.args[1].model, model)
+            package = 'jp.co.cygames.umamusume'
+            self.assertEqual(engine.package_name, package)
+            self.assertEqual(TaskContext('test', {}, engine, Mock(), Mock()).package_name, package)
+            engine.start_app()
+            engine.stop_app()
+            self.controller.post_start_app.assert_called_once_with(package)
+            self.controller.post_stop_app.assert_called_once_with(package)
+
+    @patch('maaura.vision.engine.connect_controller')
+    @patch('maaura.vision.engine.load_device_config')
+    def test_lazy_cn_templates(self, load, connect):
+        load.return_value = DeviceConfig(Path('adb'), None, 0, None, region='cn')
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / 'cn').mkdir()
+            engine = VisionEngine(templates_root=Path(root), resource=self.resource, tasker=self.tasker)
+            for name, width in [('a.png', 2), ('cn/a.png', 3)]:
+                Image.fromarray(np.arange(width * 2, dtype=np.uint8).reshape(2, width)).save(Path(root) / name)
+            self.assertEqual(engine.matcher.load_template('a.png')[2], (2, 2))
+            engine.connect()
+            self.assertEqual(engine.matcher.region, 'cn')
+            self.assertEqual(engine.matcher.load_template('a.png')[2], (3, 2))
 
     def test_actions(self):
         e = self.engine

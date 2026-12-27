@@ -4,7 +4,10 @@ import unittest
 from datetime import datetime
 from tempfile import TemporaryDirectory
 from threading import Event
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from maaura import __version__
+from maaura.core.device_config import load_device_config
+from maaura.runtime import updater
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from maaura.core.clock import now_local
@@ -43,6 +46,44 @@ class Contract(unittest.TestCase):
         with response:
             self.assertEqual(response.status, code)
             return json.load(response)
+
+    def test_device_config(self):
+        path = '/api/device/config'
+        self.assertIsNone(self.request(path))
+        base = dict(schema_version=1, region='jp', adb_executable='adb.exe', instance_index=2,
+                    mumu_manager_executable='MuMuManager.exe', adb_address=None)
+        self.assertEqual(self.request(path, base), base)
+        for bad in (dict(region='xx'), dict(region=None), dict(instance_index=True), dict(instance_index=-1),
+                    dict(adb_executable=' '), dict(adb_address='localhost:5555'), dict(mumu_manager_executable=None),
+                    dict(schema_version=True), dict(other='bad'), dict(adb_address='host:0', mumu_manager_executable=None)):
+            with self.subTest(bad=bad):
+                self.request(path, base | bad, 400)
+                self.assertEqual(self.request(path), base)
+        direct = dict(base, region='cn', adb_address='localhost:5555', mumu_manager_executable=None)
+        self.assertEqual(self.request(path, direct), direct)
+        cfg = load_device_config(runtime_root=self.api.store.runtime_root)
+        self.assertEqual((cfg.region, cfg.adb_address), ('cn', 'localhost:5555'))
+        self.assertFalse(self.engine.mock_calls)
+
+    @patch.object(updater, 'check_for_update')
+    def test_update_check(self, check):
+        path = '/api/updater/check'
+        status = '/api/updater/status'
+        self.assertFalse(self.request(status)['checked'])
+        self.request(path, {'repo': 'other'}, 400)
+        self.request(status + '?force=1', code=400)
+        check.assert_not_called()
+        check.return_value = updater.UpdateCheckResult(True, __version__, '3.0.0', True)
+        self.assertTrue(self.request(path, {})['has_update'])
+        check.assert_called_once_with(__version__, timeout_s=8.0)
+        check.side_effect = [updater.UpdateCheckResult(False, __version__, error='offline'), TimeoutError('timeout')]
+        for reason in ('offline', 'timeout'):
+            result = self.request(path, {})
+            self.assertEqual(result['error'], reason)
+            self.assertFalse(result['ok'])
+            self.assertFalse(result['has_update'])
+            self.assertEqual(self.request(status), result)
+        self.assertFalse(self.engine.mock_calls)
 
     def test_notify(self):
         path = '/api/notify'

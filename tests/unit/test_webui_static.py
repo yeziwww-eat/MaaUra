@@ -68,6 +68,18 @@ class WebUIStaticTests(unittest.TestCase):
                       '看看现在', '开发者视图', '简化账本开箱动效', '今日运行概览'):
             self.assertIn(token, html)
 
+    def test_system_settings(self):
+        html, api, app = [(STATIC / name).read_text(encoding='utf-8') for name in ('index.html', 'api.js', 'app.js')]
+        for source in (html, api, app):
+            self.assertLessEqual(len(source.splitlines()), 400)
+        for path in ('/api/device/config', '/api/updater/status', '/api/updater/check'):
+            self.assertIn(path, api)
+        for token in ('区服与设备', 'device.region', 'device.adb_address', 'device.mumu_manager_executable',
+                      'device.instance_index', '版本更新', '检查更新'):
+            self.assertIn(token, html)
+        for token in ('TW', 'CN', 'JP', 'MaaApi.saveDevice', 'MaaApi.checkUpdate'):
+            self.assertIn(token, app)
+
     def test_notify(self):
         api = (STATIC / 'api.js').read_text(encoding='utf-8')
         html = (STATIC / 'index.html').read_text(encoding='utf-8')

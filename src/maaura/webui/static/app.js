@@ -73,6 +73,8 @@ Vue.createApp({
     metrics: {spent_tp:'消耗 TP (PT)', spent_rp:'消耗 RP', tp_runs:'育成场次', rp_runs:'竞技场场次', fans:'获得粉丝数'},
     assets: {gems:'宝石', gold:'金币', exp:'经验'}, summary: null, newer: false, ledgerRev: 0,
     locked: null, rolling: {}, delta: null, revealing: false, tier: 0, banner: '',
+    device: null, direct: false, version: null, checking: false,
+    regions: {tw:'TW · 繁中服', cn:'CN · 国服', jp:'JP · 日服'},
     notify: null, hookUrl: '', hookKey: '', clearUrl: false, clearKey: false,
     notifyLabels: {redline:'红线拦停', degraded:'降级熔断', app_update:'客户端强更',
       maintenance:'维护与开服', race_degrade:'赛事与告警', key_finished:'关键任务完成'},
@@ -174,7 +176,10 @@ Vue.createApp({
   watch: {
     devMode(v) { localStorage.setItem('dev_mode', v ? '1' : '0'); },
     reduceMotion(v) { localStorage.setItem('reduce_motion', v ? '1' : '0'); },
-    page(v) { if (v === 'ledger') this.loadStats(); else this.leaveLedger(); },
+    page(v) {
+      if (v === 'ledger') this.loadStats(); else this.leaveLedger();
+      if (v === 'settings' && !this.device) this.loadSystem();
+    },
     dark: {immediate: true, handler(v) {
       document.documentElement.dataset.theme = v ? 'dark' : 'light';
       localStorage.setItem('theme', v ? 'dark' : 'light');
@@ -197,6 +202,25 @@ Vue.createApp({
     this._events?.close();
   },
   methods: {
+    loadSystem() {
+      MaaApi.fetchDevice().then(cfg => {
+        this.direct = !!cfg?.adb_address;
+        this.device = cfg ?? {schema_version:1, region:'tw', adb_executable:'', instance_index:0};
+      }).catch(e => ElMessage.error(e.message));
+      MaaApi.updaterStatus().then(status => { this.version = status; }).catch(e => ElMessage.error(e.message));
+    },
+    saveDevice() {
+      const cfg = {...this.device};
+      if (this.direct) { cfg.mumu_manager_executable = null; cfg.instance_index = 0; }
+      else cfg.adb_address = null;
+      this.submit(async () => { this.device = await MaaApi.saveDevice(cfg); }, '设备配置已保存，请重启程序');
+    },
+    async checkUpdate() {
+      this.checking = true;
+      try { this.version = await MaaApi.checkUpdate(); }
+      catch (error) { ElMessage.error(error.message); }
+      finally { this.checking = false; }
+    },
     saveNotify() {
       const {desktop_enabled, webhook_enabled, webhook_type, events} = this.notify;
       this.submit(async () => {

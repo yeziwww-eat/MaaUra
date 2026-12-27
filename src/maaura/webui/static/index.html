@@ -256,7 +256,20 @@
             </el-table-column>
           </el-table>
         </section>
-        <section v-else class="card settings-card">
+        <template v-else>
+          <article class="card" v-if="device"><div class="card-head"><h2>区服与设备</h2><span class="card-meta">重启程序后生效</span></div>
+            <el-form label-width="110px" :disabled="busy || occupied" @submit.prevent>
+              <el-form-item label="区服"><el-select v-model="device.region"><el-option v-for="(label,id) in regions" :key="id" :value="id" :label="label"></el-option></el-select></el-form-item>
+              <el-form-item label="连接方式"><el-switch v-model="direct" inactive-text="MuMu 模拟器" active-text="直连 ADB"></el-switch></el-form-item>
+              <el-form-item label="ADB 路径"><el-input v-model="device.adb_executable" placeholder="adb.exe 完整路径"></el-input></el-form-item>
+              <el-form-item v-if="direct" label="ADB 地址"><el-input v-model="device.adb_address" placeholder="主机:端口"></el-input></el-form-item>
+              <el-form-item v-else label="MuMu 管理器"><el-input v-model="device.mumu_manager_executable" placeholder="MuMuManager.exe 完整路径"></el-input></el-form-item>
+              <el-form-item v-if="!direct" label="实例编号"><el-input-number v-model="device.instance_index" :min="0" :step-strictly="true"></el-input-number></el-form-item>
+              <el-button type="primary" @click="saveDevice">保存设备配置</el-button>
+            </el-form></article>
+          <article class="card" v-if="version"><div class="card-head"><h2>版本更新 · {{ version.current_version }}</h2><el-button :loading="checking" @click="checkUpdate">检查更新</el-button></div>
+            <p class="card-desc">{{ !version.checked ? '仅手动检查，不自动安装' : !version.ok ? version.error : version.has_update ? '发现新版本 ' + version.latest_version : '已是最新版本' }}</p></article>
+          <section class="card settings-card">
           <div class="card-head"><div><h2>系统设置</h2><p class="card-desc">调度轮询周期、通知开关与控制台外观偏好</p></div></div>
           <div class="setting-rows">
             <div class="setting-row">
@@ -319,7 +332,8 @@
               <el-switch v-model="reduceMotion" aria-label="简化账本开箱动效"></el-switch>
             </div>
           </div>
-        </section>
+          </section>
+        </template>
       </main>
       <main class="main-col" v-else><div class="card empty">正在连接调度引擎…</div></main>
       <aside class="log-rail" v-if="railOpen">

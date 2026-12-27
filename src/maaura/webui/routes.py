@@ -3,6 +3,11 @@ from contextlib import contextmanager
 from dataclasses import replace
 from threading import Lock, Thread
 from urllib.parse import parse_qsl
+from maaura import __version__
+from maaura.core.atomic_io import read_json_with_backup, write_json_atomic
+from maaura.core.device_config import DeviceConfig, parse_device_config
+from maaura.core.paths import device_config_path
+from maaura.runtime import updater
 from maaura.core.clock import now_local
 from maaura.core.device_lease import DeviceLeaseError, is_pid_alive, read_lease_info
 from maaura.runtime import ResourceLedger, RunsStore, StatsStore, TaskContext
@@ -23,9 +28,30 @@ def check(body, **fields):
         if k not in fields or type(v) is not fields[k]:
             raise ValueError(f'{k}={v!r} 应为 {fields[k].__name__}' if k in fields else f'未知字段 {k}')
 
+def device_payload(raw, *, strict_exclusive: bool = True):
+    if not isinstance(raw, dict):
+        raise ValueError(f'device={raw!r} 应为对象')
+    for key, value in raw.items():
+        if key not in DeviceConfig.__dataclass_fields__:
+            raise ValueError(f'未知字段 {key}')
+        if isinstance(value, str) and '\0' in value:
+            raise ValueError(f'{key}={value!r} 不允许空字符')
+    if 'instance_index' in raw and type(raw['instance_index']) is not int:
+        raise ValueError(f"instance_index={raw['instance_index']!r} 应为非负整数")
+    if strict_exclusive and raw.get('adb_address') is not None and raw.get('mumu_manager_executable') is not None:
+        raise ValueError('adb_address 与 mumu_manager_executable 互斥')
+    cfg = parse_device_config(raw)
+    return dict(schema_version=cfg.schema_version, region=cfg.region, adb_executable=str(cfg.adb_executable),
+                adb_address=cfg.adb_address, instance_index=cfg.instance_index,
+                mumu_manager_executable=str(cfg.mumu_manager_executable) if cfg.mumu_manager_executable else None)
+
+
 class WebApi:
     def __init__(self, *, runtime_root=None, plugins=None, engine=None, navigator=None, context_factory=None,
                  notifier=None):
+        self.device_path = device_config_path(runtime_root)
+        self.update_lock = Lock()
+        self.update_status = dict(current_version=__version__, checked=False)
         self.notify_store = NotifyConfigStore(runtime_root=runtime_root)
         self.notifier = NotificationDispatcher(self.notify_store) if notifier is None else notifier
         self.store = SchedulerStore(plugins, runtime_root=runtime_root)
@@ -87,6 +113,13 @@ class WebApi:
             return 200, self.runs.list_recent(int(limit), task_id=params.get('task_id'))
         if query:
             raise ValueError(f'不支持查询参数 {query}')
+        if path == '/api/device/config' and method in ('GET', 'POST'):
+            return self.device_config(method, body)
+        if method == 'GET' and path == '/api/updater/status':
+            return 200, self.update_status
+        if method == 'POST' and path == '/api/updater/check':
+            check(body)
+            return self.check_update()
         if path == '/api/notify':
             if method == 'GET':
                 return 200, self.notify_store.load().to_redacted_dict()
@@ -142,6 +175,50 @@ class WebApi:
                     return self.changed(dict(task_id=key, reset=True), key)
                 return self.run(key, body)
         return 404, dict(error=f'未知路径 {path}')
+
+    def device_config(self, method, body):
+        try:
+            if method == 'GET':
+                try:
+                    raw, _ = read_json_with_backup(self.device_path, fallback_to_backup=False)
+                except FileNotFoundError:
+                    return 200, None
+                return 200, device_payload(raw, strict_exclusive=False)
+            payload = device_payload(body)
+            with self.serialized():
+                write_json_atomic(self.device_path, payload)
+            return 200, payload
+        except OSError as exc:
+            return 500, dict(error=f'设备配置读写失败：{exc}')
+
+    def check_update(self):
+        if not self.update_lock.acquire(blocking=False):
+            return 409, dict(error='版本检查正在进行')
+        timeout = updater.DEFAULT_UPDATE_TIMEOUT_S
+        failed = dict(current_version=__version__, checked=True, ok=False, has_update=False, latest_version='')
+        results = []
+
+        def fetch():
+            try:
+                results.append(updater.check_for_update(__version__, timeout_s=timeout))
+            except (OSError, updater.UpdateError, ValueError) as exc:
+                results.append(updater.UpdateCheckResult(False, __version__, error=str(exc)))
+            finally:
+                self.update_lock.release()
+
+        # 发布信息和摘要可能分别发起请求，HTTP 层还需限制总等待时间。
+        worker = Thread(target=fetch, daemon=True)
+        worker.start()
+        worker.join(timeout=timeout)
+        if not results:
+            status = dict(failed, error='版本检查超时或中断')
+        elif not results[0].ok:
+            status = dict(failed, error=results[0].error or '版本检查失败')
+        else:
+            result = results[0]
+            status = dict(failed, ok=True, has_update=result.has_update, latest_version=result.latest_version, error='')
+        self.update_status = status
+        return 200, status
 
     def probe_maintenance(self, body):
         check(body, **{'async': bool})
