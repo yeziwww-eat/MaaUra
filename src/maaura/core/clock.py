@@ -1,5 +1,7 @@
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+
+from maaura.core.region import RegionProfile, get_region
 
 
 GAME_DAY_RESET_HOUR = 5
@@ -13,32 +15,50 @@ def now_local() -> datetime:
     return datetime.now().astimezone()
 
 
-def game_day_of(dt: datetime) -> date:
-    return (dt - timedelta(hours=GAME_DAY_RESET_HOUR)).date()
+def now_for_region(region: str | RegionProfile | None = None) -> datetime:
+    profile = region if isinstance(region, RegionProfile) else get_region(region)
+    return datetime.now(profile.timezone)
 
 
-def game_day_key(dt: datetime) -> str:
-    return game_day_of(dt).isoformat()
+def _game_time(dt: datetime, tz: timezone | None, reset_hour: int) -> datetime:
+    if type(reset_hour) is not int or not 0 <= reset_hour <= 23:
+        raise ValueError(f'reset_hour={reset_hour!r}，期望 0..23 的整数')
+    if tz is None:
+        return dt
+    if dt.utcoffset() is None:
+        raise ValueError(f'dt={dt!r}，指定 tz 时必须带时区')
+    return dt.astimezone(tz)
 
 
-def next_game_day_reset(dt: datetime) -> datetime:
-    reset = dt.replace(hour=GAME_DAY_RESET_HOUR, minute=0, second=0, microsecond=0)
+def game_day_of(dt: datetime, *, tz: timezone | None = None, reset_hour: int = GAME_DAY_RESET_HOUR) -> date:
+    return (_game_time(dt, tz, reset_hour) - timedelta(hours=reset_hour)).date()
+
+
+def game_day_key(dt: datetime, *, tz: timezone | None = None, reset_hour: int = GAME_DAY_RESET_HOUR) -> str:
+    return game_day_of(dt, tz=tz, reset_hour=reset_hour).isoformat()
+
+
+def next_game_day_reset(dt: datetime, *, tz: timezone | None = None,
+                        reset_hour: int = GAME_DAY_RESET_HOUR) -> datetime:
+    dt = _game_time(dt, tz, reset_hour)
+    reset = dt.replace(hour=reset_hour, minute=0, second=0, microsecond=0)
     return reset if dt < reset else reset + timedelta(days=1)
 
 
-def game_month_key(dt: datetime) -> str:
-    return game_day_key(dt)[:7]
+def game_month_key(dt: datetime, *, tz: timezone | None = None, reset_hour: int = GAME_DAY_RESET_HOUR) -> str:
+    return game_day_key(dt, tz=tz, reset_hour=reset_hour)[:7]
 
 
-def next_game_month_reset(dt: datetime) -> datetime:
-    reset = next_game_day_reset(dt)
+def next_game_month_reset(dt: datetime, *, tz: timezone | None = None,
+                          reset_hour: int = GAME_DAY_RESET_HOUR) -> datetime:
+    reset = next_game_day_reset(dt, tz=tz, reset_hour=reset_hour)
     if reset.day == 1:
         return reset
     return (reset.replace(day=28) + timedelta(days=4)).replace(day=1)
 
 
-def game_week_key(dt: datetime) -> str:
-    year, week, _ = game_day_of(dt).isocalendar()
+def game_week_key(dt: datetime, *, tz: timezone | None = None, reset_hour: int = GAME_DAY_RESET_HOUR) -> str:
+    year, week, _ = game_day_of(dt, tz=tz, reset_hour=reset_hour).isocalendar()
     return f'{year:04d}-W{week:02d}'
 
 

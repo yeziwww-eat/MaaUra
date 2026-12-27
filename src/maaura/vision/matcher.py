@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 from maaura.core import paths
+from maaura.core.region import DEFAULT_REGION_ID, get_region, resolve_template_path
 from maaura.tasks._base import ScreenAnchor, ScreenSpec
 
 ROI = tuple[int, int, int, int]
@@ -93,13 +94,15 @@ def match_template_zncc(patch_gray: np.ndarray, tpl_zero_mean: np.ndarray,
 
 
 class TemplateMatcher:
-    def __init__(self, templates_root: Path | None = None):
+    def __init__(self, templates_root: Path | None = None, *, region: str = DEFAULT_REGION_ID):
+        self.region = get_region(region).id
         self.templates_root = paths.templates_dir() if templates_root is None else templates_root
         self._templates: dict[str, Template] = {}
 
     def load_template(self, rel_path: str) -> Template:
         if rel_path not in self._templates:
-            with Image.open(self.templates_root / rel_path) as image:
+            path = resolve_template_path(self.templates_root, rel_path, region=self.region)
+            with Image.open(path) as image:
                 self.register_template_array(rel_path, np.asarray(image.convert("RGB"))[:, :, ::-1])
         return self._templates[rel_path]
 

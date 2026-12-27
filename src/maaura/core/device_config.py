@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from maaura.core import paths
+from maaura.core.region import DEFAULT_REGION_ID, get_region
 
 DEVICE_CONFIG_SCHEMA_VERSION = 1
 
@@ -16,6 +17,11 @@ class DeviceConfig:
     instance_index: int
     adb_address: str | None
     schema_version: int = DEVICE_CONFIG_SCHEMA_VERSION
+    region: str = DEFAULT_REGION_ID
+
+    @property
+    def is_direct_adb(self) -> bool:
+        return self.adb_address is not None
 
 def _check_index(index, source):
     if type(index) is not int or index < 0:
@@ -28,21 +34,31 @@ def _address_ok(value):
 def parse_device_config(raw: Any, *, source: str = '<dict>') -> DeviceConfig:
     if not isinstance(raw, dict):
         raise ValueError(f'{source}: raw={raw!r}，期望 dict')
-    version = raw.get('schema_version')
+    address = raw.get('adb_address')
+    if address is not None and not _address_ok(address):
+        raise ValueError(f'{source}: adb_address={address!r}，期望 host:port (1..65535)')
+    version = raw.get('schema_version', DEVICE_CONFIG_SCHEMA_VERSION if address else None)
     if type(version) is not int or version != DEVICE_CONFIG_SCHEMA_VERSION:
         raise ValueError(f'{source}: schema_version={version!r}，期望整数 1')
     adb, manager = raw.get('adb_executable'), raw.get('mumu_manager_executable')
     if not isinstance(adb, str) or not adb.strip():
         raise ValueError(f'{source}: adb_executable={adb!r}，期望非空白字符串')
+    index = raw.get('instance_index')
+    if address is not None:
+        if index is None:
+            index = 0
+        # 旧契约拒绝空字符串；仅非空的纯空白占位符等同于未指定。
+        if isinstance(manager, str) and manager.isspace():
+            manager = None
+    elif manager is None:
+        raise ValueError(f'{source}: adb_address=None, mumu_manager_executable=None，至少指定一项')
     if manager is not None and (not isinstance(manager, str) or not manager.strip()):
         raise ValueError(f'{source}: mumu_manager_executable={manager!r}，期望非空白字符串')
-    _check_index(raw.get('instance_index'), source)
-    address = raw.get('adb_address')
-    if address is not None and not _address_ok(address):
-        raise ValueError(f'{source}: adb_address={address!r}，期望 host:port (1..65535)')
-    if address is None and manager is None:
-        raise ValueError(f'{source}: adb_address=None, mumu_manager_executable=None，至少指定一项')
-    return DeviceConfig(Path(adb), Path(manager) if manager else None, raw['instance_index'], address)
+    _check_index(index, source)
+    region = raw.get('region', DEFAULT_REGION_ID)
+    if region is None:
+        raise ValueError(f'{source}: region=None，期望 tw、cn 或 jp')
+    return DeviceConfig(Path(adb), Path(manager) if manager else None, index, address, region=get_region(region).id)
 
 def load_device_config(path: Path | None = None, *, runtime_root: str | Path | None = None) -> DeviceConfig:
     path = path or paths.device_config_path(runtime_root)
