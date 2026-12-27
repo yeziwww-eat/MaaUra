@@ -103,7 +103,7 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual(self.clicks[-4:], [(360, 1180), (199, 831), (360, 833), (355, 1215)])
         self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
         self.engine.fullscreen_ocr_fallback.assert_not_called()
-        self.assertFalse(DailyRacePlugin.verified)
+        self.assertIs(DailyRacePlugin.verified, True)
 
     def test_redline(self):
         for spec in COMMON_REDLINE_SPECS:

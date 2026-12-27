@@ -14,7 +14,7 @@ class DailyRacePlugin:
     id = 'daily_race'
     label = '每日竞赛'
     help_text = '仅使用免费每日竞赛券（自动批量挑战，绝不花宝石买票，遇到限时特卖自动取消）'
-    verified = False
+    verified = True
     tier = TaskTier.STANDARD
     recovery_mode = RecoveryMode.SESSION_REENTER
     risk_level = RiskLevel.FREE_ENERGY
