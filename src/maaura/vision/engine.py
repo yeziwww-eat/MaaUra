@@ -91,6 +91,13 @@ class VisionEngine:
     def package_name(self) -> str:
         return self.region.package_name
 
+    def read_package_version_code(self, package_name: str | None = None) -> int | None:
+        if self._device is None or self._config is None or self._injected[0] is not None:
+            return None
+        from maaura.runtime.app_update import read_package_version_code
+        return read_package_version_code(str(self._config.adb_executable), self._device.address,
+                                         self.package_name if package_name is None else package_name)
+
     def connect(self, *, address: str | None = None) -> ConnectedDevice:
         if self._device is not None:
             return self._device

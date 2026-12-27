@@ -4,6 +4,7 @@ import numpy as np
 
 from maaura.core.clock import now_local
 from maaura.core.text_norm import normalize_for_match
+from maaura.runtime.app_update import attempt_store_app_update
 from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.runtime.recovery import wait_data_download
@@ -144,8 +145,29 @@ def _known(ctx, frame, hit, escaping):
 
 def _wait_data_download(ctx, start_frame, sleep_fn, monotonic_fn, timeout_s=600.0):
     expected = tuple(s for s in _expected(ctx) if s in (COMMON_HOME, LOGIN_SKIP, CLOSE))
-    return wait_data_download(ctx.engine, start_frame, expected, REDLINES, ctx.check_cancelled,
-                              sleep_fn, monotonic_fn, timeout_s)
+    try:
+        return wait_data_download(ctx.engine, start_frame, expected, REDLINES, ctx.check_cancelled,
+                                  sleep_fn, monotonic_fn, timeout_s)
+    except RedlineViolationError as exc:
+        return start_frame, TaskResult(TaskStatus.BLOCKED_REDLINE, str(exc))
+
+
+def _should_restart(ctx, stagnant, escaping, restarted, action):
+    return (stagnant >= 12 and not (escaping or restarted) and action != 'desktop'
+            and ctx.settings['auto_restart_on_stuck'])
+
+
+def _update(ctx, tried, frame, sleep_fn, monotonic_fn):
+    if tried or not ctx.settings['auto_app_update']:
+        return '检测到客户端强制更新，请前往商店更新'
+    engine = ctx.engine
+    outcome = attempt_store_app_update(
+        engine, frame, package_name=ctx.package_name, check_cancelled=ctx.check_cancelled,
+        version_reader=lambda: engine.read_package_version_code(ctx.package_name)
+        if hasattr(engine, 'read_package_version_code') else None,
+        sleep_fn=sleep_fn, monotonic_fn=monotonic_fn)
+    if not outcome.ok:
+        return outcome.reason
 
 
 def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monotonic) -> TaskResult:
@@ -153,7 +175,8 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
     started = nav.reset_perf()
     expected = _expected(ctx)
     unknown = stagnant = 0
-    inspected = loading = escaping = launched = restarted = False
+    action = None
+    inspected = loading = escaping = launched = restarted = app_update_tried = False
     for _ in range(ctx.settings['max_steps']):
         ctx.check_cancelled()
         nav.record_step()
@@ -167,8 +190,7 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
             # 只累计与已过 L3 安全检查的帧完全相同的连续帧，桌面由自动拉起开关管理。
             unchanged = inspected and np.array_equal(frame, last)
             stagnant = stagnant + 1 if unchanged else 0
-            if (stagnant >= 12 and not (escaping or restarted) and action != 'desktop'
-                    and ctx.settings['auto_restart_on_stuck']):
+            if _should_restart(ctx, stagnant, escaping, restarted, action):
                 restart_game_app(engine, sleep_fn=sleep_fn)
                 restarted = launched = loading = True
                 inspected, stagnant, unknown = False, 0, 0
@@ -177,12 +199,13 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                 if notice == COMMON_MAINTENANCE:
                     return _finish(ctx, started, TaskStatus.MAINTENANCE, '官服维护中')
                 if notice == COMMON_APP_UPDATE:
-                    return _finish(ctx, started, TaskStatus.APP_UPDATE_REQUIRED, '检测到客户端强制更新，请前往商店更新')
+                    if reason := _update(ctx, app_update_tried, frame, sleep_fn, monotonic_fn):
+                        return _finish(ctx, started, TaskStatus.APP_UPDATE_REQUIRED, reason)
+                    app_update_tried = loading = True
+                    inspected, stagnant, unknown = False, 0, 0
+                    continue
                 if notice == COMMON_DATA_DOWNLOAD:
-                    try:
-                        frame, outcome = _wait_data_download(ctx, frame, sleep_fn, monotonic_fn)
-                    except RedlineViolationError as exc:
-                        return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, str(exc))
+                    frame, outcome = _wait_data_download(ctx, frame, sleep_fn, monotonic_fn)
                     if outcome:
                         return _finish(ctx, started, outcome.status, outcome.reason)
                     inspected, stagnant, unknown = False, 0, 0

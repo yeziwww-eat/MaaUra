@@ -20,9 +20,11 @@ HOME = 'common.home'
 
 class HomeTests(unittest.TestCase):
     def simulate(self, frames, texts=(), tp=(26, 100), box=(300, 800, 120, 60), has_skip=True,
-                 assets=None, **settings):
+                 assets=None, versions=None, **settings):
         plugin = HomePlugin()
-        engine = self.engine = Mock(perf=PerfCounter())
+        engine = self.engine = Mock(perf=PerfCounter(), package_name=DEFAULT_PACKAGE_NAME)
+        engine.read_package_version_code.return_value = None
+        engine.read_package_version_code.side_effect = versions
         engine.matcher.templates_root.joinpath.return_value.is_file.return_value = has_skip
         self.ledger = Mock()
         self.ms = 0
@@ -79,9 +81,21 @@ class HomeTests(unittest.TestCase):
         self.engine.start_app.assert_not_called()
 
     def test_update_no_tap(self):
-        result = self.simulate(['update_dialog'] * 15)
+        result = self.simulate(['update_dialog'] * 15, auto_app_update=False)
         self.assertEqual(result.status, TaskStatus.APP_UPDATE_REQUIRED)
         self.engine.tap.assert_not_called()
+
+    def test_store_then_download(self):
+        frames = ['update_dialog'] * 11 + ['store', 'ready'] + ['download_dialog'] * 5 + [HOME]
+        texts = {'update_dialog': ['前往商店'], 'store': ['更新'], 'ready': ['開啟'],
+                 'download_dialog': ['資料下載12MB確定']}
+        result = self.simulate(frames, texts, auto_app_update=True)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.start_app.assert_called_once_with(DEFAULT_PACKAGE_NAME)
+        self.assertEqual(self.engine.tap.call_args_list, [
+            call(450, 830, asserted_screen='common.app_update', allow_danger_band=False),
+            call(360, 830, asserted_screen='common.store_update', allow_danger_band=False),
+            call(450, 830, asserted_screen='common.data_download', allow_danger_band=False)])
 
     def test_home_assets(self):
         self.simulate([HOME], assets=(12345, 0))
@@ -261,6 +275,11 @@ class HomeTests(unittest.TestCase):
         defaults = plugin.default_settings()
         self.assertEqual(plugin.validate_settings(defaults), defaults)
         legacy = defaults.copy()
+        self.assertIs(legacy.pop('auto_app_update'), True)
+        self.assertEqual(plugin.validate_settings(legacy), defaults)
+        self.assertEqual({s['key']: s['type'] for s in plugin.settings_schema()}['auto_app_update'], 'bool')
+        with self.assertRaisesRegex(ValueError, 'auto_app_update'):
+            plugin.validate_settings(defaults | {'auto_app_update': 1})
         self.assertTrue(legacy.pop('auto_restart_on_stuck'))
         self.assertEqual(plugin.validate_settings(legacy), defaults)
         self.assertEqual({s['key']: s['type'] for s in plugin.settings_schema()}['auto_restart_on_stuck'], 'bool')
