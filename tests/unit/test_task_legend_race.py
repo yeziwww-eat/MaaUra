@@ -80,6 +80,24 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual([c.args for c in calls], [(505, 1003), (518, 834), (360, 1170), (361, 1182)])
         self.assertEqual(calls[1].kwargs['asserted_screen'], 'legend_race.resume')
 
+    def test_resume_lineup(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        button = (OcrItem('參賽！', .975, (313, 1152, 85, 36)),)
+        self.engine.ocr_roi.side_effect = [(OcrItem('繼續', .99, (475, 810, 80, 40)),), button, button,
+            (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
+        title = '東京優駿（日本打比）HARD'
+        self.engine.ocr_roi_text.side_effect = ['繼續競賽', '[', title, '', title, '自主訓練賽馬娘', '', '',
+            '新的獎盃已置於獎盃室', '傳奇競賽VS勝利獎券', '關閉', '恭喜獲勝！', '勝利報酬', '梦赛報酬',
+            '繼續', '每日傳奇競賽', '返回', '剩餘 0/1']
+        with patch('maaura.tasks.legend_race.runner.time.sleep'):
+            result = self.play('resume', *(['watch'] * 7), LEGEND_LIST, enabled=True, dry_run=False)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(result.payload['resumed_race'], title)
+        self.assertTrue(result.payload['resumed_win'])
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list],
+                         [(518, 834), (360, 1170), (360, 918), (515, 1177), (360, 1178), (75, 1078)])
+        self.assertEqual(self.engine.tap.call_args_list[1].kwargs['asserted_screen'], 'legend_race.resumed_lineup')
+
     def test_resume_then_daily(self):
         self.resume(LEGEND_RESULT, LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT, LEGEND_RESULT, LEGEND_LIST)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list],
@@ -167,6 +185,16 @@ class LegendRaceTests(unittest.TestCase):
             *self.engine.ocr_roi.side_effect]
         self.assertIn('dry_run', self.play(LEGEND_RACE_HUB, LEGEND_LIST, LEGEND_ENTRY).reason)
         self.assertEqual(self.engine.tap.call_args_list[0].args, (460, 915))
+
+    def test_grid_ambiguous_new(self):
+        self.engine.ocr_roi_text.side_effect = ['', '1/1']
+        self.engine.ocr_roi.side_effect = [(OcrItem('NEW', .93, (30, 837, 64, 33)),
+                                            OcrItem('NEW', .99, (240, 837, 78, 33)),
+                                            OcrItem('重砲', .99, (259, 859, 106, 47)))]
+        result = self.play(LEGEND_LIST)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.assertIn('同排多个', result.reason)
+        self.engine.tap.assert_not_called()
 
     def test_ticket_closed(self):
         for text in ('剩餘 0/1', '', '剩餘 1', '剩餘 11/1', '今日剩餘次數 0'):
