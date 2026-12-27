@@ -248,7 +248,28 @@ def _settlement(ctx, frame, stage, playback):
     return stage
 
 
-def _wait(ctx, *targets, playback=None):
+def _opponent(ctx, frame):
+    # 三列 NEW 卡先进入对手页，红色 HARD 赛事行并不是出赛确认框。
+    card = frame[640:740, 45:245, :3]
+    if not card.size or ((card[:, :, 2] > 180) & (card[:, :, 1] < 155)).mean() < .45:
+        return None
+    title = ctx.engine.ocr_roi_text(frame, (12, 10, 150, 40), only_rec=True) or ''
+    _guard(ctx, title)
+    if title != '每日傳奇競賽':
+        return None
+    roi = (30, 610, 660, 148)
+    text = ctx.engine.ocr_roi_text(frame, roi, only_rec=False) or ''
+    _guard(ctx, text)
+    if not ('HARD' in text and '主要報酬' in text and re.search(r'(草地|沙地)\s*\d{4}m', text)):
+        return None
+    ticket = ctx.engine.ocr_roi_text(frame, (604, 9, 82, 30), only_rec=True) or ''
+    _guard(ctx, ticket)
+    if ''.join(ticket.split()) != '1/1':
+        raise _Skip('对手详情页免费传奇券不足或无法核验')
+    return MatchResult('legend_race.opponent', 1, roi, 1, False)
+
+
+def _wait(ctx, *targets, playback=None, opponent=False):
     started = time.perf_counter()
     stage = None
     last = None
@@ -260,7 +281,7 @@ def _wait(ctx, *targets, playback=None):
         if hit and hit.screen_id == DATE_CHANGED.screen_id:
             raise _Skip('日期已变更，停止本轮')
         if not hit and playback is None:
-            hit = _is_resume_dialog(ctx, frame)
+            hit = _opponent(ctx, frame) if opponent else _is_resume_dialog(ctx, frame)
         if hit:
             return WaitOutcome(hit, frame, attempt, time.perf_counter() - started)
         if stage:
@@ -335,7 +356,11 @@ def _race(ctx, settings, verified, payload):
     had_failed = bool(failed)
     name, pos = _target(ctx, page, settings, failed)
     # 详情与普通每日竞赛共用模板，必须从双锚点传奇列表进入。
-    page = _tap(ctx, page, pos, LEGEND_ENTRY, LEGEND_SELECT)
+    _click(ctx, pos, page.match.screen_id)
+    page = _wait(ctx, LEGEND_ENTRY, LEGEND_SELECT, opponent=True)
+    if page.match.screen_id == 'legend_race.opponent':
+        _authorize(settings, verified or ctx.allow_unverified is True)
+        page = _tap(ctx, page, (145, 686), LEGEND_ENTRY, LEGEND_SELECT)
     if page.match.screen_id == LEGEND_ENTRY.screen_id:
         _ticket(ctx, page)
         _authorize(settings, verified or ctx.allow_unverified is True)

@@ -244,6 +244,27 @@ class LegendRaceTests(unittest.TestCase):
         self.assertTrue(self.engine.tap.call_args.kwargs['allow_danger_band'])
         self.assertEqual(result.perf.steps, 4)
 
+    def opponent(self, ticket):
+        frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+        frame[630:741, 42:248] = (90, 90, 230)
+        self.engine.match.side_effect = lambda f, *a, **kw: None if f is frame else self.match(f, *a, **kw)
+        self.engine.ocr_roi_text.side_effect = [
+            '剩餘 1/1', '每日傳奇競賽', 'NEW 日本打比 HARD 主要報酬 EX 東京草地2400m（中距離）逆',
+            ticket, '剩餘 1/1', '剩餘 1/1', '剩餘 1/1', 'WIN']
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        return self.play(LEGEND_LIST, frame, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT,
+                         LEGEND_RESULT, LEGEND_LIST, enabled=True, dry_run=False)
+
+    def test_opponent_hard(self):
+        self.assertEqual(self.opponent('1/1').status, TaskStatus.SUCCESS)
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list],
+                         [(110, 515), (145, 686), (360, 1040), (360, 1080), (361, 1182)])
+
+    def test_opponent_no_ticket(self):
+        self.assertEqual(self.opponent('0/1').status, TaskStatus.SKIPPED)
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list], [(110, 515)])
+        self.select.assert_not_called()
+
     def test_first_new(self):
         self.finish((110, 515))
 
