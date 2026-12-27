@@ -194,6 +194,7 @@ def _option(ctx, frame, spec, selected):
 
 def resolve_evolutions(ctx):
     last, selected, decided = None, [], False
+    confirmed = False
     for _ in range(16):
         frame, spec = s.observe(ctx, (s.TRAIN_EVO, s.TRAIN_AWAKEN, s.TRAIN_RANK))
         if spec == s.TRAIN_RANK:
@@ -206,6 +207,22 @@ def resolve_evolutions(ctx):
                 return frame, None
             if any(t in text for t in ('因子获得', '获得此因子', '報酬', '詳情', '前往主頁面', '历代', '获得宝石')):
                 return frame, None
+            if (any(i.score >= .9 and i.text == '技能進化！' and 800 <= i.box[1] <= 890 for i in items)
+                    and any(i.score >= .9 and i.text == 'TAP' and 300 <= i.box[0] <= 340
+                            and 1160 <= i.box[1] <= 1205 for i in items)):
+                s.tap(ctx, 'train.evo_animation', (360, 640))
+                sleep(.2)
+                continue
+            if any(i.score >= .9 and i.text == '確認技能進化' and i.box[1] < 90 for i in items):
+                buttons = [i for i in items if i.score >= .9 and i.text == '決定'
+                           and 445 <= i.box[0] <= 530 and 1140 <= i.box[1] <= 1190]
+                if not confirmed and len(buttons) == 1 and '确定要讓技能照此進化嗎' in text and not any(
+                        word in text for word in ('tp', '消耗', '使用', '花费')):
+                    x, y, w, h = buttons[0].box
+                    s.tap(ctx, 'train.evo_confirm', (x+w//2, y+h//2))
+                    confirmed = True
+                sleep(.2)
+                continue
             buttons = [i for i in items if normalize_for_match(i.text) in ('确认', '決定', '确定')
                        and i.score >= .9 and 410 <= i.box[0] <= 610 and 710 <= i.box[1] <= 850]
             if len(buttons) == 1 and ('進化' in text or '确认' in text or decided) and 'tp' not in text:

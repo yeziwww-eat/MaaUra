@@ -79,12 +79,15 @@ def _settle(ctx, spec, frame=None):
         frame, spec = resolve_evolutions(ctx)
     score = None
     sent = set()
-    for step in range(26):
+    # 无人岛评价、因子和分段报酬实测合计超过 40 帧；仅明确推进后重置空转预算。
+    idle = 0
+    for step in range(60):
         if spec == COMMON_HOME:
             return TaskResult(Status.SUCCESS, '育成结算完成', payload={
                 'score': score, 'fans': fans, 'exp': exp, 'remaining_skill_pt': remaining_pt})
-        if step == 25:
+        if idle >= 25 or step == 59:
             break
+        idle += 1
         text, items = s.settlement(ctx, frame)
         fans = fans or _gain(items, r'(?:新增|获得)粉[絲丝]数?|粉[絲丝]数')
         exp = exp or _gain(items, r'exp|(?:获得|玩家|支援卡)[經经][驗验]值?|[經经][驗验]值')
@@ -101,6 +104,7 @@ def _settle(ctx, spec, frame=None):
                  and '确定要' not in text)
         if not stale and (action := _result_action(spec, text, items)) and action[0] not in sent:
             s.tap(ctx, *action)
+            idle = 0
             if action[0] in ('train.factor', 'train.factor_confirm'):
                 sent.add(action[0])
         sleep(.2)

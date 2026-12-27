@@ -69,8 +69,8 @@ class Replay:
         self.perf.roi_ocr_calls += 1
         if roi == s.SKILL_PT_ROI:
             return (item('現有技能Pt', 300, 432), item(str(self.screen[2]), 550, 432), item('80', 550, 500))
-        if roi == s.COMPACT_ROI:
-            return (item(self.screen[5], 120, 330),)
+        if roi == (20, 963, 160, 53):
+            return (item(self.screen[5], 90, 979),)
         if roi == s.TP_LINE:
             return LINE
         if isinstance(self.screen, dict):
@@ -90,7 +90,7 @@ class Replay:
 
     def ocr_roi_text(self, frame, roi):
         self.perf.roi_ocr_calls += 1
-        if roi == (605, 975, 95, 42):
+        if roi == (610, 976, 43, 31):
             return self.screen[4]
         if roi == (310, 999, 100, 29):
             return self.screen[999]
@@ -312,7 +312,7 @@ class TestTrain(TestCase):
         self.assertEqual(r.payload, dict(score=12345, fans=12345, exp=1234, remaining_skill_pt=107))
         self.assertEqual(self.engine.swipes[0], ((360, 580, 360, 920, 400), s.SKILL_PAGE.screen_id))
         self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (230, 1100),
-                         (644, 996), (130, 340), (652, 615), (378, 1078), (516, 1180), (359, 833), (80, 1169),
+                         (644, 996), (100, 989), (652, 615), (378, 1078), (516, 1180), (359, 833), (80, 1169),
                          (517, 833), (510, 1100), (527, 783), (70, 300), (70, 600), (520, 1175), (527, 783),
                          (70, 700), (520, 1175), (70, 500), (520, 1175), (70, 600), (520, 1175), (362, 1175)])
         self.assertEqual(self.engine.swipes[-1], ((360, 900, 360, 620, 350), s.TRAIN_AWAKEN.screen_id))
@@ -352,6 +352,20 @@ class TestTrain(TestCase):
         self.assertEqual(r.payload, dict(score=12345, fans=3456, exp=789, remaining_skill_pt=None))
         self.assertEqual([args[-1] for args, _ in self.engine.swipes], [400] + [750] * 24)
         self.assertEqual(r.perf.fullscreen_ocr_calls, 0)
+
+    def test_island_evolution_and_long_rewards(self):
+        dialog = [item('確認技能進化', 267, 51), item('確定要讓技能照此進化嗎？', 217, 1060),
+                  item('決定', 478, 1162)]
+        tap = item('TAP', 315, 1182)
+        animation = [item('技能進化！', 45, 837), tap]
+        reward = [item('獲得報酬', 176, 12), item('累計粉絲數', 45, 427),
+                  item('186,639,572人(+488,932人)', 45, 485), item('繼續', 350, 1160)]
+        with patch('maaura.tasks.train.skill_buy.sleep'), patch('maaura.tasks.train.runner.sleep'):
+            r = self.play(s.TRAIN_END, '結束', dialog, dialog, [tap], animation, s.TRAIN_RANK,
+                          *([[]] * 15), reward, *([[]] * 13), COMMON_HOME, buy_skills=False)
+        self.assertEqual((r.status, r.payload['fans'], r.payload['exp']), (Status.SUCCESS, 488932, None))
+        self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (488, 1172), (360, 640),
+                                             (362, 1175), (360, 1170)])
 
     def test_grade_without_evolution(self):
         grade = [item('培育等級', 169, 7), item('評價分數', 196, 621), item('10,527', 346, 618),
