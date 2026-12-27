@@ -74,6 +74,14 @@ class VisionTests(unittest.TestCase):
                       (('1', 50), ('-2', 300)), (('1', 50), ('5/5', 300))):
             self.assertIsNone(read(*boxes))
 
+    def test_gold_icon_noise_and_low_confidence(self):
+        icon = OcrItem('0', .18, (0, 16, 10, 24))
+        gems = OcrItem('76,986', .99, (255, 5, 80, 20))
+        for score, expected in ((.94, (26637360, 76986)), (.85, (26637360, 76986)), (.84, None)):
+            gold = OcrItem('26,637,360', score, (44, 5, 120, 20))
+            self.result.return_value.all_results = [icon, gold, gems]
+            self.assertEqual(self.engine.read_gold_gems(self.frame), expected)
+
     def test_resources(self):
         self.result.side_effect = [Mock(all_results=[OcrItem(t, 1, (0, 0, 1, 1))])
                                    for t in ('量利05:1826/100', '11/100', '3/5', '', '', '', '')] + [None, object()]

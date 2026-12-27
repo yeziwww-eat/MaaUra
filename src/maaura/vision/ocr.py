@@ -97,7 +97,7 @@ class OcrRunner:
     def read_gold_gems(self, frame: np.ndarray) -> tuple[int, int] | None:
         items = self.ocr_roi(frame, GOLD_GEM_ROI, only_rec=False)
         numbers = sorted((item.box[0], item.text) for item in items
-                         if re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,12}', item.text))
+                         if item.score >= .85 and re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,12}', item.text))
         if len(numbers) != 2:
             return None
         (left, gold), (right, gems) = numbers
