@@ -6,17 +6,49 @@ from maaura.core.clock import now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.core.device_lease import DeviceLease
 from maaura.runtime.context import TaskContext
-from maaura.runtime.recovery import TaskCancelledError, probe_baseline
-from maaura.scheduler.policy import (HARD_RECOVERY_MAX_PER_TASK, PAUSED, compute_next_state,
-                                     pick_next_due_task, record_hard_recovery, refusal)
+from maaura.runtime.recovery import TaskCancelledError, perform_hard_recovery, probe_baseline
+from maaura.runtime.server_probe import ProbeState, ServerStatusProbe, safe_probe_server
+from maaura.scheduler.models import TaskRuntimeState
+from maaura.scheduler.policy import (HARD_RECOVERY_MAX_GLOBAL, HARD_RECOVERY_MAX_PER_TASK, PAUSED,
+                                     clear_maintenance, compute_next_state, enter_or_advance_maintenance,
+                                     pick_next_due_task, prune_recovery_timestamps, record_hard_recovery, refusal)
+from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_MAINTENANCE
+from maaura.vision.maintenance import detect_maintenance_or_update
 from maaura.scheduler.store import SchedulerStore
 from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus, TaskTier, get_plugin_tier, get_recovery_mode
 from maaura.vision.redline import RedlineViolationError
 
 
+def _default_maintenance_probe(engine, ledger, cancel):
+    frame = engine.capture()
+    baseline = probe_baseline(engine, ledger, frame)
+    notice = detect_maintenance_or_update(engine, frame)
+    if notice == COMMON_APP_UPDATE:
+        return TaskResult(TaskStatus.APP_UPDATE_REQUIRED, '客户端需要前往商店更新')
+    # 停在旧维护弹窗不代表仍在维护；重新进入比盲点确认按钮安全。
+    if notice == COMMON_MAINTENANCE or not baseline:
+        baseline = perform_hard_recovery(engine, ledger, cancel_event=cancel)
+        if baseline.status is not None:
+            return TaskResult(baseline.status, baseline.reason)
+    if baseline.ok and baseline.tp is not None and baseline.rp is not None:
+        return TaskResult(TaskStatus.SUCCESS, '官服已开服并同步主页')
+    return TaskResult(TaskStatus.MAINTENANCE, '尚未确认主页与资源，继续等待重探')
+
+
+def _maintenance_snapshot(cfg):
+    return dict(maintenance_mode=cfg.maintenance_mode, maintenance_reason=cfg.maintenance_reason,
+                maintenance_attempts=cfg.maintenance_attempts, maintenance_backoff_s=cfg.maintenance_backoff_s,
+                maintenance_next_probe=cfg.maintenance_next_probe.isoformat() if cfg.maintenance_next_probe else None,
+                maintenance_since=cfg.maintenance_since.isoformat() if cfg.maintenance_since else None)
+
+
 class SchedulerRunner:
     def __init__(self, store: SchedulerStore, context_factory, ledger, runs_store, *, on_event=None,
-                 notifier=None, hard_recovery_fn=None, stats_store=None):
+                 notifier=None, hard_recovery_fn=None, stats_store=None,
+                 server_probe: ServerStatusProbe | None = None, maintenance_probe_fn=None):
+        self.server_probe = server_probe
+        self._maintenance_probe = maintenance_probe_fn or _default_maintenance_probe
+        self._wake = Event()
         self.stats_store = stats_store
         self.store, self.context_factory = store, context_factory
         self.ledger, self.runs_store = ledger, runs_store
@@ -89,9 +121,75 @@ class SchedulerRunner:
         with self._serial:
             return self._run(task_id, self.store.load(), None, allow_unverified)
 
+    def _advance_maintenance(self, cfg, at, reason):
+        self._delay = enter_or_advance_maintenance(cfg, at, reason or '官服维护中')
+        self.store.save(cfg)
+        self._emit('maintenance', _maintenance_snapshot(cfg))
+
+    def _halt_for_app_update(self, cfg, key, reason):
+        clear_maintenance(cfg)
+        cfg.enabled = False
+        self._stop.set()
+        self._wake.set()
+        hint = '请前往应用商店更新客户端后再恢复挂机'
+        if any(a['level'] == 'error' and a['message'].endswith(hint) for a in cfg.alerts):
+            self.store.save(cfg)
+        else:
+            self._alert(cfg, key, 'error', f'{reason or "客户端强制更新"}；{hint}')
+
+    def _probe_maintenance(self, cfg, at):
+        external = safe_probe_server(self.server_probe)
+        if external.state == ProbeState.MAINTENANCE:
+            self._advance_maintenance(cfg, at, external.reason or '外部探针确认维护中')
+            return
+        with DeviceLease('scheduler', runtime_root=self.store.runtime_root, task_id='maintenance'):
+            cancel = Event()
+            with self._control:
+                self._current, self._cancel = 'maintenance', cancel
+            try:
+                ctx = self.context_factory('maintenance', {}, TaskRuntimeState())
+                result = self._maintenance_probe(ctx.engine, self.ledger, cancel)
+            except RedlineViolationError as exc:
+                result = TaskResult(TaskStatus.BLOCKED_REDLINE, str(exc))
+            except (DeviceConnectionError, JobTimeoutError, TaskCancelledError) as exc:
+                result = TaskResult(TaskStatus.MAINTENANCE, f'重探未完成：{exc}')
+            finally:
+                with self._control:
+                    self._current = self._cancel = None
+        if result.status == TaskStatus.SUCCESS:
+            clear_maintenance(cfg)
+            self.store.save(cfg)
+            self._delay = 0.1
+            self._emit('maintenance_cleared', _maintenance_snapshot(cfg))
+        elif result.status == TaskStatus.APP_UPDATE_REQUIRED:
+            self._halt_for_app_update(cfg, 'maintenance', result.reason)
+        elif result.status == TaskStatus.BLOCKED_REDLINE:
+            cfg.enabled = False
+            self._stop.set()
+            self._alert(cfg, 'maintenance', 'error', result.reason)
+        else:
+            self._advance_maintenance(cfg, at, result.reason)
+        return result
+
+    def probe_maintenance_now(self, now=None) -> dict:
+        with self._serial:
+            cfg = self.store.load()
+            if cfg.maintenance_mode:
+                self._probe_maintenance(cfg, now or now_local())
+                self._wake.set()
+            return _maintenance_snapshot(cfg)
+
     def tick_once(self, now=None):
         with self._serial:
             cfg, at = self.store.load(), now or now_local()
+            if cfg.maintenance_mode:
+                if not cfg.enabled:
+                    self._delay = cfg.poll_interval_s
+                    return
+                if cfg.maintenance_next_probe and at < cfg.maintenance_next_probe:
+                    self._delay = (cfg.maintenance_next_probe - at).total_seconds()
+                    return
+                return self._probe_maintenance(cfg, at)
             states = {k: s.for_day(at) for k, s in cfg.task_states.items()}
             changed = states != cfg.task_states
             cfg.task_states = states
@@ -107,7 +205,6 @@ class SchedulerRunner:
                 self._delay = min(self._delay, (pick.wake_at - at).total_seconds())
 
     def _execute(self, plugin, ctx, cfg, now, cancel):
-        from maaura.runtime import perform_hard_recovery
         recover = self._recover or perform_hard_recovery
         ready = True
         for attempt in range(HARD_RECOVERY_MAX_PER_TASK + 1):
@@ -123,17 +220,23 @@ class SchedulerRunner:
             if (cancel.is_set() or attempt == HARD_RECOVERY_MAX_PER_TASK
                     or get_recovery_mode(plugin) != RecoveryMode.SESSION_REENTER):
                 return replace(result, status=TaskStatus.NEEDS_REVIEW)
-            if record_hard_recovery(cfg, now or now_local(), result.reason):
+            at = now or now_local()
+            # 第三次仍须在重启前熔断；实际执行的恢复则先排除官服通知再计数。
+            if len(prune_recovery_timestamps(cfg.recovery_timestamps, at)) + 1 >= HARD_RECOVERY_MAX_GLOBAL:
+                record_hard_recovery(cfg, at, result.reason)
                 self._alert(cfg, plugin.id, 'degraded', cfg.degraded_reason)
                 return replace(result, status=TaskStatus.NEEDS_REVIEW, reason=cfg.degraded_reason)
-            self.store.save(cfg)
             try:
                 recovery = recover(ctx.engine, self.ledger, cancel_event=cancel)
+                if recovery.status in (TaskStatus.MAINTENANCE, TaskStatus.APP_UPDATE_REQUIRED):
+                    return replace(result, status=recovery.status, reason=recovery.reason)
                 ready = recovery.ok
                 if not ready:
                     result = replace(result, reason=recovery.reason)
             except (DeviceConnectionError, JobTimeoutError) as exc:
                 ready, result = False, replace(result, reason=str(exc))
+            record_hard_recovery(cfg, at, result.reason)
+            self.store.save(cfg)
         if (cfg.degraded and result.status == TaskStatus.SUCCESS and not cancel.is_set()
                 and get_plugin_tier(plugin) == TaskTier.CORE_SAFE):
             baseline = probe_baseline(ctx.engine, self.ledger, ctx.engine.capture())
@@ -185,9 +288,14 @@ class SchedulerRunner:
                     self._current = self._cancel = None
             end = now or now_local()
             updated = cfg.task_states[key] = compute_next_state(state, result, end)
-            cfg.wake_at = None
+            cfg.wake_at = cfg.maintenance_next_probe
             try:
-                self._save_result(cfg, plugin, result.payload)
+                if result.status == TaskStatus.MAINTENANCE:
+                    self._advance_maintenance(cfg, end, result.reason)
+                elif result.status == TaskStatus.APP_UPDATE_REQUIRED:
+                    self._halt_for_app_update(cfg, key, result.reason)
+                else:
+                    self._save_result(cfg, plugin, result.payload)
                 if result.spent_tp or result.spent_rp:
                     self.ledger.record_spend(now=end, spent_tp=result.spent_tp, spent_rp=result.spent_rp)
             except Exception:
@@ -222,12 +330,16 @@ class SchedulerRunner:
 
     def _loop(self):
         while not self._stop.is_set():
+            self._wake.clear()
+            if self._stop.is_set():
+                break
             try:
                 self.tick_once()
             except Exception:
                 logging.exception('调度异常')
                 self._delay = 30
-            self._stop.wait(timeout=self._delay)
+            if not self._stop.is_set():
+                self._wake.wait(timeout=self._delay)
 
     def start(self):
         with self._control:
@@ -239,6 +351,7 @@ class SchedulerRunner:
     def stop(self):
         with self._control:
             self._stop.set()
+            self._wake.set()
             thread = self._thread
         if thread and thread is not current_thread():
             thread.join(timeout=15)

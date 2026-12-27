@@ -8,7 +8,8 @@ from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, LOGIN_SKIP, REDLINES
-from maaura.vision.common_screens import COMMON_GACHA, COMMON_HOME
+from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE
+from maaura.vision.maintenance import detect_maintenance_or_update
 from maaura.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS,
                                    check_gem_screen, check_spend_guard)
 
@@ -147,6 +148,11 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                 restarted = launched = loading = True
                 inspected, stagnant, unknown = False, 0, 0
             elif not unchanged and nav.should_trigger_l3(unknown, monotonic_fn() - since):
+                notice = detect_maintenance_or_update(engine, frame)
+                if notice == COMMON_MAINTENANCE:
+                    return _finish(ctx, started, TaskStatus.MAINTENANCE, '官服维护中')
+                if notice == COMMON_APP_UPDATE:
+                    return _finish(ctx, started, TaskStatus.APP_UPDATE_REQUIRED, '检测到客户端强制更新，请前往商店更新')
                 inspected, last, unknown = True, frame, 0
                 reason, action = _recover(ctx, frame, starting=loading or launched)
                 if reason:

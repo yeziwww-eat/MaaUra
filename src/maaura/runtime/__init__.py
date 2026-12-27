@@ -5,9 +5,12 @@ from maaura.runtime.ledger import LedgerSnapshot, ResourceLedger
 from maaura.runtime.power import AwakeGuard, launch_game_app, restart_game_app
 from maaura.runtime.recovery import HardRecoveryResult, TaskCancelledError, perform_hard_recovery, run_with_reconnect_retry
 from maaura.runtime.runs_store import RunRecord, RunsStore
+from maaura.runtime.recovery import RecoveryOutcome
+from maaura.runtime.server_probe import ProbeState, ServerProbeResult, ServerStatusProbe, safe_probe_server
 from maaura.runtime.stats_store import StatsStore, gem_celebration_tier
 
 __all__ = (
+    'ProbeState', 'ServerProbeResult', 'ServerStatusProbe', 'safe_probe_server', 'RecoveryOutcome',
     'StatsStore', 'gem_celebration_tier',
     'HardRecoveryResult', 'perform_hard_recovery',
     'ResourceLedger', 'LedgerSnapshot', 'RunRecord', 'RunsStore',

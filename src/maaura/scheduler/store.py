@@ -4,7 +4,19 @@ from maaura.core.clock import format_iso, parse_iso
 from maaura.core.paths import scheduler_config_path
 from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
 from maaura.tasks._base import TaskStatus
+from maaura.scheduler.policy import MAINTENANCE_INITIAL_BACKOFF_S, MAINTENANCE_MAX_BACKOFF_S
 from maaura.tasks.registry import list_plugins
+
+_CONFIG_DATES = ('wake_at', 'maintenance_next_probe', 'maintenance_since')
+
+
+def _validate_maintenance(cfg):
+    if type(cfg.maintenance_attempts) is not int or cfg.maintenance_attempts < 0:
+        raise ValueError(f'{cfg.maintenance_attempts=} 应为非负整数')
+    delay = cfg.maintenance_backoff_s
+    if type(delay) is not int or not MAINTENANCE_INITIAL_BACKOFF_S <= delay <= MAINTENANCE_MAX_BACKOFF_S:
+        raise ValueError(f'maintenance_backoff_s={delay!r} 应为 300..1800 的整数')
+
 
 def _dates(data, convert, *keys):
     for key in keys:
@@ -26,7 +38,8 @@ class SchedulerStore:
         if not isinstance(raw, dict):
             raise ValueError(f'scheduler={raw!r} 应为对象')
         archive = raw.pop('_orphaned', {})
-        cfg = SchedulerConfig(**_dates(raw, parse_iso, 'wake_at'), orphaned=archive)
+        cfg = SchedulerConfig(**_dates(raw, parse_iso, *_CONFIG_DATES), orphaned=archive)
+        _validate_maintenance(cfg)
         for name, default in asdict(SchedulerConfig()).items():
             value = getattr(cfg, name)
             if default is not None and type(value) is not type(default):
@@ -61,7 +74,8 @@ class SchedulerStore:
         return cfg
 
     def save(self, config: SchedulerConfig, *, keep_backup=True):
-        raw = _dates(asdict(config), format_iso, 'wake_at')
+        _validate_maintenance(config)
+        raw = _dates(asdict(config), format_iso, *_CONFIG_DATES)
         raw['recovery_timestamps'] = [format_iso(t) for t in config.recovery_timestamps]
         raw['_orphaned'] = raw.pop('orphaned')
         for state in raw['task_states'].values():

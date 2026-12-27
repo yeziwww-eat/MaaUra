@@ -1,0 +1,206 @@
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import numpy as np
+from maa.controller import CustomController
+from maa.resource import Resource
+from maa.tasker import Tasker
+from PIL import Image
+
+from maaura.core.atomic_io import write_json_atomic
+from maaura.core.clock import now_local
+from maaura.core.device import wait_job_bounded
+from maaura.core.paths import resource_dir
+from maaura.runtime import (ProbeState, RecoveryOutcome, ServerProbeResult, ServerStatusProbe,
+                            TaskContext, perform_hard_recovery, safe_probe_server)
+from maaura.scheduler import SchedulerRunner, SchedulerStore, pick_next_due_task
+from maaura.scheduler.policy import next_maintenance_backoff
+from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus as S
+from maaura.tasks.home import HomePlugin
+from maaura.tasks.home.runner import run_home
+from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_HOME, COMMON_MAINTENANCE
+from maaura.vision.engine import PerfCounter
+from maaura.vision.maintenance import (DIALOG_BODY_ROI, DIALOG_BTN_ROI, DIALOG_TITLE_ROI,
+                                       classify_service_notice, detect_maintenance_or_update)
+from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem, OcrRunner
+from tests.contract.test_scheduler_contract import DummyPlugin
+
+
+class MaintenanceContract(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.at, self.plugin = now_local(), DummyPlugin()
+        self.plugin.run = Mock(return_value=TaskResult(S.MAINTENANCE, '维护'))
+        self.store = SchedulerStore([self.plugin], runtime_root=tmp.name)
+        cfg = self.store.load()
+        cfg.enabled = True
+        cfg.task_states[self.plugin.id].next_run = self.at
+        self.store.save(cfg)
+        self.factory, self.external, self.events = Mock(), Mock(probe=Mock()), []
+        self.external.probe.return_value = ServerProbeResult(ProbeState.UNKNOWN)
+        self.game = Mock(return_value=TaskResult(S.MAINTENANCE))
+        self.recover = Mock()
+        self.runner = self.restart()
+
+    def restart(self):
+        self.store = SchedulerStore([self.plugin], runtime_root=self.store.runtime_root)
+        return SchedulerRunner(self.store, self.factory, Mock(), [], server_probe=self.external,
+                               maintenance_probe_fn=self.game, hard_recovery_fn=self.recover,
+                               on_event=lambda kind, data: self.events.append(kind))
+
+    def test_unlimited_backoff_and_restart(self):
+        at = self.at
+        for attempt, delay in enumerate((300, 600, 1200, 1800, 1800, 1800), 1):
+            self.runner.tick_once(at)
+            self.runner = self.restart()
+            cfg = self.store.load()
+            self.assertTrue(cfg.enabled and cfg.maintenance_mode)
+            self.assertEqual((cfg.maintenance_attempts, cfg.maintenance_backoff_s), (attempt, delay))
+            self.assertEqual(cfg.maintenance_since, self.at)
+            at += timedelta(seconds=delay)
+            self.assertEqual((cfg.wake_at, cfg.maintenance_next_probe), (at, at))
+            self.assertEqual(pick_next_due_task([self.plugin], cfg, at), (None, at, '官服维护等待中'))
+            state = cfg.task_states[self.plugin.id]
+            self.assertEqual((state.consecutive_failures, state.daily_runs, state.last_status), (0, 0, None))
+            self.assertEqual(state.next_run, self.at)
+            self.assertEqual((cfg.recovery_timestamps, cfg.degraded), ([], False))
+            with patch('maaura.scheduler.runner.DeviceLease') as lease:
+                self.runner.tick_once(at - timedelta(microseconds=1))
+                lease.assert_not_called()
+        self.assertEqual(self.events.count('maintenance'), 6)
+        self.assertEqual(self.game.call_count, 5)
+        self.assertEqual(next_maintenance_backoff(10**20), 1800)
+        self.recover.assert_not_called()
+
+    def test_recovery_notice_does_not_count(self):
+        self.plugin.recovery_mode = RecoveryMode.SESSION_REENTER
+        self.plugin.run.return_value = TaskResult(S.RECOVERABLE)
+        self.recover.return_value = RecoveryOutcome(False, '官服维护中', status=S.MAINTENANCE)
+        with patch('maaura.scheduler.runner.record_hard_recovery') as record:
+            self.assertEqual(self.runner.tick_once(self.at).status, S.MAINTENANCE)
+            record.assert_not_called()
+        self.recover.assert_called_once()
+        self.assertEqual(self.store.load().recovery_timestamps, [])
+
+    def test_external_and_manual_probe(self):
+        self.assertIsInstance(self.external, ServerStatusProbe)
+        self.assertEqual(safe_probe_server(None).state, ProbeState.UNKNOWN)
+        before = self.runner.probe_maintenance_now(self.at)
+        self.assertFalse(before['maintenance_mode'])
+        self.external.probe.assert_not_called()
+        self.runner.tick_once(self.at)
+        self.external.probe.return_value = ServerProbeResult(ProbeState.MAINTENANCE, '公告确认')
+        with patch('maaura.scheduler.runner.DeviceLease') as lease:
+            snap = self.runner.probe_maintenance_now(self.at)
+            lease.assert_not_called()
+        self.assertEqual((snap['maintenance_reason'], snap['maintenance_backoff_s']), ('公告确认', 600))
+        self.game.assert_not_called()
+        self.external.probe.side_effect = OSError('offline')
+        with self.assertLogs(level='ERROR'):
+            self.assertEqual(self.runner.probe_maintenance_now(self.at)['maintenance_attempts'], 3)
+        self.game.assert_called_once()
+        self.external.probe.side_effect = None
+        self.external.probe.return_value = ServerProbeResult(ProbeState.ONLINE)
+        self.game.return_value = TaskResult(S.SUCCESS)
+        self.assertEqual(self.runner.probe_maintenance_now(self.at), before)
+        self.assertEqual(self.game.call_count, 2)
+        self.assertIn('maintenance_cleared', self.events)
+        self.plugin.run.return_value = TaskResult(S.SUCCESS)
+        self.assertEqual(self.runner.tick_once(self.at).status, S.SUCCESS)
+        self.assertEqual(self.store.load().task_states[self.plugin.id].daily_runs, 1)
+
+    def test_update_halts_and_deduplicates(self):
+        self.runner.tick_once(self.at)
+        self.game.return_value = TaskResult(S.APP_UPDATE_REQUIRED, '强制更新')
+        self.runner.tick_once(self.store.load().wake_at)
+        self.runner.tick_once(self.at + timedelta(days=2))
+        self.game.assert_called_once()
+        self.plugin.run.assert_called_once()
+        cfg = self.store.load()
+        self.assertFalse(cfg.enabled or cfg.maintenance_mode)
+        self.assertIsNone(cfg.wake_at)
+        self.plugin.run.return_value = TaskResult(S.APP_UPDATE_REQUIRED)
+        self.runner.run_task_now(self.plugin.id)
+        cfg = self.store.load()
+        self.assertEqual([a['level'] for a in cfg.alerts], ['error'])
+        self.assertIn('应用商店', cfg.alerts[0]['message'])
+        self.assertEqual(cfg.task_states[self.plugin.id].last_status, S.APP_UPDATE_REQUIRED)
+
+    def test_automatic_resume_from_baseline(self):
+        self.game = None
+        runner = self.restart()
+        runner.tick_once(self.at)
+        engine = self.factory.return_value.engine
+        engine.match.return_value = COMMON_HOME
+        engine.read_tp.return_value, engine.read_rp.return_value = (35, 100), (1, 5)
+        engine.ocr_roi.return_value = ()
+        at = self.store.load().wake_at
+        self.assertEqual(runner.tick_once(at).status, S.SUCCESS)
+        runner.ledger.observe_tp.assert_called_once()
+        runner.ledger.observe_rp.assert_called_once()
+        cfg = self.store.load()
+        self.assertEqual((cfg.maintenance_mode, cfg.maintenance_backoff_s, cfg.wake_at), (False, 300, None))
+        self.plugin.run.return_value = TaskResult(S.SUCCESS)
+        self.assertEqual(runner.tick_once(at).status, S.SUCCESS)
+
+    def test_store_bounds(self):
+        for field, value in [('maintenance_attempts', -1), ('maintenance_attempts', True),
+                             ('maintenance_backoff_s', 299), ('maintenance_backoff_s', 1801)]:
+            write_json_atomic(self.store.path, {field: value})
+            with self.assertRaisesRegex(ValueError, field):
+                self.store.load()
+
+
+class ServiceNoticeContract(TestCase):
+    def test_notice_boundaries(self):
+        for button in ('返回標題', '確定', '確認'):
+            self.assertEqual(classify_service_notice('維護中', '', button), COMMON_MAINTENANCE)
+        for body in ('維護期間', '目前正在進行維護'):
+            self.assertEqual(classify_service_notice('維護中', body), COMMON_MAINTENANCE)
+        self.assertEqual(classify_service_notice('發現新版本', '請前往商店更新'), COMMON_APP_UPDATE)
+        for title in ('公告', '新版本公告', '緊急維護補償', '維護中獎勵', '獲得獎勵'):
+            self.assertIsNone(classify_service_notice(title, '維護期間發現新版本，請前往商店更新', '確認'))
+        self.assertIsNone(classify_service_notice('版本更新', '已是最新版本'))
+        engine = Mock()
+        engine.ocr_roi.return_value = [OcrItem('維護中', .899, DIALOG_TITLE_ROI)]
+        self.assertIsNone(detect_maintenance_or_update(engine, 'frame'))
+        engine.ocr_roi.assert_called_once_with('frame', DIALOG_TITLE_ROI, only_rec=False)
+
+    def test_home_and_recovery_before_fullscreen(self):
+        for title, body, status in [('維護中', '目前正在進行維護', S.MAINTENANCE),
+                                    ('發現新版本', '請前往商店更新', S.APP_UPDATE_REQUIRED)]:
+            engine = Mock(perf=PerfCounter())
+            engine.match.return_value = None
+            labels = {DIALOG_TITLE_ROI: title, DIALOG_BODY_ROI: body, DIALOG_BTN_ROI: '確認'}
+            engine.ocr_roi.side_effect = lambda frame, roi, **kw: [OcrItem(labels[roi], .90, roi)]
+            outcome = perform_hard_recovery(engine, Mock(), restart_pause_s=0)
+            self.assertEqual((outcome.ok, outcome.status), (False, status))
+            waits = []
+            ctx = TaskContext('home', HomePlugin().default_settings(), engine, Navigator(engine), Mock())
+            result = run_home(ctx, sleep_fn=waits.append, monotonic_fn=lambda: sum(waits))
+            self.assertEqual(result.status, status)
+            engine.fullscreen_ocr_fallback.assert_not_called()
+            engine.tap.assert_not_called()
+
+    def test_offline_service_frames(self):
+        folder = Path(__file__).resolve().parents[2] / '.runtime/tmp/live_train_89'
+        if not (folder / 'stopped.png').is_file():
+            self.skipTest('未提供维护现场截图')
+
+        class OfflineController(CustomController):
+            def request_uuid(self):
+                return 'offline-notice'
+
+        resource, controller, tasker = Resource(), OfflineController(), Tasker()
+        wait_job_bounded(resource.post_bundle(resource_dir()), timeout_s=15, label='bundle')
+        self.assertTrue(tasker.bind(resource, controller))
+        engine = OcrRunner(tasker)
+        for name, expected in [('stopped.png', COMMON_MAINTENANCE), ('initial.png', None)]:
+            with Image.open(folder / name) as image:
+                frame = np.ascontiguousarray(np.asarray(image.convert('RGB'))[:, :, ::-1])
+            self.assertEqual(detect_maintenance_or_update(engine, frame), expected, name)

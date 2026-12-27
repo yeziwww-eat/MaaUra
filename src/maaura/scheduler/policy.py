@@ -5,7 +5,33 @@ from maaura.core.clock import next_game_day_reset
 from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
 from maaura.tasks._base import RiskLevel, TaskPlugin, TaskResult, TaskStatus, TaskTier, get_plugin_tier
 
-PAUSED = (TaskStatus.BLOCKED_REDLINE, TaskStatus.NEEDS_REVIEW)
+PAUSED = (TaskStatus.BLOCKED_REDLINE, TaskStatus.NEEDS_REVIEW, TaskStatus.APP_UPDATE_REQUIRED)
+MAINTENANCE_INITIAL_BACKOFF_S = 300
+MAINTENANCE_MAX_BACKOFF_S = 1800
+
+
+def next_maintenance_backoff(attempt: int) -> int:
+    return min(MAINTENANCE_MAX_BACKOFF_S, MAINTENANCE_INITIAL_BACKOFF_S * 2 ** max(0, min(attempt - 1, 10)))
+
+
+def enter_or_advance_maintenance(config: SchedulerConfig, now: datetime, reason: str) -> int:
+    config.maintenance_mode = True
+    config.maintenance_since = config.maintenance_since or now
+    config.maintenance_attempts += 1
+    config.maintenance_reason = reason
+    delay = config.maintenance_backoff_s = next_maintenance_backoff(config.maintenance_attempts)
+    config.wake_at = config.maintenance_next_probe = now + timedelta(seconds=delay)
+    return delay
+
+
+def clear_maintenance(config: SchedulerConfig) -> None:
+    config.maintenance_mode = False
+    config.maintenance_reason = ''
+    config.maintenance_attempts = 0
+    config.maintenance_backoff_s = MAINTENANCE_INITIAL_BACKOFF_S
+    config.wake_at = config.maintenance_next_probe = config.maintenance_since = None
+
+
 HARD_RECOVERY_WINDOW_S = 1800
 HARD_RECOVERY_MAX_GLOBAL = 3
 HARD_RECOVERY_MAX_PER_TASK = 3
@@ -35,6 +61,8 @@ def refusal(plugin: TaskPlugin, allow_unverified=False) -> str:
     return ''
 
 def pick_next_due_task(plugins, config: SchedulerConfig, now: datetime) -> SchedulePick:
+    if config.maintenance_mode:
+        return SchedulePick(wake_at=config.maintenance_next_probe, reason='官服维护等待中')
     best = SchedulePick()
     for p in plugins:
         if config.degraded and get_plugin_tier(p) != TaskTier.CORE_SAFE:
@@ -60,6 +88,8 @@ def pick_next_due_task(plugins, config: SchedulerConfig, now: datetime) -> Sched
 
 def compute_next_state(state: TaskRuntimeState, result: TaskResult, now: datetime, *, retry_backoff_s=300):
     state = state.for_day(now)
+    if result.status == TaskStatus.MAINTENANCE:
+        return state
     if result.status == TaskStatus.RECOVERABLE:
         result = replace(result, status=TaskStatus.NEEDS_REVIEW)
     wake, failures = result.next_run, state.consecutive_failures

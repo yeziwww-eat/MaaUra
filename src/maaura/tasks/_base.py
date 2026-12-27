@@ -44,6 +44,8 @@ class TaskStatus(StrEnum):
     BLOCKED_REDLINE = "blocked_redline"  # 命中宝石/恢复道具等安全红线停手
     FAILED = "failed"
     RECOVERABLE = 'recoverable'
+    MAINTENANCE = "maintenance"
+    APP_UPDATE_REQUIRED = "app_update_required"
 
 
 @dataclass(frozen=True, slots=True)

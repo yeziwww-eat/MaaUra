@@ -5,7 +5,9 @@ from typing import Any, Callable, TypeVar
 from maaura.core.clock import now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.runtime.power import AwakeGuard as AwakeGuard
-from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maaura.tasks._base import TaskStatus
+from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS
+from maaura.vision.maintenance import detect_maintenance_or_update
 from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
 
 T = TypeVar('T')
@@ -32,6 +34,10 @@ class HardRecoveryResult:
     reason: str
     tp: tuple[int, int] | None = None
     rp: tuple[int, int] | None = None
+    status: TaskStatus | None = None
+
+
+RecoveryOutcome = HardRecoveryResult
 
 
 def probe_baseline(engine, ledger, frame, redline_specs=COMMON_REDLINE_SPECS, home_spec=COMMON_HOME):
@@ -69,8 +75,14 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
     while monotonic_fn() < deadline:
         check()
         frame = engine.capture()
-        if result := probe_baseline(engine, ledger, frame, redline_specs, home_spec):
-            return result
+        baseline = probe_baseline(engine, ledger, frame, redline_specs, home_spec)
+        notice = detect_maintenance_or_update(engine, frame)
+        if notice == COMMON_MAINTENANCE:
+            return RecoveryOutcome(False, '官服维护中', status=TaskStatus.MAINTENANCE)
+        if notice == COMMON_APP_UPDATE:
+            return RecoveryOutcome(False, '客户端需要前往商店更新', status=TaskStatus.APP_UPDATE_REQUIRED)
+        if baseline:
+            return baseline
         if monotonic_fn() >= fallback:
             items = engine.fullscreen_ocr_fallback(frame, reason='重启后连续未命中确定性锚点')
             text = ''.join(''.join(item.text for item in items).split()).upper()

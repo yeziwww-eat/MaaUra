@@ -37,3 +37,9 @@ class SchedulerConfig:
     alerts: list[dict[str, Any]] = field(default_factory=list)
     close_action: str = 'exit'
     confirm_on_exit: bool = True
+    maintenance_mode: bool = False
+    maintenance_reason: str = ''
+    maintenance_attempts: int = 0
+    maintenance_backoff_s: int = 300
+    maintenance_next_probe: datetime | None = None
+    maintenance_since: datetime | None = None
