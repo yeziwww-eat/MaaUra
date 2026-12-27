@@ -1,6 +1,6 @@
 import re
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -236,6 +236,27 @@ def _is_resume_dialog(ctx, frame):
     return MatchResult('legend_race.resume', hits[0].score, RESUME_BTN_ROI, 1, False)
 
 
+@dataclass(frozen=True, slots=True)
+class _PreLineup(MatchResult):
+    title: str = ''
+
+
+def _is_pre_lineup(ctx, frame):
+    # 未扣券的缓存名单有返回和繼續；已扣券名单只有居中的參賽！。
+    # 整块徽标和绿钮的边框会干扰单行识别，实机宽框曾将「繼續」读作「-繼網」。
+    anchors = (((210, 65, 370, 48), r'[\u4e00-\u9fff（）() ]{2,30}HARD'),
+               ((40, 77, 46, 25), 'EX'), ((20, 1135, 130, 80), '返回'),
+               ((310, 1155, 100, 40), '繼續'))
+    hits = []
+    for roi, pattern in anchors:
+        items = ctx.engine.ocr_roi(frame, roi, only_rec=True)
+        _guard(ctx, ' '.join(i.text for i in items))
+        if len(items) != 1 or not items[0].score >= .95 or not re.fullmatch(pattern, items[0].text):
+            return None
+        hits.append(items[0])
+    return _PreLineup('legend_race.pre_lineup', min(i.score for i in hits), anchors[-1][0], 1, title=hits[0].text)
+
+
 def _click(ctx, pos, screen):
     ctx.check_cancelled()
     ctx.engine.tap(*pos, asserted_screen=screen, allow_danger_band=1090 <= pos[1] <= 1265)
@@ -363,6 +384,8 @@ def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool
             raise _Skip('日期已变更，停止本轮')
         if not hit and playback is None:
             hit = _opponent(ctx, frame) if opponent else _is_resume_dialog(ctx, frame)
+            if not hit and LEGEND_LIST in targets:
+                hit = _is_pre_lineup(ctx, frame)
         if hit:
             return WaitOutcome(hit, frame, attempt, time.perf_counter() - started)
         if stage:
@@ -385,7 +408,7 @@ def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool
                         stage = 'race'
                         playback.update(lineup=True, resumed_race=title)
                         _click(ctx, (360, 1170), 'legend_race.resumed_lineup')
-                elif label in labels and label != last:
+                elif label in labels and label != last and 'pre_lineup' not in playback:
                     _click(ctx, _locate(items, roi, labels), 'legend_race.playback')
                     last = label
         # 实机完整赛程超过一分钟，拍摄和快进图标均不是确认按钮。
@@ -442,7 +465,7 @@ def _selection(ctx, page):
     return page, None
 
 
-def _race(ctx, settings, verified, payload):
+def _enter(ctx):
     page = _wait(ctx, LEGEND_LIST, LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB, COMMON_HOME)
 
     if page.match.screen_id == COMMON_HOME.screen_id:
@@ -455,7 +478,22 @@ def _race(ctx, settings, verified, payload):
                 page = _wait(ctx, LEGEND_LIST)
             else:
                 page = _tap(ctx, page, pos, target, danger=1090 <= pos[1] <= 1265)
+    return page
+
+
+def _race(ctx, settings, verified, payload):
+    page = _enter(ctx)
     failed = list(dict.fromkeys(n.strip() for n in settings['failed_skip'].split(',') if n.strip()))
+    if isinstance(page.match, _PreLineup):
+        if settings['dry_run']:
+            raise _Skip('dry_run 拦截：检测到传奇竞赛未扣券出赛名单，确认前停手')
+        _authorize(settings, verified or ctx.allow_unverified is True)
+        name = page.match.title
+        payload['pre_lineup'] = name
+        _click(ctx, (360, 1173), page.match.screen_id)
+        page = _wait(ctx, LEGEND_RESULT, playback=payload, allow_item_confirm=True)
+        _complete(ctx, page, name, failed, payload, payload, resumed=False)
+        return
     if page.match.screen_id == 'legend_race.resume':
         name = ctx.engine.ocr_roi_text(page.frame, RESUME_RACE_ROI, only_rec=True)
         _guard(ctx, name or '')
@@ -519,6 +557,10 @@ def _finish(ctx, page, settings, verified, name, failed, payload, *, resumed, fr
         _ticket(ctx, page, resumed=resumed, from_opponent=from_opponent, modal=modal)
         _click(ctx, (360, 1080), page.match.screen_id)
         page = _wait(ctx, LEGEND_RESULT, playback=playback, allow_item_confirm=not resumed)
+    return _complete(ctx, page, name, failed, payload, playback, resumed=resumed)
+
+
+def _complete(ctx, page, name, failed, payload, playback, *, resumed):
     name = payload['resumed_race'] if resumed else name
     if page.match.screen_id in (LEGEND_LIST.screen_id, COMMON_HOME.screen_id):
         _result(playback['outcome'], name, failed, payload)
