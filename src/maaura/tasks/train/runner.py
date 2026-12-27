@@ -72,13 +72,25 @@ def _enter_skills(ctx, frame):
     # 履历切场时标题先于底部按钮出现；旧落点压在 Pt 数字下缘，可能吞点。
     deadline = monotonic() + 8
     spec = s.TRAIN_END
+    attempts = 0
+    retry_at = 0
     while monotonic() < deadline:
-        if spec == s.TRAIN_END and color_ratio_in_roi(
+        if attempts < 3 and monotonic() >= retry_at and spec == s.TRAIN_END and color_ratio_in_roi(
                 frame, (95, 1056, 225, 20), lambda b, g, r: (b > 175) & (g > 150) & (g-r > 65)) > .65:
             s.tap(ctx, spec, (207, 1063))
-            return
-        sleep(.12)
-        frame, spec = s.observe(ctx, (s.TRAIN_END,))
+            attempts += 1
+            started = monotonic()
+            retry_at, deadline = started + 2.5, started + 3
+        else:
+            sleep(.15)
+        frame, spec = s.observe(ctx, (s.SKILL_PAGE, s.TRAIN_END))
+        if spec == s.SKILL_PAGE:
+            return frame
+        if attempts and spec is None:
+            # 一旦离开结束页，只等加载完成，不能在切页残影上补拍。
+            return s.wait(ctx, (s.SKILL_PAGE,), timeout=8)[0]
+    if attempts:
+        raise s.Review("未确认 ['train.skill_page']")
     raise s.Review('培育结束确认页技能按钮未就绪')
 
 
@@ -89,8 +101,7 @@ def _settle(ctx, spec, frame=None):
         frame, spec = s.wait(ctx, (s.TRAIN_END,))
     if spec == s.TRAIN_END:
         if ctx.settings['buy_skills']:
-            _enter_skills(ctx, frame)
-            remaining_pt = buy_skills(ctx)
+            remaining_pt = buy_skills(ctx, _enter_skills(ctx, frame))
         s.tap(ctx, spec, (510, 1100))
         s.wait(ctx, word='結束', roi=(405, 730, 230, 110))
         s.tap(ctx, 'train.end_dialog', (527, 783))

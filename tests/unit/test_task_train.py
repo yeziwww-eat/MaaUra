@@ -512,6 +512,16 @@ class TestTrain(TestCase):
                          (70, 700), (520, 1175), (70, 500), (520, 1175), (70, 600), (520, 1175), (362, 1175)])
         self.assertEqual(self.engine.swipes[-1], ((360, 900, 360, 620, 350), s.TRAIN_AWAKEN.screen_id))
 
+    def test_skill_entry_retry_after_animation(self):
+        self.menu_clock()
+        plus = (s.SKILL_PAGE, 20, 600, (615,), '降序', '')
+        with patch('maaura.tasks.train.skill_buy.sleep'):
+            r = self.play(s.TRAIN_END, *([s.TRAIN_END] * 18), plus, plus, plus, '確定', '關閉',
+                          (s.SKILL_PAGE, 40, 107, (), '', ''), s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+        self.assertEqual((r.status, r.spent_tp, r.payload['remaining_skill_pt']), (Status.SUCCESS, 0, 107))
+        self.assertEqual(self.engine.clicks, [(207, 1063), (207, 1063), (652, 615), s.DECIDE, s.OK,
+                                              s.CLOSE, s.BACK, (510, 1100), (527, 783), (362, 1175)])
+
     def test_scroll_warning_direct_return(self):
         p = s.SKILL_PAGE
         first = (p, 0, 500, (), '降序', '')

@@ -124,9 +124,10 @@ def _purchase(ctx):
     raise s.Review('技能获得结果未确认')
 
 
-def buy_skills(ctx) -> int | None:
+def buy_skills(ctx, frame=None) -> int | None:
     page = (s.SKILL_PAGE,)
-    frame, _ = s.wait(ctx, page)
+    if frame is None:
+        frame, _ = s.wait(ctx, page)
     if normalize_for_match(ctx.engine.ocr_roi_text(frame, s.SORT_ORDER_ROI)) == '升序':
         s.tap(ctx, s.SKILL_PAGE, s.DESC)
         frame, _ = s.wait(ctx, page)
