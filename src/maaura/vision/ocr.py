@@ -100,7 +100,7 @@ class OcrRunner:
                          if item.score >= .85 and re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,12}', item.text))
         # 2.30.5 宽框会把金币千分逗号读成点；仅在原位窄框独立读出相同数字和正确逗号时采信。
         dotted = [i for i in items if i.score >= .85 and 220 <= i.box[0] <= 335
-                  and re.fullmatch(r'\d{1,3}(?:\.\d{3})+', i.text)]
+                  and re.fullmatch(r'\d{1,3}(?:[.,]\d{3})+', i.text) and '.' in i.text]
         if len(dotted) == 1 and len(numbers) == 1 and numbers[0][0] >= 430:
             check = self.ocr_roi(frame, (224, 92, 116, 26), only_rec=True)
             if len(check) == 1 and check[0].score >= .85 and check[0].text == dotted[0].text.replace('.', ','):

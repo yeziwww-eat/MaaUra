@@ -1,10 +1,10 @@
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from maaura.core.clock import now_local
+from maaura.core.clock import game_day_key
 from maaura.core.device import JobTimeoutError
 from maaura.runtime import HardRecoveryResult, ResourceLedger, TaskContext, perform_hard_recovery
 from maaura.scheduler import SchedulerRunner, SchedulerStore, pick_next_due_task
@@ -22,8 +22,13 @@ class RecoveryContract(TestCase):
         self.p.risk_level, self.safe.id = RiskLevel.FREE_ENERGY, 'probe'
         self.p.run, self.safe.run = Mock(), Mock(return_value=TaskResult(S.SUCCESS))
         self.store = SchedulerStore([self.p, self.safe], runtime_root=tmp.name)
+        self.now = datetime(2026, 12, 27, 12, tzinfo=timezone(timedelta(hours=8)))
+        clock = patch('maaura.scheduler.runner.now_local', return_value=self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
         cfg = self.store.load()
         cfg.enabled = True
+        cfg.last_daily_restart_day = game_day_key(self.now)
         self.store.save(cfg)
         self.engine, self.ledger = Mock(), ResourceLedger(runtime_root=tmp.name)
         self.engine.match.return_value = COMMON_HOME
@@ -48,7 +53,7 @@ class RecoveryContract(TestCase):
     def test_independent_limit(self):
         self.p.run.side_effect = JobTimeoutError('timeout')
         self.recover.return_value = HardRecoveryResult(False, 'timeout')
-        times = [now_local() + timedelta(minutes=i * 31) for i in range(5)]
+        times = [self.now + timedelta(minutes=i * 31) for i in range(5)]
         with patch('maaura.scheduler.runner.now_local', side_effect=times):
             self.assertEqual(self.runner.run_task_now(self.p.id).status, S.NEEDS_REVIEW)
         self.assertEqual(self.recover.call_count, 3)
@@ -64,7 +69,7 @@ class RecoveryContract(TestCase):
         self.assertEqual((len(cfg.recovery_timestamps), self.recover.call_count, cfg.alerts[0]['level']), (3, 2, 'degraded'))
         self.runner.reset_task(self.p.id)
         self.assertFalse(self.store.load().alerts)
-        self.assertEqual(pick_next_due_task([self.p, self.safe], self.store.load(), now_local()).plugin_id, 'probe')
+        self.assertEqual(pick_next_due_task([self.p, self.safe], self.store.load(), self.now).plugin_id, 'probe')
         self.runner.tick_once()
         self.assertIn('degraded_cleared', self.events)
         self.assertFalse(self.store.load().degraded)
