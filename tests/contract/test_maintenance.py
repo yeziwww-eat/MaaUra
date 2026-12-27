@@ -187,10 +187,42 @@ class ServiceNoticeContract(TestCase):
             engine.fullscreen_ocr_fallback.assert_not_called()
             engine.tap.assert_not_called()
 
+    def test_download(self):
+        for size in ('15 MB', '1.2GB', '900KB'):
+            self.assertEqual(classify_service_notice('資料下載', size, '確定'), 'common.data_download')
+        for word in ('前往商店', '寶石', '購買', '消耗', '刪除', '道具', '付費', '放棄', '轉蛋'):
+            self.assertIsNone(classify_service_notice('資料下載', '12MB' + word, 'OK'), word)
+        self.assertIsNone(classify_service_notice('資料下載', '123', '確定'))
+        self.assertEqual(classify_service_notice('更新應用程式', '資料下載12MB 最新版本 請下載更新'), COMMON_APP_UPDATE)
+
+    def test_recovery_download(self):
+        engine, waits = Mock(), []
+        engine.capture.side_effect = ['prompt'] + ['progress'] * 25 + ['home']
+        engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame == 'home' else None
+        engine.read_tp.return_value = engine.read_rp.return_value = None
+        engine.fullscreen_ocr_fallback.return_value = [OcrItem('資料下載12MB', .99, DIALOG_BODY_ROI)]
+        labels = {385: '資料下載', 480: '12MB', 790: '確定', 760: '確定'}
+        engine.ocr_roi.side_effect = lambda frame, roi, **kw: (
+            [OcrItem(labels[roi[1]], .99, roi)] if frame == 'prompt' else [])
+        outcome = perform_hard_recovery(engine, Mock(), sleep_fn=waits.append, monotonic_fn=lambda: sum(waits))
+        self.assertTrue(outcome.ok)
+        engine.tap.assert_called_once_with(360, 830, asserted_screen='common.data_download', allow_danger_band=False)
+        engine.stop_app.assert_called_once()
+        engine.start_app.assert_called_once()
+
+    def test_offline_update_frames(self):
+        folder = Path(__file__).resolve().parents[2] / '.runtime/tmp/live_update'
+        if not (folder / '02_update_dialog.png').is_file():
+            self.skipTest('未提供强更现场截图')
+        self.check_frames(folder, [('02_update_dialog.png', COMMON_APP_UPDATE), ('00_current.png', None)])
+
     def test_offline_service_frames(self):
         folder = Path(__file__).resolve().parents[2] / '.runtime/tmp/live_train_89'
         if not (folder / 'stopped.png').is_file():
             self.skipTest('未提供维护现场截图')
+        self.check_frames(folder, [('stopped.png', COMMON_MAINTENANCE), ('initial.png', None)])
+
+    def check_frames(self, folder, cases):
 
         class OfflineController(CustomController):
             def request_uuid(self):
@@ -200,7 +232,7 @@ class ServiceNoticeContract(TestCase):
         wait_job_bounded(resource.post_bundle(resource_dir()), timeout_s=15, label='bundle')
         self.assertTrue(tasker.bind(resource, controller))
         engine = OcrRunner(tasker)
-        for name, expected in [('stopped.png', COMMON_MAINTENANCE), ('initial.png', None)]:
+        for name, expected in cases:
             with Image.open(folder / name) as image:
                 frame = np.ascontiguousarray(np.asarray(image.convert('RGB'))[:, :, ::-1])
             self.assertEqual(detect_maintenance_or_update(engine, frame), expected, name)

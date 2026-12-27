@@ -48,6 +48,16 @@ class HomeTests(unittest.TestCase):
             lines = texts[frame] if isinstance(texts, dict) else texts
             return [t if isinstance(t, OcrItem) else OcrItem(t, .99, box) for t in lines]
 
+        def roi_items(frame, roi, **kwargs):
+            if frame not in ('update_dialog', 'download_dialog'):
+                return ()
+            labels = ('更新應用程式', '目前已推出最新版本請前往下載更新', '前往商店') if frame == 'update_dialog' else (
+                '資料下載', '需要下載 12MB', '確定')
+            if roi[1] == 760:
+                return [OcrItem(labels[2], .99, (400, 805, 100, 50))]
+            return [OcrItem(labels[{385: 0, 480: 1, 790: 2}[roi[1]]], .99, roi)]
+
+        engine.ocr_roi.side_effect = roi_items
         engine.capture.side_effect = capture
         engine.match.side_effect = match
         engine.fullscreen_ocr_fallback.side_effect = fallback
@@ -58,6 +68,20 @@ class HomeTests(unittest.TestCase):
         nav = Navigator(engine, sleep_fn=sleep, monotonic_fn=lambda: self.ms / 1000)
         ctx = TaskContext('home', plugin.default_settings() | settings, engine, nav, self.ledger)
         return run_home(ctx, sleep_fn=sleep, monotonic_fn=lambda: self.ms / 1000)
+
+    def test_download_wait(self):
+        frames = ['download_dialog'] * 11 + ['progress'] * 55 + [HOME]
+        result = self.simulate(frames, {'download_dialog': ['資料下載12MB確定'], 'progress': ['下載中']},
+                               max_steps=15, auto_restart_on_stuck=True)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.tap.assert_called_once_with(450, 830, asserted_screen='common.data_download', allow_danger_band=False)
+        self.engine.stop_app.assert_not_called()
+        self.engine.start_app.assert_not_called()
+
+    def test_update_no_tap(self):
+        result = self.simulate(['update_dialog'] * 15)
+        self.assertEqual(result.status, TaskStatus.APP_UPDATE_REQUIRED)
+        self.engine.tap.assert_not_called()
 
     def test_home_assets(self):
         self.simulate([HOME], assets=(12345, 0))

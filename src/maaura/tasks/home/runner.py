@@ -6,11 +6,13 @@ from maaura.core.clock import now_local
 from maaura.core.text_norm import normalize_for_match
 from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
+from maaura.runtime.recovery import wait_data_download
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, LOGIN_SKIP, REDLINES
-from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE
+from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_GACHA,
+                                          COMMON_HOME, COMMON_MAINTENANCE)
 from maaura.vision.maintenance import detect_maintenance_or_update
-from maaura.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS,
+from maaura.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineViolationError,
                                    check_gem_screen, check_spend_guard)
 
 
@@ -123,6 +125,29 @@ def _finish(ctx, started, status, reason):
     return ctx.make_result(status, reason, perf=perf)
 
 
+def _known(ctx, frame, hit, escaping):
+    sid = hit.screen_id
+    if sid == COMMON_GACHA.screen_id:
+        if not escaping:
+            ctx.engine.press_key(BACK_KEY)
+    elif sid == COMMON_HOME.screen_id:
+        if ctx.settings['sync_resources']:
+            _refresh(ctx, frame)
+        return TaskStatus.SUCCESS, '已回主页'
+    elif sid in (CLOSE.screen_id, BACK.screen_id, LOGIN_SKIP.screen_id):
+        x, y, w, h = hit.matched_roi
+        cy = y + h // 2
+        ctx.engine.tap(x + w // 2, cy, asserted_screen=sid, allow_danger_band=DANGER_Y_MIN <= cy <= DANGER_Y_MAX)
+    else:
+        return TaskStatus.BLOCKED_REDLINE, f'{sid}：停手询问用户'
+
+
+def _wait_data_download(ctx, start_frame, sleep_fn, monotonic_fn, timeout_s=600.0):
+    expected = tuple(s for s in _expected(ctx) if s in (COMMON_HOME, LOGIN_SKIP, CLOSE))
+    return wait_data_download(ctx.engine, start_frame, expected, REDLINES, ctx.check_cancelled,
+                              sleep_fn, monotonic_fn, timeout_s)
+
+
 def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monotonic) -> TaskResult:
     engine, nav = ctx.engine, ctx.navigator
     started = nav.reset_perf()
@@ -153,32 +178,31 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                     return _finish(ctx, started, TaskStatus.MAINTENANCE, '官服维护中')
                 if notice == COMMON_APP_UPDATE:
                     return _finish(ctx, started, TaskStatus.APP_UPDATE_REQUIRED, '检测到客户端强制更新，请前往商店更新')
-                inspected, last, unknown = True, frame, 0
-                reason, action = _recover(ctx, frame, starting=loading or launched)
-                if reason:
-                    return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, reason)
-                loading = action in ('desktop', 'loading', 'advance')
-                if action == 'desktop' and ctx.settings['auto_launch'] and not launched:
-                    launch_game_app(engine, sleep_fn=sleep_fn)
-                    launched, inspected = True, False
-        else:
+                if notice == COMMON_DATA_DOWNLOAD:
+                    try:
+                        frame, outcome = _wait_data_download(ctx, frame, sleep_fn, monotonic_fn)
+                    except RedlineViolationError as exc:
+                        return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, str(exc))
+                    if outcome:
+                        return _finish(ctx, started, outcome.status, outcome.reason)
+                    inspected, stagnant, unknown = False, 0, 0
+                    hit = engine.match(frame, expected, redline_specs=REDLINES)
+                    ctx.check_cancelled()
+                else:
+                    inspected, last, unknown = True, frame, 0
+                    reason, action = _recover(ctx, frame, starting=loading or launched)
+                    if reason:
+                        return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, reason)
+                    loading = action in ('desktop', 'loading', 'advance')
+                    if action == 'desktop' and ctx.settings['auto_launch'] and not launched:
+                        launch_game_app(engine, sleep_fn=sleep_fn)
+                        launched, inspected = True, False
+        if hit is not None:
             unknown = stagnant = 0
             inspected = loading = False
-            sid = hit.screen_id
-            if sid == COMMON_GACHA.screen_id:
-                if not escaping:
-                    engine.press_key(BACK_KEY)
-                    escaping = True
-            elif sid == COMMON_HOME.screen_id:
-                if ctx.settings['sync_resources']:
-                    _refresh(ctx, frame)
-                return _finish(ctx, started, TaskStatus.SUCCESS, '已回主页')
-            elif sid in (CLOSE.screen_id, BACK.screen_id, LOGIN_SKIP.screen_id):
-                x, y, w, h = hit.matched_roi
-                cy = y + h // 2
-                engine.tap(x + w // 2, cy, asserted_screen=sid, allow_danger_band=DANGER_Y_MIN <= cy <= DANGER_Y_MAX)
-            else:
-                return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, f'{sid}：停手询问用户')
+            if result := _known(ctx, frame, hit, escaping):
+                return _finish(ctx, started, *result)
+            escaping |= hit.screen_id == COMMON_GACHA.screen_id
         sleep_fn(.4 if loading else .15)
     if escaping:
         return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, '转蛋脱离未确认')

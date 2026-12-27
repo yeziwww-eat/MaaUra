@@ -2,12 +2,16 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, TypeVar
 
+import numpy as np
+
 from maaura.core.clock import now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.runtime.power import AwakeGuard as AwakeGuard
 from maaura.tasks._base import TaskStatus
-from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS
-from maaura.vision.maintenance import detect_maintenance_or_update
+from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_HOME,
+                                          COMMON_MAINTENANCE, COMMON_REDLINE_SPECS)
+from maaura.vision.maintenance import (detect_maintenance_or_update, find_dialog_action_button,
+                                       is_download_progress_screen, unsafe_download)
 from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
 
 T = TypeVar('T')
@@ -38,6 +42,56 @@ class HardRecoveryResult:
 
 
 RecoveryOutcome = HardRecoveryResult
+
+
+def wait_data_download(engine, frame, expected, redlines, check, sleep_fn, monotonic_fn, timeout_s=600.0):
+    def stop(reason, status=TaskStatus.BLOCKED_REDLINE):
+        return None, RecoveryOutcome(False, reason, status=status)
+
+    items = engine.fullscreen_ocr_fallback(frame, reason='资料下载确认前复核')
+    text = ''.join(i.text for i in items)
+    if (guard := check_spend_guard(text)).blocked:
+        raise RedlineViolationError(guard)
+    if not text or unsafe_download(text):
+        return stop('资料下载复核未通过，停手询问用户')
+    point = find_dialog_action_button(engine, frame, ('确定', 'ok', '下载'))
+    if not point:
+        return stop('无法唯一定位资料下载按钮')
+    check()
+    engine.tap(*point, asserted_screen=COMMON_DATA_DOWNLOAD, allow_danger_band=False)
+    last_change = monotonic_fn()
+    deadline = last_change + timeout_s
+    while monotonic_fn() < deadline:
+        for _ in range(8):
+            check()
+            sleep_fn(min(.25, max(0, deadline - monotonic_fn())))
+        check()
+        previous, frame = frame, engine.capture(tag='data_download')
+        hit = engine.match(frame, expected, redline_specs=redlines)
+        if hit:
+            if hit.is_redline:
+                raise RedlineViolationError(check_redline_screen(hit.screen_id))
+            return frame, None
+        notice = detect_maintenance_or_update(engine, frame)
+        if notice == COMMON_APP_UPDATE:
+            return stop('客户端需要前往商店更新', TaskStatus.APP_UPDATE_REQUIRED)
+        if notice == COMMON_MAINTENANCE:
+            return stop('官服维护中', TaskStatus.MAINTENANCE)
+        if notice == COMMON_DATA_DOWNLOAD and find_dialog_action_button(engine, frame, ('确定', 'ok', '下载')):
+            return stop('下载确认框仍在，避免重复点击', TaskStatus.MAINTENANCE)
+        # 只有逐像素完全一致才可能卡死；静态进度页也不允许重启。
+        if not np.array_equal(previous, frame):
+            last_change = monotonic_fn()
+        elif monotonic_fn() - last_change >= 90:
+            items = engine.fullscreen_ocr_fallback(frame, reason='下载静止90秒复核')
+            text = ''.join(i.text for i in items)
+            if (guard := check_spend_guard(text)).blocked:
+                raise RedlineViolationError(guard)
+            if text and not is_download_progress_screen(text):
+                return frame, None
+            last_change = monotonic_fn()
+    # 调度器仅对维护等待和强更免除失败与熔断计数。
+    return stop('资料下载等待超时，保留现场稍后复查', TaskStatus.MAINTENANCE)
 
 
 def probe_baseline(engine, ledger, frame, redline_specs=COMMON_REDLINE_SPECS, home_spec=COMMON_HOME):
@@ -81,6 +135,13 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
             return RecoveryOutcome(False, '官服维护中', status=TaskStatus.MAINTENANCE)
         if notice == COMMON_APP_UPDATE:
             return RecoveryOutcome(False, '客户端需要前往商店更新', status=TaskStatus.APP_UPDATE_REQUIRED)
+        if notice == COMMON_DATA_DOWNLOAD:
+            frame, outcome = wait_data_download(engine, frame, (home_spec,), redline_specs,
+                                                check, sleep_fn, monotonic_fn)
+            if outcome:
+                return outcome
+            deadline, fallback = monotonic_fn() + home_timeout_s, monotonic_fn() + 1.5
+            baseline = probe_baseline(engine, ledger, frame, redline_specs, home_spec)
         if baseline:
             return baseline
         if monotonic_fn() >= fallback:

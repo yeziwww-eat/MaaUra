@@ -3,6 +3,7 @@ from maaura.tasks._base import ScreenAnchor, ScreenSpec
 
 COMMON_MAINTENANCE = 'common.maintenance'
 COMMON_APP_UPDATE = 'common.app_update'
+COMMON_DATA_DOWNLOAD = 'common.data_download'
 
 # 底栏常驻「轉蛋」，只有左上横幅能用于判定转蛋页。
 COMMON_GACHA = ScreenSpec(
