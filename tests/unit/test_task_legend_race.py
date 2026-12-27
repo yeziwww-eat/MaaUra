@@ -217,6 +217,23 @@ class LegendRaceTests(unittest.TestCase):
             elif x == 135:
                 self.assertEqual(r.payload['persist_settings']['failed_skip'], '')
 
+    def test_grid_badges_arrive_after_list(self):
+        self.engine.ocr_roi.side_effect = [(), (
+            OcrItem('NEW', .994, (248, 668, 65, 30)), OcrItem('NEW', .991, (30, 670, 56, 26)),
+            OcrItem('日本打比', .999, (102, 785, 68, 21)))]
+        result = self.play(LEGEND_LIST, LEGEND_LIST, LEGEND_SELECT, dry_run=True)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.assertIn('dry_run', result.reason)
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list], [(135, 725)])
+
+    def test_grid_refresh_rechecks_ticket(self):
+        self.engine.ocr_roi.side_effect = [()]
+        self.engine.ocr_roi_text.side_effect = ['剩餘 1/1', '剩餘 0/1', '0/1']
+        result = self.play(LEGEND_LIST, LEGEND_LIST, enabled=True, dry_run=False)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.assertIn('免费传奇券不足', result.reason)
+        self.engine.tap.assert_not_called()
+
     def test_grid_ambiguous_new(self):
         self.engine.ocr_roi_text.side_effect = ['', '1/1']
         self.engine.ocr_roi.side_effect = [(OcrItem('NEW', .93, (30, 837, 64, 33)),

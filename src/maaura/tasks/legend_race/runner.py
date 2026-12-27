@@ -134,9 +134,13 @@ def _card_name(ctx, page, badge, items, labels, x):
     return f'col{c}_{y}_{badge.text.strip()}'
 
 
+def _grid_items(ctx, page, roi):
+    return [i for i in _items(ctx, page, roi) if i.score >= .9 and i.box[1]+i.box[3]//2 < 955]
+
+
 def _target(ctx, page, settings, failed):
     roi = (30, 260, 660, 705)
-    items = [i for i in _items(ctx, page, roi) if i.score >= .9 and i.box[1]+i.box[3]//2 < 955]
+    items = _grid_items(ctx, page, roi)
     if settings['mode'] == 'target_name':
         name = settings['target_name'].strip()
         if name in failed:
@@ -144,6 +148,17 @@ def _target(ctx, page, settings, failed):
         return name, _locate(items, roi, (name,))
     labels = ('未首通', 'NEW', '可挑戰')
     badges = [i for i in items if i.text.strip() in labels]
+    if not badges:
+        # 列表双锚点可能先于 NEW 徽标出现；只补采一帧，重新核页、核券，绝不沿用旧坐标。
+        ctx.check_cancelled()
+        frame = ctx.engine.capture(tag='legend_race')
+        hit = _hub_match(ctx, frame, DATE_CHANGED, LEGEND_LIST)
+        if not hit or hit.screen_id != LEGEND_LIST.screen_id:
+            raise _Skip('补采时无法核实传奇列表')
+        page = replace(page, frame=frame, match=hit)
+        _ticket(ctx, page)
+        items = _grid_items(ctx, page, roi)
+        badges = [i for i in items if i.text.strip() in labels]
     grid = len({_col(i) for i in badges}) > 1 or any('距離' in i.text for i in items)
     first = None
     for badge in sorted(badges, key=lambda i: (labels.index(i.text.strip()), i.box[1] // 60, _col(i), i.box[1])):
