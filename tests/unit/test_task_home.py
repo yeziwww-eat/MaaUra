@@ -20,11 +20,9 @@ HOME = 'common.home'
 
 class HomeTests(unittest.TestCase):
     def simulate(self, frames, texts=(), tp=(26, 100), box=(300, 800, 120, 60), has_skip=True,
-                 assets=None, versions=None, **settings):
+                 assets=None, **settings):
         plugin = HomePlugin()
         engine = self.engine = Mock(perf=PerfCounter(), package_name=DEFAULT_PACKAGE_NAME)
-        engine.read_package_version_code.return_value = None
-        engine.read_package_version_code.side_effect = versions
         engine.matcher.templates_root.joinpath.return_value.is_file.return_value = has_skip
         self.ledger = Mock()
         self.ms = 0
@@ -51,6 +49,10 @@ class HomeTests(unittest.TestCase):
             return [t if isinstance(t, OcrItem) else OcrItem(t, .99, box) for t in lines]
 
         def roi_items(frame, roi, **kwargs):
+            if frame == 'downloading' and roi == (27, 1077, 132, 36):
+                return [OcrItem('資料下載中', .99, roi)]
+            if frame == 'startup' and roi == (234, 1125, 122, 36):
+                return [OcrItem('遊戲啟動中', .99, roi)]
             if frame not in ('update_dialog', 'download_dialog'):
                 return ()
             labels = ('更新應用程式', '目前已推出最新版本請前往下載更新', '前往商店') if frame == 'update_dialog' else (
@@ -81,21 +83,10 @@ class HomeTests(unittest.TestCase):
         self.engine.start_app.assert_not_called()
 
     def test_update_no_tap(self):
-        result = self.simulate(['update_dialog'] * 15, auto_app_update=False)
+        result = self.simulate(['update_dialog'] * 15)
         self.assertEqual(result.status, TaskStatus.APP_UPDATE_REQUIRED)
+        self.assertIn('请手动安装新版本', result.reason)
         self.engine.tap.assert_not_called()
-
-    def test_store_then_download(self):
-        frames = ['update_dialog'] * 11 + ['store', 'ready'] + ['download_dialog'] * 5 + [HOME]
-        texts = {'update_dialog': ['前往商店'], 'store': ['更新'], 'ready': ['開啟'],
-                 'download_dialog': ['資料下載12MB確定']}
-        result = self.simulate(frames, texts, auto_app_update=True)
-        self.assertEqual(result.status, TaskStatus.SUCCESS)
-        self.engine.start_app.assert_called_once_with(DEFAULT_PACKAGE_NAME)
-        self.assertEqual(self.engine.tap.call_args_list, [
-            call(450, 830, asserted_screen='common.app_update', allow_danger_band=False),
-            call(360, 830, asserted_screen='common.store_update', allow_danger_band=False),
-            call(450, 830, asserted_screen='common.data_download', allow_danger_band=False)])
 
     def test_home_assets(self):
         self.simulate([HOME], assets=(12345, 0))
@@ -268,6 +259,19 @@ class HomeTests(unittest.TestCase):
             self.simulate([None] * 11 + [HOME], lines)
             self.engine.tap.assert_not_called()
 
+    def test_startup_progress_is_not_an_animated_title(self):
+        lines = [OcrItem('Ver.2.30.5-10620', .99, (29, 9, 198, 25)),
+                 OcrItem('© Cygames, Inc.', .95, (553, 13, 148, 24)),
+                 OcrItem('遊戲啟動中', .987, (239, 1128, 111, 30))]
+        download = [OcrItem('資料下載中', .99, (26, 1076, 130, 36)), '有可能花费更多時間']
+        for phase, items in [('startup', lines), ('downloading', download)]:
+            result = self.simulate([phase] * 55 + [HOME], items, max_steps=15)
+            self.assertEqual(result.status, TaskStatus.SUCCESS)
+            self.assertEqual(result.perf.fullscreen_ocr_calls, 1)
+            self.engine.tap.assert_not_called()
+            self.engine.stop_app.assert_not_called()
+            self.engine.press_key.assert_not_called()
+
     def test_startup_guards(self):
         for text in ('點選畫面', '遊戲開始', '点击画面'):
             self.simulate([None] * 11 + [HOME], [text])
@@ -288,11 +292,8 @@ class HomeTests(unittest.TestCase):
         defaults = plugin.default_settings()
         self.assertEqual(plugin.validate_settings(defaults), defaults)
         legacy = defaults.copy()
-        self.assertIs(legacy.pop('auto_app_update'), True)
-        self.assertEqual(plugin.validate_settings(legacy), defaults)
-        self.assertEqual({s['key']: s['type'] for s in plugin.settings_schema()}['auto_app_update'], 'bool')
-        with self.assertRaisesRegex(ValueError, 'auto_app_update'):
-            plugin.validate_settings(defaults | {'auto_app_update': 1})
+        self.assertEqual(set(defaults), {'enabled', 'max_steps', 'sync_resources', 'auto_launch', 'auto_restart_on_stuck'})
+        self.assertEqual({s['key'] for s in plugin.settings_schema()}, set(defaults))
         self.assertTrue(legacy.pop('auto_restart_on_stuck'))
         self.assertEqual(plugin.validate_settings(legacy), defaults)
         self.assertEqual({s['key']: s['type'] for s in plugin.settings_schema()}['auto_restart_on_stuck'], 'bool')

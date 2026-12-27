@@ -17,6 +17,7 @@ from maaura.core.paths import resource_dir
 from maaura.runtime import (ProbeState, RecoveryOutcome, ServerProbeResult, ServerStatusProbe,
                             TaskContext, perform_hard_recovery, safe_probe_server)
 from maaura.scheduler import SchedulerRunner, SchedulerStore, pick_next_due_task
+from maaura.scheduler.notify import classify_notification
 from maaura.scheduler.policy import next_maintenance_backoff
 from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus as S
 from maaura.tasks.home import HomePlugin
@@ -131,6 +132,33 @@ class MaintenanceContract(TestCase):
         self.assertIn('应用商店', cfg.alerts[0]['message'])
         self.assertEqual(cfg.task_states[self.plugin.id].last_status, S.APP_UPDATE_REQUIRED)
 
+    def test_home_forced_update_halts_and_notifies(self):
+        store = SchedulerStore([HomePlugin()], runtime_root=Path(self.store.runtime_root) / 'home')
+        cfg = store.load()
+        cfg.enabled = cfg.notify_enabled = cfg.tasks['home']['enabled'] = True
+        cfg.task_states['home'].next_run = self.at
+        store.save(cfg)
+        engine, ledger = Mock(perf=PerfCounter()), Mock()
+        engine.match.return_value = None
+        labels = {DIALOG_TITLE_ROI: '更新應用程式', DIALOG_BODY_ROI: '請前往商店更新', DIALOG_BTN_ROI: '前往商店'}
+        engine.ocr_roi.side_effect = lambda frame, roi, **kw: [OcrItem(labels[roi], .99, roi)]
+        nav = Navigator(engine)
+        notices = []
+        def context(key, settings, state):
+            return TaskContext(key, settings, engine, nav, ledger, store.runtime_root)
+        runner = SchedulerRunner(store, context, ledger, [],
+                                 notifier=lambda *args: notices.append(classify_notification(*args)))
+        with patch.object(nav, 'should_trigger_l3', return_value=True):
+            result = runner.tick_once(self.at)
+        self.assertEqual(result.status, S.APP_UPDATE_REQUIRED)
+        engine.tap.assert_not_called()
+        engine.press_key.assert_not_called()
+        cfg = store.load()
+        self.assertFalse(cfg.enabled)
+        self.assertEqual([a['level'] for a in cfg.alerts], ['error'])
+        self.assertIn(result.reason, cfg.alerts[0]['message'])
+        self.assertEqual([n[:2] for n in notices if n], [('app_update', 'error')])
+
     def test_automatic_resume_from_baseline(self):
         self.game = None
         runner = self.restart()
@@ -210,6 +238,12 @@ class ServiceNoticeContract(TestCase):
         engine.stop_app.assert_called_once()
         engine.start_app.assert_called_once()
 
+    def test_offline_download_frame(self):
+        folder = Path(__file__).resolve().parents[2] / '.runtime/tmp/live_ingame_update'
+        if not (folder / '01_data_download_dialog.png').is_file():
+            self.skipTest('未提供追加资料下载截图')
+        self.check_frames(folder, [('01_data_download_dialog.png', 'common.data_download')])
+
     def test_offline_update_frames(self):
         folder = Path(__file__).resolve().parents[2] / '.runtime/tmp/live_update'
         if not (folder / '02_update_dialog.png').is_file():
@@ -236,3 +270,6 @@ class ServiceNoticeContract(TestCase):
             with Image.open(folder / name) as image:
                 frame = np.ascontiguousarray(np.asarray(image.convert('RGB'))[:, :, ::-1])
             self.assertEqual(detect_maintenance_or_update(engine, frame), expected, name)
+            if expected == 'common.data_download':
+                from maaura.vision.maintenance import find_dialog_action_button
+                self.assertEqual(find_dialog_action_button(engine, frame, ('确定', 'ok', '下载')), (518, 833))

@@ -57,8 +57,18 @@ def classify_service_notice(title: str, body: str, button: str = '') -> Literal[
 
 def find_dialog_action_button(engine, frame, labels: tuple[str, ...]) -> tuple[int, int] | None:
     allowed = tuple(map(_norm, labels))
-    hits = [i for i in engine.ocr_roi(frame, ACTION_ROI, only_rec=False)
-            if i.score >= .90 and _norm(i.text) in allowed]
+    items = engine.ocr_roi(frame, ACTION_ROI, only_rec=False)
+    hits = [i for i in items if i.score >= .90 and _norm(i.text) in allowed]
+    if not hits and 'ok' in allowed and len(items) == 2:
+        # 2.30.5 绿底白字 OK 原图仅 .76；要求左侧取消和右侧 OK 同帧，再反相蓝通道复核。
+        cancel, ok = sorted(items, key=lambda i: i.box[0])
+        if (cancel.text == '取消' and cancel.score >= .90 and 150 <= cancel.box[0] <= 180
+                and _norm(ok.text) == 'ok' and 475 <= ok.box[0] <= 495 and 805 <= ok.box[1] <= 825):
+            roi = (480, 812, 76, 42)
+            contrast = frame.copy()
+            contrast[812:854, 480:556] = 255 - frame[812:854, 480:556, :1]
+            hits = [i for i in engine.ocr_roi(contrast, roi, only_rec=True)
+                    if i.score >= .90 and _norm(i.text) == 'ok']
     if len(hits) == 1:
         x, y, w, h = hits[0].box
         if 100 <= x < x+w <= 620 and 760 <= y < y+h <= 900:
@@ -77,4 +87,9 @@ def detect_maintenance_or_update(engine, frame) -> str | None:
     title = _norm(read(DIALOG_TITLE_ROI))
     if not _has(title, _MAINT + _UPDATE + _DOWNLOAD):
         return None
-    return classify_service_notice(title, read(DIALOG_BODY_ROI), read(DIALOG_BTN_ROI))
+    body, button = read(DIALOG_BODY_ROI), read(DIALOG_BTN_ROI)
+    # 旧单按钮裁片只覆盖了左侧「消」和半个 OK，禁止直接据残字确认。
+    if (title == '下载资料' and '下载追加资料' in _norm(body) and button == '消'
+            and find_dialog_action_button(engine, frame, ('ok',))):
+        button = 'OK'
+    return classify_service_notice(title, body, button)

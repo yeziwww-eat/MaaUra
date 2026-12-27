@@ -4,7 +4,6 @@ import numpy as np
 
 from maaura.core.clock import now_local
 from maaura.core.text_norm import normalize_for_match
-from maaura.runtime.app_update import attempt_store_app_update
 from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.runtime.recovery import wait_data_download
@@ -82,6 +81,10 @@ def _recover(ctx, frame, *, starting):
     for guard in (check_gem_screen, check_spend_guard):
         if (verdict := guard(text)).blocked:
             return verdict.reason, 'blocked'
+    # 2.30.5 启动进度条仍保留版本号和版权角标，不能当成待点击的标题页。
+    for action, (label, roi) in PROGRESS.items():
+        if any(i.score >= .90 and i.text == label and abs(i.box[1] - roi[1]) <= 12 for i in items):
+            return None, action
     if not text or any(word in text for word in ('connecting', 'loading', '下載中', '下载中')):
         return None, 'loading'
     if any(v in text for v in GEM_SPEND_VERBS):
@@ -165,22 +168,32 @@ def _wait_data_download(ctx, start_frame, sleep_fn, monotonic_fn, timeout_s=600.
         return start_frame, TaskResult(TaskStatus.BLOCKED_REDLINE, str(exc))
 
 
+PROGRESS = {'startup': ('遊戲啟動中', (234, 1125, 122, 36)),
+            'downloading': ('資料下載中', (27, 1077, 132, 36))}
+
+
+def _wait_progress(ctx, action, sleep_fn, monotonic_fn):
+    label, roi = PROGRESS[action]
+    deadline = monotonic_fn() + (600 if action == 'downloading' else 180)
+    while monotonic_fn() < deadline:
+        for _ in range(8):
+            ctx.check_cancelled()
+            sleep_fn(.25)
+        frame = ctx.engine.capture(tag=action)
+        if hit := ctx.engine.match(frame, (COMMON_HOME,), redline_specs=REDLINES):
+            if hit.is_redline:
+                return TaskStatus.BLOCKED_REDLINE, f'{hit.screen_id}：停手询问用户'
+            return _known(ctx, frame, hit, False)
+        # 下载确认框会模糊底部进度字；此时交回主循环重新验屏，不复用旧帧。
+        items = ctx.engine.ocr_roi(frame, roi, only_rec=True)
+        if not any(i.text == label and i.score >= .90 for i in items):
+            return None
+    return TaskStatus.MAINTENANCE, f'{label}等待超时，保留现场稍后复查'
+
+
 def _should_restart(ctx, stagnant, escaping, restarted, action):
     return (stagnant >= 12 and not (escaping or restarted) and action != 'desktop'
             and ctx.settings['auto_restart_on_stuck'])
-
-
-def _update(ctx, tried, frame, sleep_fn, monotonic_fn):
-    if tried or not ctx.settings['auto_app_update']:
-        return '检测到客户端强制更新，请前往商店更新'
-    engine = ctx.engine
-    outcome = attempt_store_app_update(
-        engine, frame, package_name=ctx.package_name, check_cancelled=ctx.check_cancelled,
-        version_reader=lambda: engine.read_package_version_code(ctx.package_name)
-        if hasattr(engine, 'read_package_version_code') else None,
-        sleep_fn=sleep_fn, monotonic_fn=monotonic_fn)
-    if not outcome.ok:
-        return outcome.reason
 
 
 def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monotonic) -> TaskResult:
@@ -189,7 +202,7 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
     expected = _expected(ctx)
     unknown = stagnant = 0
     action = None
-    inspected = loading = escaping = launched = restarted = app_update_tried = False
+    inspected = loading = escaping = launched = restarted = False
     for _ in range(ctx.settings['max_steps']):
         ctx.check_cancelled()
         nav.record_step()
@@ -212,11 +225,8 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                 if notice == COMMON_MAINTENANCE:
                     return _finish(ctx, started, TaskStatus.MAINTENANCE, '官服维护中')
                 if notice == COMMON_APP_UPDATE:
-                    if reason := _update(ctx, app_update_tried, frame, sleep_fn, monotonic_fn):
-                        return _finish(ctx, started, TaskStatus.APP_UPDATE_REQUIRED, reason)
-                    app_update_tried = loading = True
-                    inspected, stagnant, unknown = False, 0, 0
-                    continue
+                    return _finish(ctx, started, TaskStatus.APP_UPDATE_REQUIRED,
+                                   '检测到客户端强制更新，请手动安装新版本后恢复挂机')
                 if notice == COMMON_DATA_DOWNLOAD:
                     frame, outcome = _wait_data_download(ctx, frame, sleep_fn, monotonic_fn)
                     if outcome:
@@ -229,7 +239,11 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                     reason, action = _recover(ctx, frame, starting=loading or launched)
                     if reason:
                         return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, reason)
-                    loading = action in ('desktop', 'loading', 'advance')
+                    if action in PROGRESS:
+                        if result := _wait_progress(ctx, action, sleep_fn, monotonic_fn):
+                            return _finish(ctx, started, *result)
+                        inspected, stagnant, unknown = False, 0, 0
+                    loading = action in ('desktop', 'loading', 'advance', *PROGRESS)
                     if action == 'desktop' and ctx.settings['auto_launch'] and not launched:
                         launch_game_app(engine, sleep_fn=sleep_fn)
                         launched, inspected = True, False
