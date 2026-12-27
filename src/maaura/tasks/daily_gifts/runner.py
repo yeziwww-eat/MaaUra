@@ -35,10 +35,22 @@ def _claim(ctx, match, parent, pos=None):
     result = _tap(ctx, match, *expected, pos=pos)
     # 请求刚发出时，底层返回键仍可能可见，复核迟到的奖励框。
     if result.screen_id == parent.screen_id:
-        result = _wait(ctx, *expected, delay=150)
-    if result.screen_id == GIFT_RESULT_CLOSE.screen_id:
-        return _tap(ctx, result, parent), True
-    return result, False
+        result = _wait(ctx, *expected, delay=600)
+    return _dismiss(ctx, result, parent)
+
+
+def _dismiss(ctx, page, parent, target=None):
+    goal = target or parent
+    closed = backs = 0
+    while page.screen_id != goal.screen_id:
+        popup = page.screen_id == GIFT_RESULT_CLOSE.screen_id
+        closed += int(popup)
+        backs += int(not popup)
+        if max(closed, backs) > 3:
+            raise NavigationTimeoutError((goal.screen_id,), ())
+        expected = (parent, goal) if popup and target else (goal,)
+        page = _tap(ctx, page, GIFT_RESULT_CLOSE, *expected)
+    return page, bool(closed)
 
 
 def _collect(ctx):
@@ -48,7 +60,8 @@ def _collect(ctx):
         box = _tap(ctx, _wait(ctx, GIFT_ICON), GIFT_CLAIM_ALL, GIFT_CLOSE)
         if box.screen_id == GIFT_CLAIM_ALL.screen_id:
             box, claimed = _claim(ctx, box, GIFT_CLOSE)
-        _tap(ctx, box, COMMON_HOME)
+        _, late = _dismiss(ctx, box, GIFT_CLOSE, COMMON_HOME)
+        claimed |= late
     if settings['claim_missions']:
         page = _tap(ctx, _wait(ctx, MISSION_ICON), MISSION_BACK)
         for tab, point in MISSION_TABS.items():
@@ -56,7 +69,7 @@ def _collect(ctx):
                 page = _tap(ctx, page, MISSION_BACK, pos=point)
                 page, _ = _claim(ctx, page, MISSION_BACK, MISSION_CLAIM_ALL)
                 checked += 1
-        _tap(ctx, page, COMMON_HOME)
+        _dismiss(ctx, page, MISSION_BACK, COMMON_HOME)
     now, hours = now_local(), settings['cooldown_hours']
     due = now + timedelta(hours=hours) if hours else next_game_day_reset(now)
     return TaskResult(TaskStatus.SUCCESS, next_run=due,

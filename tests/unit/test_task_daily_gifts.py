@@ -70,6 +70,13 @@ class DailyGiftsTests(TestCase):
             self.assertEqual(call.kwargs, dict(asserted_screen=MISSION_BACK.screen_id, allow_danger_band=True))
         self.engine.dump_failure_frames.assert_not_called()
 
+    def test_late_gift_result_on_close(self):
+        self.settings.update(claim_missions=False)
+        result = self.play(GIFTS[:3] + [GIFT_CLOSE, GIFT_CLOSE] + GIFTS[3:])
+        self.assertEqual((result.status, result.payload['gifts_claimed']), (TaskStatus.SUCCESS, True))
+        self.assertEqual([c.kwargs['asserted_screen'] for c in self.engine.tap.call_args_list[-3:]],
+                         [GIFT_CLOSE.screen_id, GIFT_RESULT_CLOSE.screen_id, GIFT_CLOSE.screen_id])
+
     def test_empty_gifts(self):
         result = self.play([COMMON_HOME, GIFT_ICON, GIFT_CLOSE, COMMON_HOME] + MISSIONS)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
