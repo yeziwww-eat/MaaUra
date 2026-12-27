@@ -267,6 +267,30 @@
               <div><strong>任务与异常通知</strong><p>命中红线、触发降级熔断或关键任务完成时推送通知</p></div>
               <el-switch :model-value="scheduler.notify_enabled" :disabled="busy" @change="schedule({notify_enabled:$event})"></el-switch>
             </div>
+            <el-form v-if="notify" label-width="100px" :disabled="busy">
+              <el-form-item label="通知通道">
+                <el-checkbox v-model="notify.desktop_enabled">桌面通知</el-checkbox>
+                <el-checkbox v-model="notify.webhook_enabled">Webhook</el-checkbox>
+                <el-select v-model="notify.webhook_type" aria-label="通道类型" style="width:140px">
+                  <el-option v-for="(label,k) in {generic:'通用',feishu:'飞书',dingtalk:'钉钉',wecom:'企业微信'}" :key="k" :value="k" :label="label"></el-option>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="地址">
+                <el-input type="password" autocomplete="new-password" v-model="hookUrl" :disabled="clearUrl" :placeholder="notify.webhook_url_masked || '输入 Webhook 地址'"></el-input>
+                <el-checkbox v-if="notify.has_webhook_url" v-model="clearUrl">清除已存地址</el-checkbox>
+              </el-form-item>
+              <el-form-item label="加签密钥">
+                <el-input type="password" autocomplete="new-password" v-model="hookKey" :disabled="clearKey" :placeholder="notify.has_webhook_secret ? '已配置，留空保留' : '飞书、钉钉可选'"></el-input>
+                <el-checkbox v-if="notify.has_webhook_secret" v-model="clearKey">清除已存密钥</el-checkbox>
+              </el-form-item>
+              <el-form-item label="通知事件">
+                <el-checkbox v-for="(label,k) in notifyLabels" :key="k" v-model="notify.events[k]">{{label}}</el-checkbox>
+              </el-form-item>
+              <el-form-item>
+                <el-button type="primary" @click="saveNotify">保存通知配置</el-button>
+                <el-button @click="testNotify">发送测试通知</el-button>　测试使用已保存配置
+              </el-form-item>
+            </el-form>
             <div class="setting-row">
               <div><strong>点击关闭时</strong><p>点击窗口右上角关闭（×）按钮时的默认行为</p></div>
               <el-select aria-label="点击关闭时" style="flex: 0 0 150px" :disabled="busy" :model-value="scheduler.close_action" @change="schedule({close_action: $event})">

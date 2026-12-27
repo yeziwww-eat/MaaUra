@@ -14,6 +14,9 @@ window.MaaApi = (() => {
   }
   const task = id => `/api/tasks/${encodeURIComponent(id)}`;
   return {
+    fetchNotify: () => request('/api/notify'),
+    saveNotify: patch => request('/api/notify', patch),
+    testNotify: () => request('/api/notify/test', {}),
     fetchState: () => request('/api/state'),
     fetchLedgerStats: period => request('/api/ledger/stats?period=' + encodeURIComponent(period)),
     revealLedger: () => request('/api/ledger/reveal', {}),

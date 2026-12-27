@@ -21,6 +21,7 @@ __pycache__/
 
 # 3. 本机敏感配置与运行副产物（即使误放到根目录也不入仓）
 device.local.json
+notify.local.json
 config.local.json
 scheduler.json
 scheduler.json.bak

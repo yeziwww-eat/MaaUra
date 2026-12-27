@@ -44,6 +44,28 @@ class Contract(unittest.TestCase):
             self.assertEqual(response.status, code)
             return json.load(response)
 
+    def test_notify(self):
+        path = '/api/notify'
+        url, key = 'https://example.invalid/hook/abcdef', 'private-test'
+        self.assertFalse(self.request(path)['has_webhook_url'])
+        saved = self.request(path, {'webhook_url': url, 'webhook_secret': key, 'desktop_enabled': False})
+        self.assertEqual(saved, self.request(path))
+        self.assertEqual(saved['webhook_url_masked'], 'https://example.invalid/…cdef')
+        self.assertTrue(saved['has_webhook_secret'])
+        self.assertFalse({'webhook_url', 'webhook_secret'} & saved.keys())
+        for patch in ({'webhook_type': 'other'}, {'webhook_url': 'file:///bad'}, {'oops': key},
+                      {'events': {'redline': 1}}, {'webhook_secret': 1}):
+            error = self.request(path, patch, 400)
+            self.assertNotIn(key, str(error))
+        self.request(path + '/test', {'bad': True}, 400)
+        result = self.request(path + '/test', {})
+        self.assertFalse(result['ok'])
+        for channel in ('desktop', 'webhook'):
+            self.assertEqual(result[channel], {'sent': False, 'error': ''})
+        for value in (url, key):
+            self.assertNotIn(value, str((saved, result, self.request('/api/state'))))
+        self.assertFalse(self.engine.mock_calls)
+
     def test_ledger_stats(self):
         path = '/api/ledger/stats'
         self.assertEqual(self.request(path)['period'], 'day')

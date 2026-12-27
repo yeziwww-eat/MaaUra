@@ -6,6 +6,7 @@ from urllib.parse import parse_qsl
 from maaura.core.clock import now_local
 from maaura.core.device_lease import DeviceLeaseError, is_pid_alive, read_lease_info
 from maaura.runtime import ResourceLedger, RunsStore, StatsStore, TaskContext
+from maaura.scheduler.notify import NotificationDispatcher, NotifyConfigStore
 from maaura.scheduler.policy import refusal
 from maaura.scheduler.runner import SchedulerRunner
 from maaura.scheduler.store import SchedulerStore
@@ -23,7 +24,10 @@ def check(body, **fields):
             raise ValueError(f'{k}={v!r} 应为 {fields[k].__name__}' if k in fields else f'未知字段 {k}')
 
 class WebApi:
-    def __init__(self, *, runtime_root=None, plugins=None, engine=None, navigator=None, context_factory=None):
+    def __init__(self, *, runtime_root=None, plugins=None, engine=None, navigator=None, context_factory=None,
+                 notifier=None):
+        self.notify_store = NotifyConfigStore(runtime_root=runtime_root)
+        self.notifier = NotificationDispatcher(self.notify_store) if notifier is None else notifier
         self.store = SchedulerStore(plugins, runtime_root=runtime_root)
         self.view = _Snapshot(self.store.plugins.values(), runtime_root=runtime_root)
         self.hub, self.control = EventHub(), Lock()
@@ -39,7 +43,7 @@ class WebApi:
                 ctx.log(message)
             return replace(ctx, log_sink=log)
         self.runner = SchedulerRunner(self.store, context, self.ledger, self.runs,
-                                      on_event=self.hub.publish, stats_store=self.stats)
+                                      on_event=self.hub.publish, stats_store=self.stats, notifier=self.notifier.notify)
 
     def state(self):
         cfg = self.view.load()
@@ -83,6 +87,14 @@ class WebApi:
             return 200, self.runs.list_recent(int(limit), task_id=params.get('task_id'))
         if query:
             raise ValueError(f'不支持查询参数 {query}')
+        if path == '/api/notify':
+            if method == 'GET':
+                return 200, self.notify_store.load().to_redacted_dict()
+            if method == 'POST':
+                return self.changed(self.notify_store.update(body).to_redacted_dict())
+        if method == 'POST' and path == '/api/notify/test':
+            check(body)
+            return 200, self.notifier.send_test()
         if method == 'GET' and path == '/api/state':
             return 200, self.state()
         if method == 'GET' and path == '/api/logs':

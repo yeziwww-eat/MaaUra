@@ -73,6 +73,9 @@ Vue.createApp({
     metrics: {spent_tp:'消耗 TP (PT)', spent_rp:'消耗 RP', tp_runs:'育成场次', rp_runs:'竞技场场次', fans:'获得粉丝数'},
     assets: {gems:'宝石', gold:'金币', exp:'经验'}, summary: null, newer: false, ledgerRev: 0,
     locked: null, rolling: {}, delta: null, revealing: false, tier: 0, banner: '',
+    notify: null, hookUrl: '', hookKey: '', clearUrl: false, clearKey: false,
+    notifyLabels: {redline:'红线拦停', degraded:'降级熔断', app_update:'客户端强更',
+      maintenance:'维护与开服', race_degrade:'赛事与告警', key_finished:'关键任务完成'},
     online: false, busy: false, revision: 0, data: null, nowTick: Date.now(),
     drawer: false, selected: null, draft: {}, dialog: false, values: {}, limits: {tp: 200, rp: 20},
     logs: [], level: '', task: '', follow: true, historyTask: '', historyStatus: ''
@@ -180,6 +183,7 @@ Vue.createApp({
     filteredLogs: 'scroll', follow: 'scroll'
   },
   mounted() {
+    MaaApi.fetchNotify().then(cfg => { this.notify = cfg; }).catch(e => ElMessage.error(e.message));
     this.refresh();
     this._timer = setInterval(() => { this.nowTick = Date.now(); }, 30000);
     this._events = MaaApi.connectEvents(this.refresh, this.connect, entry => {
@@ -193,6 +197,23 @@ Vue.createApp({
     this._events?.close();
   },
   methods: {
+    saveNotify() {
+      const {desktop_enabled, webhook_enabled, webhook_type, events} = this.notify;
+      this.submit(async () => {
+        this.notify = await MaaApi.saveNotify({desktop_enabled, webhook_enabled, webhook_type, events,
+          webhook_url: this.clearUrl ? '' : this.hookUrl || null,
+          webhook_secret: this.clearKey ? '' : this.hookKey || null});
+        this.hookUrl = this.hookKey = '';
+        this.clearUrl = this.clearKey = false;
+      }, '通知配置已保存');
+    },
+    testNotify() {
+      this.submit(async () => {
+        const {ok, desktop, webhook} = await MaaApi.testNotify();
+        const status = r => r.sent ? '已发送' : r.error || '未启用';
+        if (!ok) throw new Error(`桌面：${status(desktop)}；Webhook：${status(webhook)}`);
+      }, '测试通知已发送');
+    },
     number(n) { return n == null ? '—' : n.toLocaleString('en-US'); },
     change(n) { return n === 0 ? '无变化' : (n > 0 ? '+' : '') + this.number(n); },
     changeTone(n) { return n > 0 ? 'gain' : n < 0 ? 'loss' : 'dim'; },

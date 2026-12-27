@@ -68,6 +68,14 @@ class WebUIStaticTests(unittest.TestCase):
                       '看看现在', '开发者视图', '简化账本开箱动效', '今日运行概览'):
             self.assertIn(token, html)
 
+    def test_notify(self):
+        api = (STATIC / 'api.js').read_text(encoding='utf-8')
+        html = (STATIC / 'index.html').read_text(encoding='utf-8')
+        for token in ("'/api/notify'", "'/api/notify/test'", 'fetchNotify', 'saveNotify', 'testNotify'):
+            self.assertIn(token, api)
+        for token in ('发送测试通知', '保存通知配置', 'webhook_url_masked', 'type="password"'):
+            self.assertIn(token, html)
+
     def test_maintenance(self):
         api = (STATIC / 'api.js').read_text(encoding='utf-8')
         for token in ('/api/scheduler/maintenance/probe', "'maintenance'", "'maintenance_cleared'", 'probeMaintenance'):

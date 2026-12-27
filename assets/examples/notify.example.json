@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "desktop_enabled": true,
+  "webhook_enabled": false,
+  "webhook_type": "generic",
+  "webhook_url": "https://example.invalid/webhook/replace-me",
+  "webhook_secret": "",
+  "events": {
+    "redline": true,
+    "degraded": true,
+    "app_update": true,
+    "maintenance": true,
+    "race_degrade": true,
+    "key_finished": true
+  }
+}

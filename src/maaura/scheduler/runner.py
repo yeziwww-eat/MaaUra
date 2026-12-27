@@ -124,7 +124,7 @@ class SchedulerRunner:
     def _advance_maintenance(self, cfg, at, reason):
         self._delay = enter_or_advance_maintenance(cfg, at, reason or '官服维护中')
         self.store.save(cfg)
-        self._emit('maintenance', _maintenance_snapshot(cfg))
+        self._emit('maintenance', _maintenance_snapshot(cfg), cfg.notify_enabled)
 
     def _halt_for_app_update(self, cfg, key, reason):
         clear_maintenance(cfg)
@@ -160,7 +160,7 @@ class SchedulerRunner:
             clear_maintenance(cfg)
             self.store.save(cfg)
             self._delay = 0.1
-            self._emit('maintenance_cleared', _maintenance_snapshot(cfg))
+            self._emit('maintenance_cleared', _maintenance_snapshot(cfg), cfg.notify_enabled)
         elif result.status == TaskStatus.APP_UPDATE_REQUIRED:
             self._halt_for_app_update(cfg, 'maintenance', result.reason)
         elif result.status == TaskStatus.BLOCKED_REDLINE:
