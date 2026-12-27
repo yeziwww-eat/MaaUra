@@ -87,7 +87,10 @@ class Replay:
         if roi == s.TP_LINE:
             return LINE
         if isinstance(self.screen, dict):
-            return tuple(item(word, 350, roi[1] + 20) for word in self.screen[roi[1]])
+            if roi in self.screen:
+                return self.screen[roi]
+            y = 925 if roi == (210, 1025, 300, 100) else roi[1]
+            return tuple(item(word, 350, y + 20) for word in self.screen[y])
         if isinstance(self.screen, list):
             return tuple(i for i in self.screen if roi[1] <= i.box[1] < roi[1]+roi[3])
         if isinstance(self.screen, tuple) and self.screen[0] == s.TRAIN_AWAKEN:
@@ -190,6 +193,16 @@ class TestTrain(TestCase):
             result = self.play(*frames, FINAL, scenario='latest')
             self.assertEqual((result.status, result.spent_tp), (Status.SKIPPED, 0))
             self.assertEqual(self.engine.clicks, arrows + [(360, 955)])
+
+    def test_scenario_continue_local_confidence(self):
+        box = (319, 1059, 76, 35)
+        for score, clicks in ((.956, [(357, 1076)]), (.899, [])):
+            with self.subTest(score=score):
+                frame = {**ISLAND, (35, 925, 650, 320): (OcrItem('繼續', .88, box),),
+                         (210, 1025, 300, 100): (OcrItem('繼續', score, box),)}
+                result = self.play(frame, FINAL)
+                self.assertEqual(result.status, Status.SKIPPED)
+                self.assertEqual(self.engine.clicks, clicks)
 
     def test_carousel_shortest_path(self):
         for page in (None, (0, 12), (0, 0), (13, 12)):

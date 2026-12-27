@@ -284,7 +284,8 @@ def _setup(header, text, footer, seen):
     if '竞赛預約完畢' in text and '已載入我的赛程表' in text:
         return 'loaded', '關閉', (260, 770, 200, 105)
     if scenario:
-        return 'scenario', '繼續', None
+        # 2.30.5 宽底栏活动角标会拉低绿钮置信度；局部取框保留 0.90 门槛。
+        return 'scenario', '繼續', (210, 1025, 300, 100)
     for name, page, previous in (('选择培育赛馬娘', 'character', 'scenario'), ('选择继承赛馬娘', 'inherit', 'character')):
         if (previous, '繼續') in seen and name in header and '继续' in footer:
             return page, '繼續', None
