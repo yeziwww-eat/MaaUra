@@ -9,6 +9,7 @@ from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.train import TrainPlugin, screens as s
 from maaura.tasks.train.guards import (is_hall_of_fame_limit_dialog, is_rental_auto_select_dialog,
                                       parse_panel_remaining, parse_tp_cost_line)
+from maaura.tasks.train.scenarios import LATEST_SCENARIO_ID, choose_carousel_direction, matches_scenario as _matches_scenario
 from maaura.tasks.train.skill_buy import buy_skills, resolve_evolutions
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.matcher import frame_diff_score
@@ -245,15 +246,6 @@ def _confirm(ctx, frame, items, payload):
 SCENARIO_NEXT = (694, 584)
 
 
-def _matches_scenario(page, info_text, scenario):
-    # 11/11 也包含 1/11，必须按完整页码判断。实测艺术字「島」会误读成「鳥」，不能只靠「無人島」。
-    info = normalize_for_match(info_text).translate(str.maketrans('無島計畫來歡決勝', '无岛计画来欢决胜'))
-    if scenario == 'island_11':
-        words = ('designyourisland', '无人岛计画', '无人岛计划', '突如其来的无人', '欢迎来到')
-        return page == (11, 11) and any(w in info for w in words)
-    return scenario == 'ura_1' and page == (1, 11) and ('ura' in info or '决胜系列赛' in info)
-
-
 class _Carousel:
     def __init__(self):
         self.turns = 0
@@ -267,20 +259,17 @@ class _Carousel:
             old_page, old_crop = self.previous
             if page == old_page and frame_diff_score(old_crop, crop) < .012:
                 return False
-        info, _ = s.read(ctx, frame, s.SCENARIO_INFO_ROI)
         ratio = parse_ratio(page)
         scenario = ctx.settings['scenario']
+        info = '' if scenario == LATEST_SCENARIO_ID else s.read(ctx, frame, s.SCENARIO_INFO_ROI)[0]
         if _matches_scenario(ratio, info, scenario):
             return True
-        if self.turns >= 12:
+        limit = max(12, ratio[1] + 2) if ratio else 12
+        if self.turns >= limit:
             raise s.Review('未找到目标剧本')
         self.previous = page, crop.copy()
         self.turns += 1
-        arrow = s.SCENARIO_PREV
-        if scenario == 'island_11' and ratio and ratio[1] == 11 and 1 <= ratio[0] < 11:
-            cur, total = ratio
-            if (11 - cur) % total <= (cur - 11) % total:
-                arrow = SCENARIO_NEXT
+        arrow = SCENARIO_NEXT if choose_carousel_direction(ratio, scenario) == 'next' else s.SCENARIO_PREV
         s.tap(ctx, 'train.scenario', arrow)
         return False
 

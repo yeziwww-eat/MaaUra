@@ -9,9 +9,10 @@ import numpy as np
 from maaura.core.clock import now_local
 from maaura.runtime.context import TaskContext
 from maaura.runtime.ledger import ResourceLedger
-from maaura.tasks._base import TaskPlugin, TaskStatus as Status
+from maaura.tasks._base import RecoveryMode, TaskPlugin, TaskStatus as Status, TaskTier
 from maaura.tasks.train import TrainPlugin, screens as s
 from maaura.tasks.train.guards import parse_tp_cost_line
+from maaura.tasks.train.scenarios import SCENARIOS, VALID_SCENARIO_IDS, choose_carousel_direction, matches_scenario
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import TemplateMatcher
@@ -24,6 +25,8 @@ def item(t, x=240, y=1093):
 
 
 LINE = (item('ＴＰ'), item('35', 460), item('50', 320), item('999', 559, 1070))
+FIXED_IDS = ['ura_1', 'aoharu_2', 'mant_3', 'grand_live_4', 'grand_masters_5', 'larc_6',
+             'uaf_7', 'food_8', 'mech_9', 'legends_10', 'island_11']
 FINAL = '最後確認開始自主訓練培育'
 URA = {0: ['選擇劇本'], 270: ['URA'], 680: ['新設立！URA 決勝系列賽'], 925: ['劇本一覽', '繼續'], 999: '1/11'}
 ISLAND = {**URA, 270: [], 680: ['歡迎来到 無人鳥 DESIGN YOUR ISLAND 突如其來的無人島計畫。'], 999: '１１ / １１'}
@@ -135,7 +138,7 @@ class TestTrain(TestCase):
             elif key in ('scenario', 'tp_cost'):
                 self.assertEqual(f['type'], 'select')
                 self.assertEqual([o['value'] for o in f['options']],
-                                 ['island_11', 'ura_1'] if key == 'scenario' else [15, 30])
+                                 ['latest', *reversed(FIXED_IDS)] if key == 'scenario' else [15, 30])
             elif key == 'hall_limit_policy':
                 self.assertEqual(f['type'], 'select')
                 self.assertEqual(f['options'], [{'label': '停手待人工处理', 'value': 'stop'},
@@ -146,6 +149,46 @@ class TestTrain(TestCase):
                          ('scenario', 'unknown'), ('unknown', 1), ('confirm_grace_s', 0.5), ('confirm_grace_s', 121)]:
             with self.assertRaisesRegex(ValueError, key):
                 plugin.validate_settings({key: bad})
+
+    def test_scenario_catalog(self):
+        plugin = TrainPlugin()
+        self.assertIs(TrainPlugin.verified, False)
+        self.assertEqual(plugin.tier, TaskTier.STANDARD)
+        self.assertEqual(plugin.recovery_mode, RecoveryMode.SESSION_REENTER)
+        self.assertEqual([spec.id for spec in SCENARIOS], FIXED_IDS)
+        self.assertEqual([spec.index for spec in SCENARIOS], list(range(1, 12)))
+        self.assertEqual(VALID_SCENARIO_IDS, {'latest', *FIXED_IDS})
+        for sid in VALID_SCENARIO_IDS:
+            self.assertEqual(plugin.validate_settings({'scenario': sid})['scenario'], sid)
+        with self.assertRaisesRegex(ValueError, 'scenario'):
+            matches_scenario(None, '', 'unknown')
+        for spec in SCENARIOS:
+            page = (spec.index, 12)
+            self.assertTrue(matches_scenario(page, spec.label, spec.id))
+            self.assertFalse(matches_scenario(None, spec.label, spec.id))
+            self.assertFalse(matches_scenario((spec.index + 1, 12), spec.label, spec.id))
+            for word in spec.keywords:
+                hits = [s.id for s in SCENARIOS if matches_scenario((s.index, 12), word, s.id)]
+                self.assertEqual(hits, [spec.id], word)
+
+    def test_latest_carousel(self):
+        for total in (11, 12, 13):
+            self.assertTrue(matches_scenario((total, total), '', 'latest'))
+        for start, arrows in [([1], [(26, 584)]), ([10, 11], [(694, 584)] * 2)]:
+            frames = [{**URA, 680: [], 999: f'{n}/12'} for n in [*start, 12]]
+            result = self.play(*frames, FINAL, scenario='latest')
+            self.assertEqual((result.status, result.spent_tp), (Status.SKIPPED, 0))
+            self.assertEqual(self.engine.clicks, arrows + [(360, 955)])
+
+    def test_carousel_shortest_path(self):
+        for page in (None, (0, 12), (0, 0), (13, 12)):
+            self.assertFalse(matches_scenario(page, '', 'latest'))
+            self.assertEqual(choose_carousel_direction(page, 'latest'), 'prev')
+        for cur in range(1, 13):
+            for target, sid in enumerate([*FIXED_IDS, 'latest'], 1):
+                delta = target - cur
+                expected = 'next' if 0 <= delta <= 6 or delta <= -6 else 'prev'
+                self.assertEqual(choose_carousel_direction((cur, 12), sid), expected, (cur, sid))
 
     def test_tp_geometry(self):
         self.assertEqual(parse_tp_cost_line(LINE), (50, 35))
@@ -206,7 +249,8 @@ class TestTrain(TestCase):
     def test_ura_requires_page_and_info(self):
         result = self.play(COMMON_HOME, {**URA, 999: '11/11'}, {**ISLAND, 999: '1/11'}, URA, FINAL, scenario='ura_1')
         self.assertEqual(result.status, Status.SKIPPED)
-        self.assertEqual(self.engine.clicks, [(360, 300), (26, 584), (26, 584), (360, 955)])
+        # 从末页回到第一页向右只需一步；页码相同但文案冲突时仍不能点继续。
+        self.assertEqual(self.engine.clicks, [(360, 300), (694, 584), (694, 584), (360, 955)])
 
     def test_scenario_waits_for_continue(self):
         early = {**ISLAND, 925: ['劇本一覽']}
