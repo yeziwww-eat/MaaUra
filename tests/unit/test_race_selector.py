@@ -36,6 +36,8 @@ class RaceSelectorTests(unittest.TestCase):
             return 'OK' if 3 <= self.engine.tap.call_count < 6 else ''
         if roi == rs.SORT_ROI and self.engine.tap.call_count < 7:
             return '升序'
+        if roi == rs.FILTER_OPEN_ROI and not self.engine.tap.call_count:
+            return '場地資質'
         return self.text[roi]
 
     def tearDown(self):

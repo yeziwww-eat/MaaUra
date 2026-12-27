@@ -10,7 +10,7 @@ from maaura.vision.common_screens import COMMON_REDLINE_SPECS
 from maaura.vision.matcher import color_ratio_in_roi
 from maaura.vision.redline import RedlineViolationError, check_redline_screen
 
-RACE_INFO_ROI = (35, 110, 345, 36)
+RACE_INFO_ROI = (35, 110, 650, 36)
 GROUNDS = ('草地', '沙地')
 DISTANCES = ('短距離', '一哩', '中距離', '長距離')
 FILTER_CHECKBOXES = {'草地': (71, 276), '沙地': (295, 276), '短距離': (71, 416),
@@ -27,7 +27,7 @@ TAB_ROI = (487, 115, 90, 40)
 GROUND_ROI = (60, 188, 108, 35)
 LIST_NOTICE_ROI = (90, 615, 540, 95)
 EMPTY_LIST_WORDS = ('没有符合', '无符合', '没有赛马娘', '无可出赛')
-_OPEN = ('登錄日期', '评价')
+_OPEN = ('登錄日期', '评价', '場地資質')
 _CHARS = str.maketrans('離長沒無馬顯設篩評價', '离长没无马显设筛评价')
 
 

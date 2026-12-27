@@ -46,17 +46,18 @@ def _is_blank(text: str) -> bool:
 
 
 def _ticket(ctx, page, *, resumed=False, from_opponent=False, modal=False):
+    if modal:
+        # 选马页底部是筛选排序栏；仅已核券的对手页路径允许顶栏消失。
+        top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
+        if top == '1/1' or (from_opponent and _is_blank(top)):
+            return True
+        raise _Skip('选马页顶部免费券无法核验')
     roi = (360, 210, 340, 50) if page.match.screen_id == LEGEND_LIST.screen_id else (330, 956, 360, 54)
     text = ctx.engine.ocr_roi_text(page.frame, roi, only_rec=True)
     if resumed:
         _guard(ctx, text or '')
         return
     text = _check_ticket_text(ctx, text or '')
-    if modal:
-        top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
-        if top == '1/1' or (from_opponent and _is_blank(top) and _is_blank(text)):
-            return True
-        raise _Skip('选马页顶部免费券无法核验')
     if text == '1/1' or re.fullmatch(r'(?:今日)?剩[餘余](?:次[數数][:：]?1(?:/1)?|[:：]?1/1)', text):
         return True
     # 模态框背后的顶栏已模糊，不能把它当作新的券数证据。
@@ -389,10 +390,11 @@ def _selection(ctx, page):
         track = ctx.engine.ocr_roi_text(page.frame, RACE_INFO_ROI, only_rec=True) or ''
         order = ctx.engine.ocr_roi_text(page.frame, SORT_ROI, only_rec=True) or ''
         _guard(ctx, track + order)
-        if not parse_track_condition(track) or order not in ('升序', '降序'):
+        condition = parse_track_condition(track)
+        if not condition or order not in ('升序', '降序'):
             raise _Skip('无法核验选马页赛道与排序')
-        return replace(page, match=replace(page.match, screen_id=LEGEND_SELECT.screen_id))
-    return page
+        return replace(page, match=replace(page.match, screen_id=LEGEND_SELECT.screen_id)), condition
+    return page, None
 
 
 def _race(ctx, settings, verified, payload):
@@ -449,7 +451,7 @@ def _race(ctx, settings, verified, payload):
         else:
             pos = _modal_button(ctx, page)
             modal = True
-            page = _selection(ctx, _tap(ctx, page, pos, LEGEND_SELECT, _DECIDE, danger=1090 <= pos[1] <= 1265))
+            page = _tap(ctx, page, pos, LEGEND_SELECT, _DECIDE, danger=1090 <= pos[1] <= 1265)
     if had_failed and not failed:
         payload['cleared_failed_skip'] = True
     _finish(ctx, page, settings, verified, name, failed, payload, resumed=False, from_opponent=from_opponent, modal=modal)
@@ -457,15 +459,18 @@ def _race(ctx, settings, verified, payload):
 
 def _finish(ctx, page, settings, verified, name, failed, payload, *, resumed, from_opponent=False, modal=False):
     playback = payload if resumed else {}
+    page, condition = _selection(ctx, page)
     if page.match.screen_id == LEGEND_SELECT.screen_id:
         _ticket(ctx, page, resumed=resumed, from_opponent=from_opponent, modal=modal)
         _authorize(settings, verified or ctx.allow_unverified is True)
-        outcome = select_best_runner(ctx, asserted_screen=LEGEND_SELECT.screen_id)
+        outcome = select_best_runner(ctx, condition=condition, asserted_screen=LEGEND_SELECT.screen_id)
         if outcome.status != SelectorStatus.SELECTED:
             payload['alert'] = dict(level='error', message='每日传奇竞赛：'+outcome.reason+'，请检查阵容')
             return
         targets = (LEGEND_SELECT, _DECIDE) if modal else (LEGEND_SELECT,)
-        page = _selection(ctx, ctx.navigator.wait_for_screen(targets, runtime_root=ctx.runtime_root))
+        page, current = _selection(ctx, ctx.navigator.wait_for_screen(targets, runtime_root=ctx.runtime_root))
+        if current and current != outcome.condition:
+            raise _Skip('选马后赛道条件变更')
         _ticket(ctx, page, resumed=resumed, from_opponent=from_opponent, modal=modal)
         _click(ctx, (360, 1080), page.match.screen_id)
         page = _wait(ctx, LEGEND_RESULT, playback=playback)

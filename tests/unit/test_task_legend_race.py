@@ -284,7 +284,7 @@ class LegendRaceTests(unittest.TestCase):
         return self.play(LEGEND_LIST, *([frame] * len(tickets)), LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT,
                          LEGEND_RESULT, LEGEND_LIST, enabled=True, dry_run=False)
 
-    def modal(self, *, entry='', select=('', '', '', ''), extra=(), green=True, score=.99):
+    def modal(self, *, entry='', select=('', ''), extra=(), green=True, score=.99):
         card = np.zeros((1280, 720, 3), np.uint8)
         card[630:741, 42:248] = (90, 90, 230)
         modal = np.zeros_like(card)
@@ -305,12 +305,14 @@ class LegendRaceTests(unittest.TestCase):
 
     def test_modal_blank(self):
         self.assertEqual(self.modal().status, TaskStatus.SUCCESS)
+        self.assertEqual([c.args[1] for c in self.engine.ocr_roi_text.call_args_list if c.args[0] is LEGEND_SELECT],
+                         [(604, 9, 82, 30)] * 2)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list],
                          [(110, 515), (145, 686), (513, 1181), (360, 1080), (361, 1182)])
         self.assertTrue(self.engine.tap.call_args_list[2].kwargs['allow_danger_band'])
 
     def test_modal_border_noise(self):
-        result = self.modal(entry='[', select=('[', ']', '', '['))
+        result = self.modal(entry='[', select=('[', ']'))
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual(self.engine.tap.call_args_list[2].args, (513, 1181))
 
@@ -319,7 +321,11 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(self.engine.tap.call_count, 2)
 
     def test_modal_select_body_not_ticket_proof(self):
-        self.assertEqual(self.modal(select=('1/1', '')).status, TaskStatus.SKIPPED)
+        self.assertEqual(self.modal(select=('0/1', '')).status, TaskStatus.SKIPPED)
+        self.select.assert_not_called()
+
+    def test_modal_top_spend(self):
+        self.assertEqual(self.modal(select=('消耗寶石', '')).status, TaskStatus.BLOCKED_REDLINE)
         self.select.assert_not_called()
 
     def test_modal_expired(self):
@@ -340,7 +346,7 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(self.engine.tap.call_count, 2)
 
     def test_modal_select_recheck(self):
-        self.assertEqual(self.modal(select=('', '1/1', '', '0/1')).status, TaskStatus.SKIPPED)
+        self.assertEqual(self.modal(select=('1/1', '0/1')).status, TaskStatus.SKIPPED)
         self.select.assert_called_once()
         self.assertEqual(self.engine.tap.call_count, 3)
 
