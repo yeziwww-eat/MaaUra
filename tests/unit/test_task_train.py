@@ -328,6 +328,26 @@ class TestTrain(TestCase):
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(self.engine.clicks, [(360, 300), (360, 955)])
 
+    def test_character_inherit_continue_fade_and_ambiguity(self):
+        def page(title, *buttons):
+            return {0: [title], 270: [], 925: ['繼續'], (210, 1025, 300, 100): buttons}
+
+        early = OcrItem('繼續', .82, (300, 1050, 20, 20))
+        ready = OcrItem('繼續', .95, (350, 1060, 20, 20))
+        other = OcrItem('繼續', .90, (400, 1060, 20, 20))
+        frames = [COMMON_HOME, ISLAND]
+        clicks = [(360, 300), (360, 955)]
+        for title in ('選擇培育賽馬娘', '選擇繼承賽馬娘'):
+            with self.subTest(title=title):
+                result = self.play(*frames, page(title, ready, other))
+                self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '繼續 按钮不唯一'))
+                self.assertEqual(self.engine.clicks, clicks)
+            frames.extend((page(title, early), page(title, ready)))
+            clicks.append((360, 1070))
+        result = self.play(*frames, FINAL)
+        self.assertEqual((result.status, result.spent_tp), (Status.SKIPPED, 0))
+        self.assertEqual(self.engine.clicks, clicks)
+
     def test_direct_ura_and_schedule_fade(self):
         character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
         inherit = {0: ['選擇繼承賽馬娘'], 270: [], 925: ['繼續']}

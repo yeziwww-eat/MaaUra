@@ -17,9 +17,11 @@ from maaura.tasks.train.hall_retire import handle_limit
 from maaura.vision.redline import RedlineViolationError
 
 
-def _button(items, label):
+def _button(items, label, *, wait_missing=False):
     target = normalize_for_match(label).rstrip('!！')
     boxes = [i.box for i in items if normalize_for_match(i.text).rstrip('!！') == target]
+    if not boxes and wait_missing:
+        return None
     if len(boxes) != 1:
         raise s.Review(f'{label} 按钮不唯一')
     x, y, w, h = boxes[0]
@@ -245,6 +247,8 @@ def _confirm(ctx, frame, items, payload):
 
 
 SCENARIO_NEXT = (694, 584)
+# 2.30.5 宽底栏活动角标会拉低绿钮置信度。
+CONTINUE_ROI = (210, 1025, 300, 100)
 
 
 class _Carousel:
@@ -284,16 +288,15 @@ def _setup(header, text, footer, seen):
     if '竞赛預約完畢' in text and '已載入我的赛程表' in text:
         return 'loaded', '關閉', (260, 770, 200, 105)
     if scenario:
-        # 2.30.5 宽底栏活动角标会拉低绿钮置信度；局部取框保留 0.90 门槛。
-        return 'scenario', '繼續', (210, 1025, 300, 100)
+        return 'scenario', '繼續', CONTINUE_ROI
     for name, page, previous in (('选择培育赛馬娘', 'character', 'scenario'), ('选择继承赛馬娘', 'inherit', 'character')):
         if (previous, '繼續') in seen and name in header and '继续' in footer:
-            return page, '繼續', None
+            return page, '繼續', CONTINUE_ROI
     if '編組支援' in header and ('inherit', '繼續') in seen:
         return 'support', '開始培育！', (230, 1000, 270, 145)
 
 
-def _advance(ctx, frame, buttons, action, seen, carousel):
+def _advance(ctx, frame, action, seen, carousel):
     page, label, roi = action
     if (page, label) in seen:
         return False
@@ -301,11 +304,12 @@ def _advance(ctx, frame, buttons, action, seen, carousel):
         turns = carousel.turns
         if not carousel.select(ctx, frame):
             return carousel.turns != turns
-    targets = buttons if roi is None else s.read(ctx, frame, roi)[1]
-    # 劇本一覽比繼續先出现；沿用外层截止时间等下一帧，不降低点击阈值。
-    if page == 'scenario' and not any(i.score >= .90 and normalize_for_match(i.text) == '继续' for i in targets):
+    targets = s.read(ctx, frame, roi)[1]
+    ready = [i for i in targets if i.score >= .90]
+    # 标题可能先于按钮淡入；缺失时沿用外层截止时间，歧义仍立即停手。
+    pos = _button(ready, label, wait_missing=True)
+    if pos is None:
         return False
-    pos = _button([i for i in targets if i.score >= .90], label)
     s.tap(ctx, 'train.' + page, pos)
     seen.add((page, label))
     return True
@@ -354,7 +358,7 @@ def _start(ctx, payload):
             return result
         action = _setup(header, text, footer, seen)
         if action:
-            if _advance(ctx, frame, buttons, action, seen, carousel):
+            if _advance(ctx, frame, action, seen, carousel):
                 last_action = monotonic()
                 deadline = last_action + 20
             sleep(.15)
