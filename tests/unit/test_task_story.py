@@ -92,18 +92,18 @@ class StoryTests(unittest.TestCase):
 
     def test_once(self):
         self.cfg.update(enabled=True, dry_run=False, max_episodes=1)
-        self.assertIs(StoryPlugin.verified, False)
-        self.assertEqual(self.replay(allow_unverified=False).status, Status.SKIPPED)
+        with patch.object(StoryPlugin, 'verified', False):
+            self.assertEqual(self.replay(allow_unverified=False).status, Status.SKIPPED)
         self.engine.capture.assert_not_called()
         result = self.replay(LIST, PLAY, PLAY, PLAY, (None, ''), PLAYER, MENU, REWARD,
-                             (None, '確認播放 取消 播放'), LIST, allow_unverified=True)
+                             (None, '確認播放 取消 播放'), LIST, allow_unverified=False)
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual(self.taps.count((518, 834)), 1)
         self.assertEqual(self.taps, [(360, 436), (477, 690), (518, 834), (646, 1224), (651, 823), (360, 832), (225, 832)])
         self.engine.tap.assert_any_call(646, 1224, asserted_screen='story.playing', allow_danger_band=True)
         self.assertEqual((result.spent_tp, result.perf.fullscreen_ocr_calls), (0, 0))
         self.engine.fullscreen_ocr_fallback.assert_not_called()
-        self.assertFalse(self.plugin.verified)
+        self.assertIs(self.plugin.verified, True)
 
     def test_stale_new_after_reward(self):
         self.cfg.update(enabled=False, dry_run=False, mute_voice=False)

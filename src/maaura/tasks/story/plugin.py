@@ -6,7 +6,7 @@ class StoryPlugin:
     id = 'story'
     label = '剧情阅读与领奖'
     help_text = '零消耗：自动阅读已解锁的免费主线/角色剧情并跳过领取首读宝石奖励，绝不付费解锁'
-    verified = False
+    verified = True
     tier = TaskTier.CORE_SAFE
     recovery_mode = RecoveryMode.SESSION_REENTER
     risk_level = RiskLevel.READ_ONLY
