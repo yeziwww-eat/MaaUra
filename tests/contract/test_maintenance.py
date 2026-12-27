@@ -267,22 +267,26 @@ class ServiceNoticeContract(TestCase):
         reward = [OcrItem('寶石', .9945, (300, 700, 60, 28)),
                   OcrItem('已獲得以上內容', .9361, (271, 894, 175, 28)),
                   OcrItem('GET!', .97, (325, 1009, 70, 30))]
-        for word in ('', '消耗', '購買', '取消', '確認'):
-            with self.subTest(word=word):
+        preview = [OcrItem('明天好像能拿到這個', .994, (99, 766, 185, 23)),
+                   OcrItem('NEXT', .9941, (146, 1049, 90, 33)), OcrItem('GET', .99, (328, 1010, 49, 27))]
+        cases = [(items, word) for items in (reward, preview) for word in ('', '消耗', '購買', '取消', '確認')]
+        cases.extend([(preview[:-1], None), ([preview[1], OcrItem('GET', .99, (328, 949, 49, 27))], None)])
+        for items, word in cases:
+            with self.subTest(items=items, word=word):
                 engine, waits = Mock(), []
                 engine.capture.side_effect = lambda: engine.tap.called
                 engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame else None
                 engine.read_tp.return_value = engine.read_rp.return_value = None
                 engine.ocr_roi.return_value = []
-                engine.fullscreen_ocr_fallback.return_value = reward + (
+                engine.fullscreen_ocr_fallback.return_value = items + (
                     [OcrItem(word, .99, (350, 820, 60, 28))] if word else [])
                 clock = dict(sleep_fn=waits.append, monotonic_fn=lambda: sum(waits), home_timeout_s=2)
-                if word in ('消耗', '購買'):
+                if items is reward and word in ('消耗', '購買'):
                     with self.assertRaises(RedlineViolationError):
                         perform_hard_recovery(engine, Mock(), **clock)
                 else:
-                    self.assertEqual(perform_hard_recovery(engine, Mock(), **clock).ok, not word)
-                if word:
+                    self.assertEqual(perform_hard_recovery(engine, Mock(), **clock).ok, word == '')
+                if word != '':
                     engine.tap.assert_not_called()
                 else:
                     engine.tap.assert_called_once_with(360, 640, asserted_screen='common.login_reward',

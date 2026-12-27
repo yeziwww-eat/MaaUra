@@ -133,15 +133,25 @@ def probe_baseline(engine, ledger, frame, redline_specs=COMMON_REDLINE_SPECS, ho
 
 def login_reward_allowed(items, text) -> bool | None:
     # 周年背景会干扰跳过模板；已见奖励正文却未通过复核时，禁止退回通用关闭逻辑。
-    if not any(i.text in ('已獲得以上內容', '已获得以上内容') for i in items):
+    def _is_get(i):
+        return i.score >= .9 and i.text.rstrip('!！.。').upper() == 'GET' and 950 <= i.box[1] <= 1180
+
+    def _is_next(i):
+        return i.score >= .9 and i.text.rstrip('!！.。').upper() == 'NEXT' and 950 <= i.box[1] <= 1180
+
+    has_summary = any(i.text in ('已獲得以上內容', '已获得以上内容') for i in items)
+    has_get = any(_is_get(i) for i in items)
+    has_preview = any(_is_next(i) for i in items) and has_get
+    if not has_summary and not has_preview:
         return None
     normalized = normalize_for_match(text)
     if any(w in normalized for w in (*GEM_SPEND_VERBS, '取消', '确定', '确认', '删除', '刪除', '放弃', '放棄')):
         return False
+    if has_preview:
+        return True
     return (any(i.score >= .9 and i.text in ('已獲得以上內容', '已获得以上内容')
                 and 850 <= i.box[1] <= 935 for i in items)
-            and (any(i.score >= .9 and i.text.rstrip('!！').upper() == 'GET' and 950 <= i.box[1] <= 1180
-                     for i in items)
+            and (has_get
                  or any(i.score >= .9 and i.text in ('登入獎勵', '登录奖励') and i.box[1] < 260 for i in items)))
 
 
