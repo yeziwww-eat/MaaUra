@@ -238,9 +238,11 @@ def _confirm(ctx, frame, items, payload):
     raise s.Review('确认后未核实进入自主训练（严禁重试扣 TP）')
 
 
-def _matches_scenario(page_text, info_text, scenario):
+SCENARIO_NEXT = (694, 584)
+
+
+def _matches_scenario(page, info_text, scenario):
     # 11/11 也包含 1/11，必须按完整页码判断。实测艺术字「島」会误读成「鳥」，不能只靠「無人島」。
-    page = parse_ratio(normalize_for_match(page_text))
     info = normalize_for_match(info_text).translate(str.maketrans('無島計畫來歡決勝', '无岛计画来欢决胜'))
     if scenario == 'island_11':
         words = ('designyourisland', '无人岛计画', '无人岛计划', '突如其来的无人', '欢迎来到')
@@ -262,24 +264,32 @@ class _Carousel:
             if page == old_page and frame_diff_score(old_crop, crop) < .012:
                 return False
         info, _ = s.read(ctx, frame, s.SCENARIO_INFO_ROI)
-        if _matches_scenario(page, info, ctx.settings['scenario']):
+        ratio = parse_ratio(page)
+        scenario = ctx.settings['scenario']
+        if _matches_scenario(ratio, info, scenario):
             return True
         if self.turns >= 12:
             raise s.Review('未找到目标剧本')
         self.previous = page, crop.copy()
         self.turns += 1
-        s.tap(ctx, 'train.scenario', s.SCENARIO_PREV)
+        arrow = s.SCENARIO_PREV
+        if scenario == 'island_11' and ratio and ratio[1] == 11 and 1 <= ratio[0] < 11:
+            cur, total = ratio
+            if (11 - cur) % total <= (cur - 11) % total:
+                arrow = SCENARIO_NEXT
+        s.tap(ctx, 'train.scenario', arrow)
         return False
 
 
 def _setup(header, text, footer, seen):
-    if ('', '培育') not in seen:
+    scenario = '选择剧本' in header.replace('劇', '剧')
+    if not scenario and ('', '培育') not in seen and ('scenario', '繼續') not in seen:
         return None
     if ('support', '開始培育！') in seen and '确认載入我的赛程表' in text and '要載入這份我的赛程表' in text:
         return 'schedule', '決定', (400, 770, 220, 110)
     if '竞赛預約完畢' in text and '已載入我的赛程表' in text:
         return 'loaded', '關閉', (260, 770, 200, 105)
-    if '选择剧本' in header.replace('劇', '剧'):
+    if scenario:
         return 'scenario', '繼續', None
     for name, page, previous in (('选择培育赛馬娘', 'character', 'scenario'), ('选择继承赛馬娘', 'inherit', 'character')):
         if (previous, '繼續') in seen and name in header and '继续' in footer:
@@ -292,8 +302,10 @@ def _advance(ctx, frame, buttons, action, seen, carousel):
     page, label, roi = action
     if (page, label) in seen:
         return False
-    if page == 'scenario' and not carousel.select(ctx, frame):
-        return False
+    if page == 'scenario':
+        turns = carousel.turns
+        if not carousel.select(ctx, frame):
+            return carousel.turns != turns
     targets = buttons if roi is None else s.read(ctx, frame, roi)[1]
     # 劇本一覽比繼續先出现；沿用外层截止时间等下一帧，不降低点击阈值。
     if page == 'scenario' and not any(i.score >= .90 and normalize_for_match(i.text) == '继续' for i in targets):

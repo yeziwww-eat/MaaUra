@@ -182,6 +182,22 @@ class TestTrain(TestCase):
         self.assertEqual((r.status, r.payload['tp_after'], r.spent_tp), (Status.SKIPPED, 35, 0))
         self.assertEqual(self.engine.clicks, [(360, 300), (360, 300), (360, 955), (26, 584), (360, 955)])
 
+    def test_resume_scenario(self):
+        character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
+        result = self.play(URA, ISLAND, character, FINAL)
+        self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 35))
+        self.assertEqual(self.engine.clicks, [(26, 584), (360, 955), (360, 955)])
+
+    def test_right_turn_refreshes_deadline(self):
+        with patch('maaura.tasks.train.runner.monotonic', return_value=0) as now:
+            def advance(_):
+                now.return_value += 11
+
+            with patch('maaura.tasks.train.runner.sleep', side_effect=advance):
+                result = self.play(COMMON_HOME, {**URA, 999: '10/11'}, ISLAND, FINAL)
+        self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 35))
+        self.assertEqual(self.engine.clicks, [(360, 300), (694, 584), (360, 955)])
+
     def test_unknown_scenario_limit(self):
         result = self.play(COMMON_HOME, *([{**ISLAND, 999: '?'}] * 13))
         self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '未找到目标剧本'))
