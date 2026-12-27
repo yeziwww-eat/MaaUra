@@ -151,6 +151,11 @@ def _startup_dialog(ctx, items, text):
             and _unique(items, '關閉', 345, 1170, 375, 1195)):
         ctx.engine.tap(360, 1181, asserted_screen='home.blank_notice', allow_danger_band=True)
         return None, 'advance'
+    if (_unique(items, '禮物盒', 330, 50, 390, 80)
+            and _unique(items, '領取紀錄', 500, 120, 560, 150)
+            and _unique(items, '關閉', 180, 1165, 225, 1200)):
+        ctx.engine.tap(201, 1181, asserted_screen='home.gift_box_close', allow_danger_band=True)
+        return None, 'advance'
     if '更换app图示' in text.translate(ICON_CHARS) or '确认更换后将关闭游戏' in text.translate(ICON_CHARS):
         return _icon_change(ctx, items, text)
 

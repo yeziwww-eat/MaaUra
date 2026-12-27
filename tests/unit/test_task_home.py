@@ -225,9 +225,15 @@ class HomeTests(unittest.TestCase):
         notice = [OcrItem('公告', .999, (325, 44, 69, 41)), OcrItem('關閉', .987, (325, 1164, 69, 34))]
         promo = [OcrItem('可購買高級通行證', .999, (234, 396, 251, 36)),
                  OcrItem('取消', .999, (162, 814, 76, 36)), OcrItem('購買', .999, (476, 810, 81, 43))]
+        gift = [OcrItem('禮物盒', .9996, (309, 45, 99, 40)), OcrItem('領取紀錄', .9624, (480, 120, 98, 29)),
+                OcrItem('關閉', .996, (164, 1164, 74, 34))]
+        for partial in ([gift[0], gift[2]], gift[:2] + [notice[1]]):
+            self.simulate([None] * 11 + [HOME], partial)
+            self.engine.tap.assert_not_called()
         for items, point, screen, danger in ((notice, (360, 1181), 'home.blank_notice', True),
+                                             (gift, (201, 1181), 'home.gift_box_close', True),
                                              (promo, (200, 832), 'home.pass_cancel', False)):
-            self.simulate([None] * 11 + [HOME], items)
+            self.assertEqual(self.simulate([None] * 11 + [HOME], items).status, TaskStatus.SUCCESS)
             self.engine.tap.assert_called_once_with(*point, asserted_screen=screen, allow_danger_band=danger)
             for partial in (items[1:], items[:-1], items + ['將使用寶石'], items + [items[-1]]):
                 self.simulate([None] * 11 + [HOME], partial)
