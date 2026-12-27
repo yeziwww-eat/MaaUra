@@ -254,6 +254,36 @@ def _lineup(ctx, frame, button):
         return title
 
 
+def _item_confirm(ctx, frame):
+    def read(roi):
+        text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True) or ''
+        _guard(ctx, text)
+        return text
+
+    if read((250, 300, 220, 56)) != '選擇道具' or read((250, 415, 220, 48)) != '請選擇道具':
+        return False
+    row = ctx.engine.ocr_roi_text(frame, (60, 822, 600, 134), only_rec=False) or ''
+    _guard(ctx, row)
+    for x in (248, 380):
+        slot = frame[712:800, x:x+92, :3]
+        if slot.shape != (88, 92, 3) or not (slot.mean(axis=(0, 1)).min() > 235 and slot.std() < 12):
+            raise _Skip('選擇道具页已有道具被选中，停止出赛')
+    buttons = read((120, 880, 170, 60)), read((440, 870, 140, 48)), read((455, 912, 115, 32))
+    if buttons != ('取消', '參賽！', '消耗1') or re.search(r'[寶宝]石|[TR]P|恢[復复]|金幣', row, re.I):
+        raise _Skip('選擇道具页按钮或消耗异常')
+    # 斜杠曾被识别为数字 1，四个数字和两个券图标必须分别成立。
+    digits = tuple(read((x, 829, w, 34)) for x, w in ((331, 20), (366, 20), (422, 24), (458, 24)))
+    if digits != ('1', '1', '0', '1'):
+        raise _Skip('選擇道具页免费传奇券核验失败')
+    for x, y, w, h in ((186, 830, 36, 34), (396, 912, 42, 32)):
+        icon = frame[y:y+h, x:x+w, :3].astype(int)
+        red = (icon[:, :, 2] > 140) & (icon[:, :, 2] - icon[:, :, 0] > 40)
+        if icon.shape != (h, w, 3) or red.mean() < .08:
+            raise _Skip('選擇道具页免费传奇券核验失败')
+    _click(ctx, (513, 910), 'legend_race.item_confirm')
+    return True
+
+
 def _settlement(ctx, frame, stage, playback):
     def read(roi):
         text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True) or ''
@@ -268,7 +298,9 @@ def _settlement(ctx, frame, stage, playback):
         title = read((135, 25, 510, 36))
         won = title.startswith('恭喜獲勝')
         if not won and not _LOSS.search(title):
-            return stage
+            if 'item_confirmed' not in playback:
+                return stage
+            return _return_from_opponent(ctx, read, stage, playback)
         buttons = ctx.engine.ocr_roi(frame, (80, 1130, 560, 100), only_rec=False)
         _guard(ctx, ' '.join(i.text for i in buttons))
         texts = [i.text for i in buttons if i.score >= .9]
@@ -282,8 +314,16 @@ def _settlement(ctx, frame, stage, playback):
         if read((28, 321, 78, 26)).endswith('報酬') and read((300, 1150, 120, 55)) == '繼續':
             _click(ctx, (360, 1178), 'legend_race.reward')
             return 'reward'
-    if stage in ('reward', 'defeat') and read((15, 10, 145, 36)) == '每日傳奇競賽':
+    if stage in ('reward', 'defeat', 'victory'):
+        return _return_from_opponent(ctx, read, stage, playback)
+    return stage
+
+
+def _return_from_opponent(ctx, read, stage, playback):
+    if read((15, 10, 145, 36)) == '每日傳奇競賽':
         if read((40, 1060, 74, 40)) == '返回':
+            # 直接返回时没有胜负证据，交给赛果判定提示复核。
+            playback.setdefault('outcome', None)
             _click(ctx, (75, 1078), 'legend_race.opponent')
             return 'returning'
     return stage
@@ -310,7 +350,7 @@ def _opponent(ctx, frame):
     return None
 
 
-def _wait(ctx, *targets, playback=None, opponent=False):
+def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool = False):
     started = time.perf_counter()
     stage = None
     last = None
@@ -328,6 +368,11 @@ def _wait(ctx, *targets, playback=None, opponent=False):
         if stage:
             stage = _settlement(ctx, frame, stage, playback)
         elif playback is not None:
+            if allow_item_confirm and 'item_confirmed' not in playback and _item_confirm(ctx, frame):
+                playback.update(item_confirmed=True, lineup=True)
+                stage = 'race'
+                started = time.perf_counter()
+                continue
             # 限于演出底部，避免把尚未消失的存档「繼續」再次点击。
             roi = (180, 1090, 540, 155)
             items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
@@ -473,7 +518,7 @@ def _finish(ctx, page, settings, verified, name, failed, payload, *, resumed, fr
             raise _Skip('选马后赛道条件变更')
         _ticket(ctx, page, resumed=resumed, from_opponent=from_opponent, modal=modal)
         _click(ctx, (360, 1080), page.match.screen_id)
-        page = _wait(ctx, LEGEND_RESULT, playback=playback)
+        page = _wait(ctx, LEGEND_RESULT, playback=playback, allow_item_confirm=not resumed)
     name = payload['resumed_race'] if resumed else name
     if page.match.screen_id in (LEGEND_LIST.screen_id, COMMON_HOME.screen_id):
         _result(playback['outcome'], name, failed, payload)
