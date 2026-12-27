@@ -45,6 +45,7 @@ class WebApi:
         cfg = self.view.load()
         scheduler = dict(enabled=cfg.enabled, poll_interval_s=cfg.poll_interval_s, wake_at=cfg.wake_at,
                          notify_enabled=cfg.notify_enabled, running=self.runner.is_running,
+                         close_action=cfg.close_action, confirm_on_exit=cfg.confirm_on_exit,
                          degraded=cfg.degraded, degraded_reason=cfg.degraded_reason, alerts=cfg.alerts,
                          recovery_count=len(cfg.recovery_timestamps), current_task_id=self.runner.current_task_id)
         plugins = [dict(id=k, label=p.label, help_text=p.help_text, verified=p.verified, risk_level=p.risk_level,
@@ -90,7 +91,10 @@ class WebApi:
                     result = self.stats.reveal(fallback_ledger=self.ledger.load())
                 return self.changed(result)
             if path == '/api/scheduler':
-                check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int)
+                check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int,
+                      close_action=str, confirm_on_exit=bool)
+                if 'close_action' in body and body['close_action'] not in ('exit', 'tray'):
+                    raise ValueError(f"close_action={body['close_action']!r} 应为 exit 或 tray")
                 if 'poll_interval_s' in body and not 1 <= body['poll_interval_s'] <= 86400:
                     raise ValueError(f"poll_interval_s={body['poll_interval_s']} 应在 1..86400")
                 return self.update(None, body)

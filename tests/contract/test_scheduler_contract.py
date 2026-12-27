@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock
+from maaura.core.atomic_io import write_json_atomic
 from maaura.core.device_lease import read_lease_info
 from maaura.scheduler import SchedulerRunner, SchedulerStore, compute_next_state, pick_next_due_task
 from maaura.tasks._base import RiskLevel, ScheduleDecision, TaskResult, TaskStatus as S
@@ -39,6 +40,23 @@ class SchedulerContract(TestCase):
         self.ctx, self.events, self.runs, self.ledger = Mock(), [], [], Mock()
         self.runner = SchedulerRunner(self.store, lambda *args: self.ctx, self.ledger, self.runs,
                                       on_event=lambda k, v: self.events.append(k))
+
+    def test_close_preferences(self):
+        self.assertEqual(self.cfg.close_action, 'exit')
+        self.assertIs(self.cfg.confirm_on_exit, True)
+        write_json_atomic(self.store.path, dict(schema_version=1, poll_interval_s=45))
+        cfg = self.store.load()
+        self.assertEqual(cfg.close_action, 'exit')
+        self.assertIs(cfg.confirm_on_exit, True)
+        cfg.close_action, cfg.confirm_on_exit = 'tray', False
+        self.store.save(cfg)
+        saved = self.store.load()
+        self.assertEqual((saved.close_action, saved.poll_interval_s), ('tray', 45))
+        self.assertIs(saved.confirm_on_exit, False)
+        for field, value in [('close_action', 'hide'), ('confirm_on_exit', 1)]:
+            write_json_atomic(self.store.path, {field: value})
+            with self.assertRaisesRegex(ValueError, field):
+                self.store.load()
 
     def test_gates(self):
         self.p.verified = False

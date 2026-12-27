@@ -31,6 +31,8 @@ class SchedulerStore:
             value = getattr(cfg, name)
             if default is not None and type(value) is not type(default):
                 raise ValueError(f'{name}={value!r} 应为 {type(default).__name__}')
+        if cfg.close_action not in ('exit', 'tray'):
+            raise ValueError(f'close_action={cfg.close_action!r} 应为 exit 或 tray')
         if cfg.schema_version != 1 or not 1 <= cfg.poll_interval_s <= 86400:
             raise ValueError(f'{cfg.schema_version=} 应为1，{cfg.poll_interval_s=} 应在1..86400')
         cfg.recovery_timestamps = [parse_iso(t) for t in cfg.recovery_timestamps]

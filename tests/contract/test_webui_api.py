@@ -64,6 +64,24 @@ class Contract(unittest.TestCase):
         self.assertEqual((stats['fans'], stats['exp_delta'], stats['by_task']), (22, 9, {'dummy': 1}))
         self.assertEqual(self.api.ledger.load().exp_total, 9)
 
+    def test_close_preferences(self):
+        scheduler = self.request('/api/state')['scheduler']
+        self.assertEqual(scheduler['close_action'], 'exit')
+        self.assertIs(scheduler['confirm_on_exit'], True)
+        path = '/api/scheduler'
+        self.request(path, dict(close_action='tray', confirm_on_exit=False))
+        saved = self.api.store.load()
+        self.assertEqual(saved.close_action, 'tray')
+        self.assertIs(saved.confirm_on_exit, False)
+        for value in ('hide', '', 123):
+            self.request(path, dict(close_action=value, confirm_on_exit=True), 400)
+        for value in (0, 'false', None):
+            self.request(path, dict(confirm_on_exit=value, close_action='exit'), 400)
+        scheduler = self.request('/api/state')['scheduler']
+        self.assertEqual(scheduler['close_action'], 'tray')
+        self.assertIs(scheduler['confirm_on_exit'], False)
+        self.assertFalse(self.engine.mock_calls)
+
     def test_state(self):
         state = self.request('/api/state')
         self.assertEqual(set(state), {'scheduler', 'plugins', 'ledger', 'lease', 'recent_runs'})

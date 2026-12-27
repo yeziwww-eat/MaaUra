@@ -259,6 +259,17 @@
               <el-switch :model-value="scheduler.notify_enabled" :disabled="busy" @change="schedule({notify_enabled:$event})"></el-switch>
             </div>
             <div class="setting-row">
+              <div><strong>点击关闭时</strong><p>点击窗口右上角关闭（×）按钮时的默认行为</p></div>
+              <el-select aria-label="点击关闭时" style="flex: 0 0 150px" :disabled="busy" :model-value="scheduler.close_action" @change="schedule({close_action: $event})">
+                <el-option value="exit" label="退出程序"></el-option>
+                <el-option value="tray" label="最小化到托盘"></el-option>
+              </el-select>
+            </div>
+            <div class="setting-row">
+              <div><strong>退出前不再提示</strong><p>关闭窗口选择退出程序时跳过二次确认，直接停止服务并退出</p></div>
+              <el-switch aria-label="退出前不再提示" :disabled="busy" :model-value="!scheduler.confirm_on_exit" @change="schedule({confirm_on_exit: !$event})"></el-switch>
+            </div>
+            <div class="setting-row">
               <div><strong>界面外观</strong><p>柔和浅色画布 / 低亮度护眼夜间主题</p></div>
               <el-switch :model-value="dark" active-text="夜间" inactive-text="浅色" @change="dark=$event"></el-switch>
             </div>

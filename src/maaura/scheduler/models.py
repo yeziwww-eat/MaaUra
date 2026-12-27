@@ -35,3 +35,5 @@ class SchedulerConfig:
     degraded_reason: str = ''
     recovery_timestamps: list[datetime] = field(default_factory=list)
     alerts: list[dict[str, Any]] = field(default_factory=list)
+    close_action: str = 'exit'
+    confirm_on_exit: bool = True

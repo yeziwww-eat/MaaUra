@@ -68,6 +68,14 @@ class WebUIStaticTests(unittest.TestCase):
                       '看看现在', '开发者视图', '简化账本开箱动效', '今日运行概览'):
             self.assertIn(token, html)
 
+    def test_close_preferences(self):
+        html = (STATIC / 'index.html').read_text(encoding='utf-8')
+        for token in ('点击关闭时', 'value="exit" label="退出程序"', 'value="tray" label="最小化到托盘"',
+                      'aria-label="退出前不再提示"', ':model-value="scheduler.close_action"',
+                      ':model-value="!scheduler.confirm_on_exit"', 'schedule({close_action: $event})',
+                      'schedule({confirm_on_exit: !$event})'):
+            self.assertIn(token, html)
+
     def test_javascript_syntax(self):
         node = shutil.which('node')
         for name in ('api.js', 'ledger_fx.js', 'app.js'):
