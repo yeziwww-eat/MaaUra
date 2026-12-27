@@ -164,8 +164,10 @@ def _result_action(spec, text, items):
     if '确定要获得此因子' in text:
         if '消耗' not in text and '再次获得此因子' not in text:
             if '确认获得因子' in text and '确定後将無法再次获得因子' in text:
-                return 'train.factor_confirm', _button([i for i in items if i.score >= .9 and
-                    440 <= i.box[0] < 550 and 1140 <= i.box[1] < 1200], '確定')
+                btns = [i for i in items if i.score >= .9 and i.text == '確定'
+                        and 440 <= i.box[0] < 550 and 1140 <= i.box[1] < 1200]
+                # 淡入时正文先出现，空候选等下一帧，重复候选仍由 _button 拒绝。
+                return ('train.factor_confirm', _button(btns, '確定')) if btns else None
             if any(i.score >= .9 and i.text == '確認' and 410 <= i.box[0] < 560 and
                    740 <= i.box[1] < 805 for i in items):
                 return 'train.factor_confirm', (527, 783)
@@ -376,7 +378,11 @@ def _resume_settlement(ctx, frame, header, text):
     if '赛馬娘詳情' in header and '培育資訊' in text and (
             ctx.engine.ocr_roi_text(frame, (349, 203, 190, 33)) == '自主訓練賽馬娘'):
         return _settle(ctx, None, frame)
-    if '确认获得因子' in header or '因子获得' in header and _factor_ready(s.settlement(ctx, frame)[1]):
+    if '确认获得因子' in header:
+        # 全高弹窗的问句位于 y=1050，入口中段 ROI 不覆盖。
+        if '确定要获得此因子' in text or '确定要获得此因子' in s.read(ctx, frame, (25, 965, 670, 290))[0]:
+            return _settle(ctx, None, frame)
+    elif '因子获得' in header and _factor_ready(s.settlement(ctx, frame)[1]):
         return _settle(ctx, None, frame)
 
 

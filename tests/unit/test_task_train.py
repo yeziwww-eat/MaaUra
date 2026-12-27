@@ -638,6 +638,16 @@ class TestTrain(TestCase):
         self.assertEqual(self.play(s.TRAIN_RANK, dialog, dialog, stale, COMMON_HOME).status, Status.SUCCESS)
         self.assertEqual(self.engine.clicks, [(362, 1175), (488, 1170)])
 
+    def test_resume_factor_fade_and_duplicate(self):
+        body = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050),
+                item('確定後將無法再次獲得因子', 236, 1095)]
+        dim = [*body, OcrItem('確定', .899, (470, 1150, 78, 41))]
+        ready = [*body, OcrItem('確定', .994, (478, 1160, 78, 41))]
+        self.assertEqual(self.play(dim, ready, COMMON_HOME).status, Status.SUCCESS)
+        self.assertEqual(self.engine.clicks, [(517, 1180)])
+        self.assertEqual(self.play([*ready, ready[-1]]).status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.engine.clicks, [])
+
     def test_finished_dialog_home(self):
         early = [item('再次培育', 510, 860)]
         end = [*early, item('前往主頁面', 170, 860)]

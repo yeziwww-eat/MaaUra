@@ -183,10 +183,12 @@ class SchedulerRunner:
             return _maintenance_snapshot(cfg)
 
     def _daily_recovery(self, engine, cancel):
-        recover = self._recover or perform_hard_recovery
         buffer = engine.frame_buffer if hasattr(engine, 'frame_buffer') else None
         previous = buffer.latest() if isinstance(buffer, FrameRingBuffer) else None
-        outcome = recover(engine, self.ledger, cancel_event=cancel)
+        if self._recover is None:
+            outcome = perform_hard_recovery(engine, self.ledger, cancel_event=cancel, home_timeout_s=90.0)
+        else:
+            outcome = self._recover(engine, self.ledger, cancel_event=cancel)
         # 续接弹窗也可能恢复成功，只读本次恢复新增且确认为主页的缓存帧。
         if (outcome.ok and not cancel.is_set() and isinstance(buffer, FrameRingBuffer)
                 and hasattr(engine, 'read_gold_gems') and (latest := buffer.latest()) and latest is not previous):

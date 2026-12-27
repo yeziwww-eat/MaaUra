@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -35,7 +35,8 @@ class MaintenanceContract(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.at, self.plugin = now_local(), DummyPlugin()
+        self.at = datetime(2026, 12, 27, 12, 0, tzinfo=now_local().tzinfo)
+        self.plugin = DummyPlugin()
         self.plugin.run = Mock(return_value=TaskResult(S.MAINTENANCE, '维护'))
         self.store = SchedulerStore([self.plugin], runtime_root=tmp.name)
         cfg = self.store.load()
@@ -235,6 +236,30 @@ class ServiceNoticeContract(TestCase):
             self.assertFalse(is_date_changed_text(word + '日期已變更將返回標題畫面OK'), word)
         self.assertIsNone(classify_service_notice('通知', '日期已更新', '取消OK'))
         self.assertTrue(is_date_changed_text('將返回標題畫面'))
+
+    def test_recovery_login_dialogs_and_spend_guard(self):
+        from maaura.vision.redline import RedlineViolationError
+
+        def label(text, x, y):
+            return OcrItem(text, .99, (x-10, y-10, 20, 20))
+
+        engine, waits = Mock(), []
+        dialogs = [[label('SKIP', 630, 75)], [label('關閉', 360, 900)],
+                   [label('公告', 360, 65), label('關閉', 360, 1181)],
+                   [label('可購買高級通行證', 360, 415), label('取消', 200, 832), label('購買', 520, 832)]]
+        engine.ocr_roi.return_value = []
+        engine.capture.side_effect = lambda: engine.tap.call_count
+        engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame == len(dialogs) else None
+        engine.read_tp.return_value = engine.read_rp.return_value = None
+        engine.fullscreen_ocr_fallback.side_effect = lambda frame, **kw: dialogs[frame]
+        clock = dict(sleep_fn=waits.append, monotonic_fn=lambda: sum(waits))
+        self.assertTrue(perform_hard_recovery(engine, Mock(), **clock).ok)
+        self.assertEqual([c.args for c in engine.tap.call_args_list], [(630, 75), (360, 900), (360, 1181), (200, 832)])
+        engine.tap.reset_mock()
+        dialogs[0] = [*dialogs[-1], label('消耗寶石', 360, 600)]
+        with self.assertRaises(RedlineViolationError):
+            perform_hard_recovery(engine, Mock(), **clock)
+        engine.tap.assert_not_called()
 
     def test_recovery_date_changed(self):
         from unittest.mock import ANY, call

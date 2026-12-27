@@ -12,7 +12,9 @@ from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOA
                                           COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS)
 from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
                                        is_download_progress_screen, is_title_screen, unsafe_download)
-from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
+from maaura.core.text_norm import normalize_for_match
+from maaura.vision.redline import (DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineViolationError,
+                                   check_redline_screen, check_spend_guard)
 
 T = TypeVar('T')
 
@@ -129,6 +131,28 @@ def probe_baseline(engine, ledger, frame, redline_specs=COMMON_REDLINE_SPECS, ho
     return HardRecoveryResult(True, '大回退已回主页并校准账本', tp, rp)
 
 
+def _dismiss_login(engine, items, text):
+    def unique(label, left, top, right, bottom):
+        matches = [i for i in items if i.text == label]
+        if len(matches) != 1 or not matches[0].score >= .9:
+            return False
+        x, y, w, h = matches[0].box
+        return left <= x+w//2 <= right and top <= y+h//2 <= bottom
+
+    # 促销含购买动词，只允许三锚一致时点左侧取消；危险带仅放行两锚空白公告。
+    if (unique('可購買高級通行證', 340, 400, 380, 430) and unique('取消', 185, 815, 215, 850)
+            and unique('購買', 500, 815, 535, 850)):
+        engine.tap(200, 832, asserted_screen='common.pass_cancel', allow_danger_band=False)
+    elif len(items) == 2 and unique('公告', 345, 50, 375, 80) and unique('關閉', 345, 1170, 375, 1195):
+        engine.tap(360, 1181, asserted_screen='common.blank_notice', allow_danger_band=True)
+    elif not any(w in normalize_for_match(text) for w in (*GEM_SPEND_VERBS, '取消', '放弃', '删除', '刪除')):
+        buttons = [i for i in items if normalize_for_match(i.text) in ('关闭', 'skip')]
+        if len(buttons) == 1 and buttons[0].score >= .9:
+            x, y, w, h = buttons[0].box
+            if 0 <= x < x+w <= 720 and 0 <= y < y+h <= DANGER_Y_MIN:
+                engine.tap(x+w//2, y+h//2, asserted_screen='common.login_dismiss', allow_danger_band=False)
+
+
 def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS, home_spec=COMMON_HOME,
                           stop_wait_s=0.5, restart_pause_s=2.0, home_timeout_s=45.0, poll_s=0.25,
                           sleep_fn=time.sleep, monotonic_fn=time.monotonic, cancel_event=None) -> HardRecoveryResult:
@@ -181,8 +205,11 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
             if any(w in text for w in ('中斷的培育', '中斷的競賽', '繼續進行')):
                 return HardRecoveryResult(True, '检测到中断续接框，保留交由目标任务接管')
             check()
-            if is_title_screen(items, text) and monotonic_fn() < deadline:
-                engine.tap(360, 640, asserted_screen='common.title', allow_danger_band=False)
+            if monotonic_fn() < deadline:
+                if is_title_screen(items, text):
+                    engine.tap(360, 640, asserted_screen='common.title', allow_danger_band=False)
+                else:
+                    _dismiss_login(engine, items, text)
             fallback = monotonic_fn() + 1.5
         sleep_fn(max(0, min(poll_s, 0.25, deadline - monotonic_fn())))
     return HardRecoveryResult(False, '确定性大回退超时')
