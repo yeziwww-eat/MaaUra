@@ -61,6 +61,20 @@ def _story_tab(ctx, frame, items):
     return _unique(ctx.engine.ocr_roi(frame, (313, 1239, 84, 22), only_rec=True), '主頁面', 315, 1225, 395, 1275)
 
 
+def _title_screen(items, text):
+    if any(w in text for w in ('确定', '确认', '取消', '前往商店', '更新應用程式', '公告', '维护', '維護')):
+        return False
+    prompt = ''.join(normalize_for_match(i.text) for i in items if i.score >= .9)
+    if any(word in prompt for word in TITLE):
+        return True
+    # 呼吸动画会把 START 截成 STAR；仅在弹窗区域无文字时使用两角常亮标识。
+    if any(250 <= i.box[1] + i.box[3] / 2 <= 900 and len(normalize_for_match(i.text)) >= 2 for i in items):
+        return False
+    return (any(i.score >= .9 and i.box[0] < 80 and i.box[1] < 40 and i.text.startswith('Ver.')
+                and i.text[4:5].isdigit() for i in items)
+            and _unique(items, '© Cygames, Inc.', 560, 0, 710, 50))
+
+
 def _recover(ctx, frame, *, starting):
     items = ctx.engine.fullscreen_ocr_fallback(frame, reason='home_unknown')
     ctx.check_cancelled()
@@ -84,8 +98,7 @@ def _recover(ctx, frame, *, starting):
             ctx.engine.tap(x + w // 2, y + h // 2, asserted_screen='home.close_ocr', allow_danger_band=False)
             return None, 'advance'
         return None, 'hold'
-    prompt = ''.join(normalize_for_match(i.text) for i in items if i.score >= .9)
-    if not any(w in text for w in ('确定', '确认')) and any(word in prompt for word in TITLE):
+    if _title_screen(items, text):
         ctx.engine.tap(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
         return None, 'advance'
     # 一级页系统返回键无效，只有标题、入口与底栏同帧定位才允许切页。

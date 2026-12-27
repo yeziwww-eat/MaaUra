@@ -255,6 +255,19 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.engine.tap.assert_not_called()
 
+    def test_animated_title_requires_both_corners_without_dialog(self):
+        version = OcrItem('Ver.2.18.6-10260', .996016, (30, 12, 196, 22))
+        copyright = OcrItem('© Cygames, Inc.', .904566, (553, 13, 148, 24))
+        partial = OcrItem('TAP TO STAR', .920084, (201, 1097, 295, 52))
+        for lines in ([version, copyright, partial], [version, copyright]):
+            self.simulate([None] * 11 + [HOME], lines)
+            self.engine.tap.assert_called_once_with(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
+        for lines in ([version, partial], [copyright, partial], [version, copyright, '未知彈窗'],
+                      [version, copyright, '取消', 'TAP TO START'], [version, copyright, '確認'],
+                      [version, OcrItem(copyright.text, .89, copyright.box)]):
+            self.simulate([None] * 11 + [HOME], lines)
+            self.engine.tap.assert_not_called()
+
     def test_startup_guards(self):
         for text in ('點選畫面', '遊戲開始', '点击画面'):
             self.simulate([None] * 11 + [HOME], [text])
