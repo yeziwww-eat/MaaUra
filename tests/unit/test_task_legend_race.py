@@ -284,6 +284,57 @@ class LegendRaceTests(unittest.TestCase):
         return self.play(LEGEND_LIST, frame, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT,
                          LEGEND_RESULT, LEGEND_LIST, enabled=True, dry_run=False)
 
+    def modal(self, *, entry='', select=('', '', '', ''), extra=(), green=True, score=.99):
+        card = np.zeros((1280, 720, 3), np.uint8)
+        card[630:741, 42:248] = (90, 90, 230)
+        modal = np.zeros_like(card)
+        modal[1145:1218, 375:658] = (20, 210, 140) if green else (230, 230, 230)
+        def match(frame, *args, **kwargs):
+            if frame is card:
+                return None
+            return self.match(LEGEND_ENTRY if frame is modal else frame, *args, **kwargs)
+        self.engine.match.side_effect = match
+        self.engine.ocr_roi_text.side_effect = ['剩餘1/1', '每日傳奇競賽', '日本打比 HARD 主要報酬 草地2400m',
+                                                '1/1', entry, *select, 'WIN']
+        self.engine.ocr_roi.side_effect = [next(self.engine.ocr_roi.side_effect),
+            (OcrItem('取消', .99, (165, 1165, 72, 33)), OcrItem('参赛！', .75, (471, 1165, 83, 33)), *extra),
+            (OcrItem('參賽！', score, (470, 1164, 87, 35)),)]
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        return self.play(LEGEND_LIST, card, modal, LEGEND_SELECT, LEGEND_SELECT, LEGEND_RESULT, LEGEND_LIST,
+                         enabled=True, dry_run=False)
+
+    def test_modal_blank(self):
+        self.assertEqual(self.modal().status, TaskStatus.SUCCESS)
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list],
+                         [(110, 515), (145, 686), (513, 1181), (360, 1080), (361, 1182)])
+        self.assertTrue(self.engine.tap.call_args_list[2].kwargs['allow_danger_band'])
+
+    def test_modal_expired(self):
+        self.assertEqual(self.modal(entry='0/1').status, TaskStatus.SKIPPED)
+        self.assertEqual(self.engine.tap.call_count, 2)
+
+    def test_modal_green_required(self):
+        self.assertEqual(self.modal(green=False).status, TaskStatus.SKIPPED)
+        self.assertEqual(self.engine.tap.call_count, 2)
+
+    def test_modal_low_score(self):
+        self.assertEqual(self.modal(score=.89).status, TaskStatus.SKIPPED)
+        self.assertEqual(self.engine.tap.call_count, 2)
+
+    def test_modal_spend(self):
+        extra = (OcrItem('消耗寶石', .95, (200, 1160, 100, 30)),)
+        self.assertEqual(self.modal(extra=extra).status, TaskStatus.BLOCKED_REDLINE)
+        self.assertEqual(self.engine.tap.call_count, 2)
+
+    def test_modal_select_recheck(self):
+        self.assertEqual(self.modal(select=('', '1/1', '', '0/1')).status, TaskStatus.SKIPPED)
+        self.select.assert_called_once()
+        self.assertEqual(self.engine.tap.call_count, 3)
+
+    def test_modal_select_noise(self):
+        self.assertEqual(self.modal(select=('未知', '')).status, TaskStatus.SKIPPED)
+        self.select.assert_not_called()
+
     def test_opponent_hard(self):
         self.assertEqual(self.opponent('1/1').status, TaskStatus.SUCCESS)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list],

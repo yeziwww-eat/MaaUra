@@ -2,9 +2,11 @@ import re
 import time
 from dataclasses import replace
 
+import numpy as np
+
 from maaura.core.clock import next_game_day_reset, now_local
 from maaura.core.text_norm import normalize_for_match
-from maaura.runtime.race_selector import SelectorStatus, select_best_runner
+from maaura.runtime.race_selector import RACE_INFO_ROI, SORT_ROI, SelectorStatus, parse_track_condition, select_best_runner
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.legend_race.plugin import LegendRacePlugin
 from maaura.tasks.legend_race.screens import (
@@ -31,21 +33,39 @@ def _guard(ctx, text):
         raise RedlineViolationError(verdict)
 
 
-def _ticket(ctx, page, *, resumed=False):
+def _check_ticket_text(ctx, text):
+    _guard(ctx, text)
+    text = ''.join(text.split()).replace('／', '/')
+    if re.search(r'剩[餘余].*0|0/1|[寶宝]石|恢[復复]|道具|消耗', text):
+        raise _Skip('免费传奇券不足或存在消费提示')
+    return text
+
+
+def _ticket(ctx, page, *, resumed=False, from_opponent=False, modal=False):
     roi = (360, 210, 340, 50) if page.match.screen_id == LEGEND_LIST.screen_id else (330, 956, 360, 54)
     text = ctx.engine.ocr_roi_text(page.frame, roi, only_rec=True)
-    _guard(ctx, text or '')
     if resumed:
+        _guard(ctx, text or '')
         return
-    text = ''.join((text or '').split())
-    if re.fullmatch(r'(?:今日)?剩[餘余](?:次[數数][:：]?1(?:/1)?|[:：]?1/1)', text):
-        return
-    if page.match.screen_id == LEGEND_LIST.screen_id or (
-            page.match.screen_id == LEGEND_ENTRY.screen_id and not re.search(r'剩[餘余].*0|0/1', text)):
-        text = ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or ''
-        _guard(ctx, text)
-        if ''.join(text.split()) == '1/1':
-            return
+    text = _check_ticket_text(ctx, text or '')
+    if modal:
+        top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
+        if top == '1/1' or (not top and not text and from_opponent):
+            return True
+        if top:
+            raise _Skip('选马页顶部免费券无法核验')
+    if text == '1/1' or re.fullmatch(r'(?:今日)?剩[餘余](?:次[數数][:：]?1(?:/1)?|[:：]?1/1)', text):
+        return True
+    # 模态框背后的顶栏已模糊，不能把它当作新的券数证据。
+    if from_opponent and page.match.screen_id == LEGEND_ENTRY.screen_id:
+        if not text:
+            return False
+    elif not modal:
+        top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
+        if top == '1/1':
+            return True
+        if from_opponent and not text and not top:
+            return False
     raise _Skip('免费传奇券不足或无法核验' if text else '免费传奇券不可读')
 
 
@@ -336,6 +356,42 @@ def _tap(ctx, page, pos, *targets, danger=False):
     return outcome
 
 
+def _modal_button(ctx, page):
+    items = _items(ctx, page, (30, 1135, 660, 95))
+    _check_ticket_text(ctx, ''.join(i.text for i in items))
+    if len(items) != 2:
+        raise _Skip('详情双按钮不明确')
+    _locate(items, (50, 1140, 300, 85), ('取消',))
+    # 白字在黄绿色底上的原色识别置信度仅 0.76，蓝通道对比度最高。
+    frame = page.frame
+    for x, expected in ((65, False), (385, True)):
+        band = frame[1150:1210, x:x+265]
+        green = (band[:, :, 1] > 150) & (band[:, :, 0] < 100) & (band[:, :, 2] < 200)
+        if (green.mean() > .55) != expected:
+            raise _Skip('详情按钮颜色不符')
+    roi = (375, 1140, 290, 82)
+    blue = np.broadcast_to(frame[:, :, :1], frame.shape)
+    buttons = _items(ctx, replace(page, frame=blue), roi)
+    if len(buttons) != 1:
+        raise _Skip('详情参赛按钮不唯一')
+    return _locate(buttons, roi, ('出賽', '參賽', '出賽！', '參賽！'))
+
+
+# 旧首锚包含其他赛事的 EXTREME 字样，HARD 必须另核赛道和排序栏。
+_DECIDE = replace(LEGEND_SELECT, screen_id='legend_race.decide', anchors=LEGEND_SELECT.anchors[1:])
+
+
+def _selection(ctx, page):
+    if page.match.screen_id == _DECIDE.screen_id:
+        track = ctx.engine.ocr_roi_text(page.frame, RACE_INFO_ROI, only_rec=True) or ''
+        order = ctx.engine.ocr_roi_text(page.frame, SORT_ROI, only_rec=True) or ''
+        _guard(ctx, track + order)
+        if not parse_track_condition(track) or order not in ('升序', '降序'):
+            raise _Skip('无法核验选马页赛道与排序')
+        return replace(page, match=replace(page.match, screen_id=LEGEND_SELECT.screen_id))
+    return page
+
+
 def _race(ctx, settings, verified, payload):
     page = _wait(ctx, LEGEND_LIST, LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB, COMMON_HOME)
 
@@ -375,31 +431,39 @@ def _race(ctx, settings, verified, payload):
     # 详情与普通每日竞赛共用模板，必须从双锚点传奇列表进入。
     _click(ctx, pos, page.match.screen_id)
     page = _wait(ctx, LEGEND_ENTRY, LEGEND_SELECT, opponent=True)
-    if page.match.screen_id == 'legend_race.opponent':
+    from_opponent = page.match.screen_id == 'legend_race.opponent'
+    modal = False
+    if from_opponent:
         _authorize(settings, verified or ctx.allow_unverified is True)
         page = _tap(ctx, page, (145, 686), LEGEND_ENTRY, LEGEND_SELECT)
     if page.match.screen_id == LEGEND_ENTRY.screen_id:
-        _ticket(ctx, page)
+        visible = _ticket(ctx, page, from_opponent=from_opponent)
         _authorize(settings, verified or ctx.allow_unverified is True)
-        roi = (150, 1010, 440, 78)
-        pos = _locate(_items(ctx, page, roi), roi, ('出賽', '參賽', '出賽！', '參賽！'))
-        page = _tap(ctx, page, pos, LEGEND_SELECT, LEGEND_RESULT)
+        if visible:
+            roi = (150, 1010, 440, 78)
+            pos = _locate(_items(ctx, page, roi), roi, ('出賽', '參賽', '出賽！', '參賽！'))
+            page = _tap(ctx, page, pos, LEGEND_SELECT, LEGEND_RESULT)
+        else:
+            pos = _modal_button(ctx, page)
+            modal = True
+            page = _selection(ctx, _tap(ctx, page, pos, LEGEND_SELECT, _DECIDE, danger=1090 <= pos[1] <= 1265))
     if had_failed and not failed:
         payload['cleared_failed_skip'] = True
-    _finish(ctx, page, settings, verified, name, failed, payload, resumed=False)
+    _finish(ctx, page, settings, verified, name, failed, payload, resumed=False, from_opponent=from_opponent, modal=modal)
 
 
-def _finish(ctx, page, settings, verified, name, failed, payload, *, resumed):
+def _finish(ctx, page, settings, verified, name, failed, payload, *, resumed, from_opponent=False, modal=False):
     playback = payload if resumed else {}
     if page.match.screen_id == LEGEND_SELECT.screen_id:
-        _ticket(ctx, page, resumed=resumed)
+        _ticket(ctx, page, resumed=resumed, from_opponent=from_opponent, modal=modal)
         _authorize(settings, verified or ctx.allow_unverified is True)
         outcome = select_best_runner(ctx, asserted_screen=LEGEND_SELECT.screen_id)
         if outcome.status != SelectorStatus.SELECTED:
             payload['alert'] = dict(level='error', message='每日传奇竞赛：'+outcome.reason+'，请检查阵容')
             return
-        page = ctx.navigator.wait_for_screen((LEGEND_SELECT,), runtime_root=ctx.runtime_root)
-        _ticket(ctx, page, resumed=resumed)
+        targets = (LEGEND_SELECT, _DECIDE) if modal else (LEGEND_SELECT,)
+        page = _selection(ctx, ctx.navigator.wait_for_screen(targets, runtime_root=ctx.runtime_root))
+        _ticket(ctx, page, resumed=resumed, from_opponent=from_opponent, modal=modal)
         _click(ctx, (360, 1080), page.match.screen_id)
         page = _wait(ctx, LEGEND_RESULT, playback=playback)
     name = payload['resumed_race'] if resumed else name
