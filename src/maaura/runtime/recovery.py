@@ -8,10 +8,10 @@ from maaura.core.clock import now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.runtime.power import AwakeGuard as AwakeGuard
 from maaura.tasks._base import TaskStatus
-from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_HOME,
-                                          COMMON_MAINTENANCE, COMMON_REDLINE_SPECS)
-from maaura.vision.maintenance import (detect_maintenance_or_update, find_dialog_action_button,
-                                       is_download_progress_screen, unsafe_download)
+from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
+                                          COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS)
+from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
+                                       is_download_progress_screen, is_title_screen, unsafe_download)
 from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
 
 T = TypeVar('T')
@@ -44,6 +44,14 @@ class HardRecoveryResult:
 RecoveryOutcome = HardRecoveryResult
 
 
+def _dismiss_date_changed(engine, frame) -> bool:
+    point = find_dialog_action_button(engine, frame, DATE_ACTIONS)
+    if not point:
+        return False
+    engine.tap(*point, asserted_screen=COMMON_DATE_CHANGED, allow_danger_band=False)
+    return True
+
+
 def wait_data_download(engine, frame, expected, redlines, check, sleep_fn, monotonic_fn, timeout_s=600.0):
     def stop(reason, status=TaskStatus.BLOCKED_REDLINE):
         return None, RecoveryOutcome(False, reason, status=status)
@@ -61,6 +69,7 @@ def wait_data_download(engine, frame, expected, redlines, check, sleep_fn, monot
     engine.tap(*point, asserted_screen=COMMON_DATA_DOWNLOAD, allow_danger_band=False)
     last_change = monotonic_fn()
     deadline = last_change + timeout_s
+    dismissed = False
     while monotonic_fn() < deadline:
         for _ in range(8):
             check()
@@ -79,6 +88,14 @@ def wait_data_download(engine, frame, expected, redlines, check, sleep_fn, monot
             return stop('官服维护中', TaskStatus.MAINTENANCE)
         if notice == COMMON_DATA_DOWNLOAD and find_dialog_action_button(engine, frame, ('确定', 'ok', '下载')):
             return stop('下载确认框仍在，避免重复点击', TaskStatus.MAINTENANCE)
+        if notice == COMMON_DATE_CHANGED:
+            check()
+            if not dismissed and _dismiss_date_changed(engine, frame):
+                dismissed = True
+                deadline = monotonic_fn() + timeout_s
+            continue
+        if dismissed:
+            return frame, None
         # 只有逐像素完全一致才可能卡死；静态进度页也不允许重启。
         if not np.array_equal(previous, frame):
             last_change = monotonic_fn()
@@ -105,6 +122,10 @@ def probe_baseline(engine, ledger, frame, redline_specs=COMMON_REDLINE_SPECS, ho
         ledger.observe_tp(tp[0], maximum=tp[1], now=now)
     if rp is not None:
         ledger.observe_rp(rp[0], maximum=rp[1], now=now)
+    if hasattr(engine, 'read_gold_gems'):
+        assets = engine.read_gold_gems(frame)
+        if isinstance(assets, tuple) and len(assets) == 2 and all(type(x) is int for x in assets):
+            ledger.observe_assets(gold=assets[0], gems=assets[1])
     return HardRecoveryResult(True, '大回退已回主页并校准账本', tp, rp)
 
 
@@ -126,11 +147,19 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
     engine.start_app()
     start = monotonic_fn()
     deadline, fallback = start + home_timeout_s, start + 1.5
+    dismissed = False
     while monotonic_fn() < deadline:
         check()
         frame = engine.capture()
         baseline = probe_baseline(engine, ledger, frame, redline_specs, home_spec)
         notice = detect_maintenance_or_update(engine, frame)
+        if notice == COMMON_DATE_CHANGED:
+            check()
+            if not dismissed and _dismiss_date_changed(engine, frame):
+                dismissed = True
+                deadline, fallback = monotonic_fn() + home_timeout_s, monotonic_fn() + 1.5
+            sleep_fn(min(poll_s, .25))
+            continue
         if notice == COMMON_MAINTENANCE:
             return RecoveryOutcome(False, '官服维护中', status=TaskStatus.MAINTENANCE)
         if notice == COMMON_APP_UPDATE:
@@ -152,10 +181,8 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
             if any(w in text for w in ('中斷的培育', '中斷的競賽', '繼續進行')):
                 return HardRecoveryResult(True, '检测到中断续接框，保留交由目标任务接管')
             check()
-            if (any(w in text for w in ('TAPTOSTART', '點選畫面', '遊戲開始'))
-                    and not any(w in text for w in ('刪除', '放棄', '取消', '消耗', '購買', '確認'))
-                    and monotonic_fn() < deadline):
-                engine.tap(360, 640, asserted_screen='common.title')
+            if is_title_screen(items, text) and monotonic_fn() < deadline:
+                engine.tap(360, 640, asserted_screen='common.title', allow_danger_band=False)
             fallback = monotonic_fn() + 1.5
         sleep_fn(max(0, min(poll_s, 0.25, deadline - monotonic_fn())))
     return HardRecoveryResult(False, '确定性大回退超时')

@@ -10,9 +10,10 @@ from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.runtime.recovery import wait_data_download
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, LOGIN_SKIP, REDLINES
-from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_GACHA,
-                                          COMMON_HOME, COMMON_MAINTENANCE)
-from maaura.vision.maintenance import detect_maintenance_or_update
+from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
+                                          COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE)
+from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
+                                       is_date_changed_text, is_title_screen, unsafe_download)
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineViolationError,
                                    check_gem_screen, check_spend_guard)
@@ -30,7 +31,6 @@ def _refresh(ctx, frame):
 
 
 DESKTOP = ('游戏中心', '遊戲中心', '每日新发现', '每日新發現', '系统应用', '系統應用', '应用商店', '應用商店')
-TITLE = tuple(map(normalize_for_match, ('tap to start', '點選畫面', '点选画面', '點擊畫面', '点击画面', '遊戲開始', '游戏开始')))
 
 
 def _unique(items, label, left, top, right, bottom):
@@ -62,27 +62,33 @@ def _story_tab(ctx, frame, items):
     return _unique(ctx.engine.ocr_roi(frame, (313, 1239, 84, 22), only_rec=True), '主頁面', 315, 1225, 395, 1275)
 
 
-def _title_screen(items, text):
-    if any(w in text for w in ('确定', '确认', '取消', '前往商店', '更新應用程式', '公告', '维护', '維護')):
-        return False
-    prompt = ''.join(normalize_for_match(i.text) for i in items if i.score >= .9)
-    if any(word in prompt for word in TITLE):
-        return True
-    # 呼吸动画会把 START 截成 STAR；仅在弹窗区域无文字时使用两角常亮标识。
-    if any(250 <= i.box[1] + i.box[3] / 2 <= 900 and len(normalize_for_match(i.text)) >= 2 for i in items):
-        return False
-    return (any(i.score >= .9 and i.box[0] < 80 and i.box[1] < 40 and i.text.startswith('Ver.')
-                and i.text[4:5].isdigit() for i in items)
-            and _unique(items, '© Cygames, Inc.', 560, 0, 710, 50))
+def _date_dialog(ctx, frame, items, text, *, localized):
+    if localized:
+        if unsafe_download(text) or '取消' in text:
+            return '跨日弹窗安全复核未通过', 'blocked'
+        point = find_dialog_action_button(ctx.engine, frame, DATE_ACTIONS)
+    else:
+        buttons = [i for i in items if normalize_for_match(i.text) in (*DATE_ACTIONS[:-1], '返回標題')]
+        if len(buttons) != 1 or not buttons[0].score >= .90:
+            return None, 'hold'
+        x, y, w, h = buttons[0].box
+        point = (x+w//2, y+h//2) if 0 <= x < x+w <= 720 and 0 <= y < y+h <= DANGER_Y_MIN else None
+    if not point:
+        return None, 'hold'
+    ctx.check_cancelled()
+    ctx.engine.tap(*point, asserted_screen=COMMON_DATE_CHANGED, allow_danger_band=False)
+    return None, 'advance'
 
 
-def _recover(ctx, frame, *, starting):
+def _recover(ctx, frame, *, starting, localized=False):
     items = ctx.engine.fullscreen_ocr_fallback(frame, reason='home_unknown')
     ctx.check_cancelled()
     text = normalize_for_match(''.join(i.text for i in items))
     for guard in (check_gem_screen, check_spend_guard):
         if (verdict := guard(text)).blocked:
             return verdict.reason, 'blocked'
+    if localized or is_date_changed_text(text):
+        return _date_dialog(ctx, frame, items, text, localized=localized)
     # 2.30.5 启动进度条仍保留版本号和版权角标，不能当成待点击的标题页。
     for action, (label, roi) in PROGRESS.items():
         if any(i.score >= .90 and i.text == label and abs(i.box[1] - roi[1]) <= 12 for i in items):
@@ -145,7 +151,7 @@ def _navigate(ctx, frame, items, text, starting):
             ctx.engine.tap(x + w // 2, y + h // 2, asserted_screen='home.close_ocr', allow_danger_band=False)
             return None, 'advance'
         return None, 'hold'
-    if _title_screen(items, text):
+    if is_title_screen(items, text):
         ctx.engine.tap(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
         return None, 'advance'
     # 一级页系统返回键无效，只有标题、入口与底栏同帧定位才允许切页。
@@ -263,6 +269,21 @@ def _update(ctx, frame, tried, sleep_fn, monotonic_fn):
     return None if outcome.ok else outcome.reason
 
 
+def _service_notice(ctx, notice, frame, action, tried, sleep_fn, monotonic_fn):
+    if notice == COMMON_MAINTENANCE:
+        return action, (TaskStatus.MAINTENANCE, '官服维护中')
+    if notice == COMMON_APP_UPDATE:
+        reason = _update(ctx, frame, tried, sleep_fn, monotonic_fn)
+        return action, (TaskStatus.APP_UPDATE_REQUIRED, reason) if reason else None
+    if action != COMMON_DATE_CHANGED:
+        reason, step = _recover(ctx, frame, starting=True, localized=True)
+        if reason:
+            return action, (TaskStatus.BLOCKED_REDLINE, reason)
+        if step == 'advance':
+            action = COMMON_DATE_CHANGED
+    return action, None
+
+
 def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monotonic) -> TaskResult:
     engine, nav = ctx.engine, ctx.navigator
     started, expected = nav.reset_perf(), _expected(ctx)
@@ -288,14 +309,12 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                 inspected, stagnant, unknown = False, 0, 0
             elif not unchanged and nav.should_trigger_l3(unknown, monotonic_fn() - since):
                 notice = detect_maintenance_or_update(engine, frame)
-                if notice == COMMON_MAINTENANCE:
-                    return _finish(ctx, started, TaskStatus.MAINTENANCE, '官服维护中')
-                if notice == COMMON_APP_UPDATE:
-                    reason = _update(ctx, frame, apk_update_tried, sleep_fn, monotonic_fn)
-                    if reason is not None:
-                        return _finish(ctx, started, TaskStatus.APP_UPDATE_REQUIRED, reason)
-                    apk_update_tried = loading = True
-                    inspected, stagnant, unknown = False, 0, 0
+                if notice in (COMMON_MAINTENANCE, COMMON_APP_UPDATE, COMMON_DATE_CHANGED):
+                    action, result = _service_notice(ctx, notice, frame, action, apk_update_tried, sleep_fn, monotonic_fn)
+                    if result:
+                        return _finish(ctx, started, *result)
+                    apk_update_tried |= notice == COMMON_APP_UPDATE
+                    inspected, stagnant, unknown, loading = False, 0, 0, True
                     continue
                 if notice == COMMON_DATA_DOWNLOAD:
                     frame, outcome = _wait_data_download(ctx, frame, sleep_fn, monotonic_fn)

@@ -223,6 +223,41 @@ class ServiceNoticeContract(TestCase):
         self.assertIsNone(classify_service_notice('資料下載', '123', '確定'))
         self.assertEqual(classify_service_notice('更新應用程式', '資料下載12MB 最新版本 請下載更新'), COMMON_APP_UPDATE)
 
+    def test_date_changed(self):
+        from maaura.vision.maintenance import is_date_changed_text
+
+        for title, body, button in [('日期已變更', '將返回標題畫面', 'OK'), ('日期已變更', '將返回標題畫面', '確定'),
+                                    ('通知', '日期已更新，將返回標題畫面', 'OK'), ('日期', '返回标题', ''),
+                                    ('提示', '已切换至新的一天', '关闭'), ('日期已变更', '', '返回标题')]:
+            self.assertEqual(classify_service_notice(title, body, button), 'common.date_changed')
+        for word in ('寶石', '消耗', '購買', '刪除', '公告', '付費', '放棄', '轉蛋', '道具', '取消', '獎勵', '預告'):
+            self.assertIsNone(classify_service_notice('日期已變更', word + '將返回標題畫面', 'OK'), word)
+            self.assertFalse(is_date_changed_text(word + '日期已變更將返回標題畫面OK'), word)
+        self.assertIsNone(classify_service_notice('通知', '日期已更新', '取消OK'))
+        self.assertTrue(is_date_changed_text('將返回標題畫面'))
+
+    def test_recovery_date_changed(self):
+        from unittest.mock import ANY, call
+
+        engine, ledger, waits = Mock(), Mock(), []
+        engine.capture.side_effect = ['date'] * 2 + ['title'] * 5 + ['home']
+        engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame == 'home' else None
+        engine.read_tp.return_value, engine.read_rp.return_value = (35, 100), (1, 5)
+        engine.read_gold_gems.return_value = (12345, 0)
+        labels = {385: '通知', 480: '日期已更新，將返回標題畫面', 790: 'OK', 760: 'OK'}
+        engine.ocr_roi.side_effect = lambda frame, roi, **kw: (
+            [OcrItem(labels[roi[1]], .90, roi)] if frame == 'date' else [])
+        engine.fullscreen_ocr_fallback.return_value = [OcrItem('Ver.2.30.5', .99, (8, 10, 100, 20)),
+                                                      OcrItem('© Cygames, Inc.', .99, (555, 10, 140, 20))]
+        outcome = perform_hard_recovery(engine, ledger, sleep_fn=waits.append, monotonic_fn=lambda: sum(waits))
+        self.assertTrue(outcome.ok)
+        self.assertEqual(engine.tap.call_args_list, [
+            call(360, 830, asserted_screen='common.date_changed', allow_danger_band=False),
+            call(360, 640, asserted_screen='common.title', allow_danger_band=False)])
+        ledger.observe_tp.assert_called_once_with(35, maximum=100, now=ANY)
+        ledger.observe_rp.assert_called_once_with(1, maximum=5, now=ANY)
+        ledger.observe_assets.assert_called_once_with(gold=12345, gems=0)
+
     def test_recovery_download(self):
         engine, waits = Mock(), []
         engine.capture.side_effect = ['prompt'] + ['progress'] * 25 + ['home']
