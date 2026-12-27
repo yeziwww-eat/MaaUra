@@ -211,12 +211,28 @@ def _confirm_evolution(ctx, frame, text, items):
     return True
 
 
+EVO_TAP_ROI = (260, 1140, 200, 90)
+
+
+def _is_evo_animation(ctx, frame, items) -> bool:
+    if not any(i.score >= .9 and i.text == '技能進化！' and 800 <= i.box[1] <= 890 for i in items):
+        return False
+
+    def has_tap(candidates):
+        return any(i.score >= .9 and i.text == 'TAP' and 300 <= i.box[0] <= 340
+                   and 1160 <= i.box[1] <= 1205 for i in candidates)
+
+    # 底部宽框截到斜幅大字时会漏掉半透明带上的 TAP。
+    return has_tap(items) or has_tap(ctx.engine.ocr_roi(frame, EVO_TAP_ROI, only_rec=False))
+
+
 def resolve_evolutions(ctx):
     last, selected, decided = None, [], False
     confirmed = False
-    # 无人岛 TAP 后的「培育完畢」动画实测跨过第 16 帧，仅此时追加一次等待预算。
+    # 多项技能会分段播放，留出转场时间，避免连拍残影。
     animated = False
-    for step in range(32):
+    taps, last_tap_step = 0, -99
+    for step in range(48):
         if step >= 16 and not animated:
             break
         frame, spec = s.observe(ctx, (s.TRAIN_EVO, s.TRAIN_AWAKEN, s.TRAIN_RANK))
@@ -230,11 +246,11 @@ def resolve_evolutions(ctx):
                 return frame, None
             if any(t in text for t in ('因子获得', '获得此因子', '報酬', '詳情', '前往主頁面', '历代', '获得宝石')):
                 return frame, None
-            if (any(i.score >= .9 and i.text == '技能進化！' and 800 <= i.box[1] <= 890 for i in items)
-                    and any(i.score >= .9 and i.text == 'TAP' and 300 <= i.box[0] <= 340
-                            and 1160 <= i.box[1] <= 1205 for i in items)):
-                if not animated:
+            if _is_evo_animation(ctx, frame, items):
+                if taps < 4 and step - last_tap_step >= 3:
                     s.tap(ctx, 'train.evo_animation', (360, 640))
+                    taps += 1
+                    last_tap_step = step
                     animated = True
                 sleep(.2)
                 continue

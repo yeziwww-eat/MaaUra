@@ -572,6 +572,15 @@ class TestTrain(TestCase):
         self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (488, 1172), (360, 640),
                                              (362, 1175), (360, 1170)])
 
+    def test_resume_two_evolutions_with_local_tap_only(self):
+        title = (item('技能進化！', 45, 837),)
+        animation = {0: [], (45, 270, 630, 650): title, (45, 300, 630, 665): title,
+                     (25, 965, 670, 290): (), (260, 1140, 200, 90): (OcrItem('TAP', .989, (318, 1182, 88, 33)),)}
+        with patch('maaura.tasks.train.skill_buy.sleep'), patch('maaura.tasks.train.runner.sleep'):
+            r = self.play(animation, animation, animation, [], animation, s.TRAIN_RANK, COMMON_HOME, tp=0)
+        self.assertEqual((r.status, r.spent_tp, r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 0, 0))
+        self.assertEqual(self.engine.clicks, [(360, 640), (360, 640), (362, 1175)])
+
     def test_resume_evolution_rechecks_dim_button_once(self):
         dialog = [item('確認技能進化', 267, 51), item('確定要讓技能照此進化嗎？', 217, 1060),
                   OcrItem('決定', .687056, (478, 1162, 78, 38))]

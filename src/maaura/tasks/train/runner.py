@@ -10,7 +10,7 @@ from maaura.tasks.train import TrainPlugin, screens as s
 from maaura.tasks.train.guards import (is_hall_of_fame_limit_dialog, is_rental_auto_select_dialog,
                                       parse_panel_remaining, parse_tp_cost_line)
 from maaura.tasks.train.scenarios import LATEST_SCENARIO_ID, choose_carousel_direction, matches_scenario as _matches_scenario
-from maaura.tasks.train.skill_buy import buy_skills, resolve_evolutions
+from maaura.tasks.train.skill_buy import _is_evo_animation, buy_skills, resolve_evolutions
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.matcher import color_ratio_in_roi, frame_diff_score
 from maaura.tasks.train.hall_retire import handle_limit
@@ -368,7 +368,8 @@ def _advance(ctx, frame, action, seen, carousel):
 def _resume_settlement(ctx, frame, header, text):
     if '培育等級' in header and s.is_grade(s.settlement(ctx, frame)[1]):
         return _settle(ctx, None, frame)
-    if '确认技能進化' in header:
+    if '确认技能進化' in header or (
+            '技能進化' in text and _is_evo_animation(ctx, frame, s.settlement(ctx, frame)[1])):
         frame, spec = resolve_evolutions(ctx)
         return _settle(ctx, spec, frame)
     if '赛馬娘詳情' in header and '培育資訊' in text and (
