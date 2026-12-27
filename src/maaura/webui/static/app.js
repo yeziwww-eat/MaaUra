@@ -298,10 +298,11 @@ Vue.createApp({
         if (this.page === 'ledger') this.loadStats();
       } catch (error) { ElMessage.error(error.message); }
     },
-    async submit(action) {
+    probeMaintenance() { return this.submit(() => MaaApi.probeMaintenance(true), '已发起官服状态重探'); },
+    async submit(action, message = '已更新') {
       if (this.busy) return;
       this.busy = true;
-      try { await action(); ElMessage.success('已更新'); }
+      try { await action(); ElMessage.success(message); }
       catch (error) { ElMessage.error(error.message); }
       finally { await this.refresh(); this.busy = false; }
     },

@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from maaura.core.clock import now_local
 from maaura.core.device_lease import DeviceLease
 from maaura.core.paths import device_lock_path, webui_pid_path
+from maaura.scheduler import SchedulerRunner
 from maaura.tasks._base import RiskLevel, TaskResult, TaskStatus
 from maaura.webui import EventHub, WebApi, WebUIServer, format_sse
 from maaura.webui.launcher import claim_pid
@@ -171,6 +172,36 @@ class Contract(unittest.TestCase):
             state = cfg.task_states['dummy']
             self.assertEqual((state.last_status, state.consecutive_failures, cfg.alerts), (None, 0, []))
 
+    def test_maintenance_probe(self):
+        path = '/api/scheduler/maintenance/probe'
+        for body in ({'extra': True}, {'async': 1}, {'async': 'true'}, {'async': None}):
+            self.request(path, body, 400)
+        api = self.api
+        probe = Mock(side_effect=[TaskResult(TaskStatus.MAINTENANCE, '维护中'), TaskResult(TaskStatus.SUCCESS)])
+        api.runner = SchedulerRunner(api.store, api.runner.context_factory, api.ledger, api.runs,
+                                     maintenance_probe_fn=probe, on_event=api.hub.publish)
+        cfg = api.store.load()
+        cfg.maintenance_mode, cfg.maintenance_reason = True, '维护中'
+        cfg.maintenance_since = cfg.maintenance_next_probe = now_local()
+        cfg.maintenance_attempts, cfg.maintenance_backoff_s = 1, 300
+        api.store.save(cfg)
+        with urlopen(self.server.url + '/api/events', timeout=5) as stream:
+            self.event(stream, 'snapshot')
+            snap = self.request(path, {})
+            self.assertEqual(self.event(stream, 'maintenance'), snap)
+            self.event(stream, 'state_changed')
+            self.assertEqual((snap['maintenance_attempts'], snap['maintenance_backoff_s']), (2, 600))
+            scheduler = self.request('/api/state')['scheduler']
+            keys = ('maintenance_mode', 'maintenance_reason', 'maintenance_attempts', 'maintenance_backoff_s',
+                    'maintenance_since', 'maintenance_next_probe')
+            self.assertEqual({k: scheduler[k] for k in keys}, snap)
+            self.assertFalse(self.engine.mock_calls)
+            self.assertEqual(self.request(path, {'async': True}, 202), {'probing': True})
+            self.assertFalse(self.event(stream, 'maintenance_cleared')['maintenance_mode'])
+            self.event(stream, 'state_changed')
+            self.assertFalse(self.request('/api/state')['scheduler']['maintenance_mode'])
+            self.assertFalse(self.request(path, {'async': False})['maintenance_mode'])
+
     def test_clear_degraded(self):
         path = '/api/scheduler/degraded/clear'
         cfg = self.api.store.load()
@@ -223,6 +254,8 @@ class Contract(unittest.TestCase):
             self.assertEqual(entry, dict(ts=datetime.fromisoformat(entry['ts']).isoformat(), level='INFO',
                                          task_id='dummy', message='等待取消'))
             self.assertEqual(self.request('/api/state')['scheduler']['current_task_id'], 'dummy')
+            self.assertEqual(self.request('/api/scheduler/maintenance/probe', {'async': True}, 409),
+                             {'error': '当前有任务运行中，暂不可立即重探'})
             self.assertEqual(self.request(path, {}), dict(cancelled=True))
             release.set()
             self.assertEqual(self.event(stream, 'state_changed'), dict(task_id=None))

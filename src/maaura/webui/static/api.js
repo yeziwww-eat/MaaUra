@@ -23,6 +23,7 @@ window.MaaApi = (() => {
     fetchRuns: () => request('/api/runs'),
     reset: id => request(`${task(id)}/reset`, {}),
     cancel: () => request('/api/scheduler/cancel', {}),
+    probeMaintenance: (asyncRun = true) => request('/api/scheduler/maintenance/probe', {async: asyncRun}),
     clearDegraded: () => request('/api/scheduler/degraded/clear', {}),
     calibrate: values => request('/api/ledger/calibrate', values),
     dismiss: alert_id => request('/api/alerts/dismiss', {alert_id}),
@@ -32,7 +33,8 @@ window.MaaApi = (() => {
       source.onopen = () => connected(true);
       source.onerror = event => event.data ? error(JSON.parse(event.data).error) : connected(false);
       source.addEventListener('log', event => log(JSON.parse(event.data)));
-      for (const name of ['snapshot', 'started', 'finished', 'state_changed', 'degraded', 'degraded_cleared']) {
+      for (const name of ['snapshot', 'started', 'finished', 'state_changed', 'degraded', 'degraded_cleared',
+                          'maintenance', 'maintenance_cleared']) {
         source.addEventListener(name, () => refresh());
       }
       return source;

@@ -46,6 +46,9 @@ class WebApi:
         scheduler = dict(enabled=cfg.enabled, poll_interval_s=cfg.poll_interval_s, wake_at=cfg.wake_at,
                          notify_enabled=cfg.notify_enabled, running=self.runner.is_running,
                          close_action=cfg.close_action, confirm_on_exit=cfg.confirm_on_exit,
+                         maintenance_mode=cfg.maintenance_mode, maintenance_reason=cfg.maintenance_reason,
+                         maintenance_attempts=cfg.maintenance_attempts, maintenance_backoff_s=cfg.maintenance_backoff_s,
+                         maintenance_next_probe=cfg.maintenance_next_probe, maintenance_since=cfg.maintenance_since,
                          degraded=cfg.degraded, degraded_reason=cfg.degraded_reason, alerts=cfg.alerts,
                          recovery_count=len(cfg.recovery_timestamps), current_task_id=self.runner.current_task_id)
         plugins = [dict(id=k, label=p.label, help_text=p.help_text, verified=p.verified, risk_level=p.risk_level,
@@ -101,6 +104,8 @@ class WebApi:
             if path == '/api/scheduler/cancel':
                 check(body)
                 return self.changed(dict(cancelled=self.runner.cancel_current()))
+            if path == '/api/scheduler/maintenance/probe':
+                return self.probe_maintenance(body)
             if path == '/api/scheduler/degraded/clear':
                 check(body)
                 self.runner.clear_degraded()
@@ -125,6 +130,21 @@ class WebApi:
                     return self.changed(dict(task_id=key, reset=True), key)
                 return self.run(key, body)
         return 404, dict(error=f'未知路径 {path}')
+
+    def probe_maintenance(self, body):
+        check(body, **{'async': bool})
+        if self.runner.current_task_id is not None:
+            return 409, dict(error='当前有任务运行中，暂不可立即重探')
+        if not body.get('async', False):
+            return self.changed(self.runner.probe_maintenance_now())
+
+        def execute():
+            try:
+                self.changed(self.runner.probe_maintenance_now())
+            except DeviceLeaseError as exc:
+                self.hub.publish('error', dict(task_id=None, error=str(exc)))
+        Thread(target=execute, daemon=True).start()
+        return 202, dict(probing=True)
 
     def changed(self, result, key=None):
         self.hub.publish('state_changed', dict(task_id=key))

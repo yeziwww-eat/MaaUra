@@ -68,6 +68,19 @@ class WebUIStaticTests(unittest.TestCase):
                       '看看现在', '开发者视图', '简化账本开箱动效', '今日运行概览'):
             self.assertIn(token, html)
 
+    def test_maintenance(self):
+        api = (STATIC / 'api.js').read_text(encoding='utf-8')
+        for token in ('/api/scheduler/maintenance/probe', "'maintenance'", "'maintenance_cleared'", 'probeMaintenance'):
+            self.assertIn(token, api)
+        app = (STATIC / 'app.js').read_text(encoding='utf-8')
+        self.assertIn('MaaApi.probeMaintenance(true)', app)
+        self.assertIn('已发起官服状态重探', app)
+        html = (STATIC / 'index.html').read_text(encoding='utf-8')
+        for token in ('官服维护等待中', 'maintenance_mode', 'maintenance_reason', 'maintenance_attempts',
+                      'maintenance_backoff_s', 'maintenance_next_probe',
+                      ':disabled="busy || occupied" @click="probeMaintenance">立即重探'):
+            self.assertIn(token, html)
+
     def test_close_preferences(self):
         html = (STATIC / 'index.html').read_text(encoding='utf-8')
         for token in ('点击关闭时', 'value="exit" label="退出程序"', 'value="tray" label="最小化到托盘"',

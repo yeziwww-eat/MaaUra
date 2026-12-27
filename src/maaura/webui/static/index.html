@@ -67,6 +67,15 @@
           <button class="btn ghost" :disabled="busy" @click="dismiss(a.id)">已知晓</button>
         </section>
         <template v-if="page==='overview'">
+          <section v-if="scheduler.maintenance_mode" class="banner banner-warn" role="status">
+            <div class="banner-body">
+              <strong>官服维护等待中</strong>
+              <span v-if="scheduler.maintenance_reason">{{ scheduler.maintenance_reason }}</span>
+              <span>已探测次数：{{ scheduler.maintenance_attempts }} 次 · 当前间隔：{{ Math.round((scheduler.maintenance_backoff_s || 300) / 60) }} 分钟</span>
+              <span>下次探测：{{ shortTime(scheduler.maintenance_next_probe) }}（{{ relTime(scheduler.maintenance_next_probe) }}）</span>
+            </div>
+            <button class="btn ghost" :disabled="busy || occupied" @click="probeMaintenance">立即重探</button>
+          </section>
           <section class="grid-3">
             <article class="card kpi-card">
               <div class="card-head">
