@@ -299,11 +299,11 @@ def _opponent(ctx, frame):
     _guard(ctx, text)
     if not ('HARD' in text and '主要報酬' in text and re.search(r'(草地|沙地)\s*\d{4}m', text)):
         return None
-    ticket = ctx.engine.ocr_roi_text(frame, (604, 9, 82, 30), only_rec=True) or ''
-    _guard(ctx, ticket)
-    if ''.join(ticket.split()) != '1/1':
-        raise _Skip('对手详情页免费传奇券不足或无法核验')
-    return MatchResult('legend_race.opponent', 1, roi, 1, False)
+    # 淡入时斜杠可能被读成 1，等下一帧重新核验，不推断券数。
+    ticket = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(frame, (604, 9, 82, 30), only_rec=True) or '')
+    if ticket == '1/1':
+        return MatchResult('legend_race.opponent', 1, roi, 1, False)
+    return None
 
 
 def _wait(ctx, *targets, playback=None, opponent=False):
