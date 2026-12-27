@@ -1,43 +1,50 @@
 # MaaUra v2
 
-基于 **MaaFramework** 驱动的《赛马娘 Pretty Derby（繁中服）》Windows 模拟器自动化助手（洁净重构版），以 **资产绝对安全、高可维护可插拔、模板优先高速执行** 为核心设计目标。
+基于 MaaFramework 的 Windows《赛马娘 Pretty Derby》模拟器自动化助手。桌面版使用 WebView2 展示本地 WebUI，支持托盘驻留、任务排期、资源账本、收益统计和事件通知。
 
-## 核心设计原则
+培育采用数据驱动方式，覆盖全部 11+ 个剧本；`latest` 自动选择最新剧本。桌面版支持安全热更新检查。
+在仓库根目录运行 [scripts/build_portable.ps1](scripts/build_portable.ps1) 可构建脱敏绿色便携包，自动排除 `.runtime/`、版权模板和模型。
 
-1. **安全红线不可妥协**：宝石/抽卡绝对禁止；恢复道具必须先问用户；TP/RP/金币在明确授权与校验下按规则消耗；识别异常一律 fail-closed。
-2. **高度可维护（TaskPlugin 垂直切片）**：每个玩法独立位于 `src/maaura/tasks/<id>/`（≤ 8 个文件），通过 `src/maaura/tasks/registry.py` 单点注册，零横向导入；增、改、删玩法无需改动调度器、运行态或前端核心代码。
-3. **模板优先极速执行**：常驻进程内 `Engine` + 内存帧复用 + L0 颜色/帧差 → L1 局部 ROI 模板（3~10 ms，主力）→ L2 小 ROI OCR（按需读数）→ L3 全屏 OCR（仅作异常兜底），配合事件驱动短轮询替代固定 `sleep`。
-4. **洁净工作区**：所有本机配置、状态库、日志、截图、锁和临时产物严格收敛在 `.runtime/`（全目录 `.gitignore`）。
+主要实测环境是**繁中服、720×1280 竖屏**。区服配置支持 `tw`（默认）、`cn`、`jp`，不代表所有区服的模板和任务均已验收。各玩法的实机与挂机验证进度见[状态看板](docs/status.md)。
 
-## 环境与本地检查
+**安全边界**：禁止消耗宝石、抽卡资源和彩虹结晶。遇到恢复道具弹窗停手，交用户决定。自动消耗 TP、RP、金币或免费票必须通过插件验收、显式启用和资源校验；读不到不放行。
 
-- **系统与运行时**：Windows + CPython 3.15（64 位）+ MuMu 模拟器（720×1280 竖屏）
-- **依赖目录**：可直接复用 `F:\工作区2\py_libs` 或在本目录执行 `python -m pip install --target py_libs -r requirements.txt`
-- **本机设备配置**：复制 `assets/examples/device.example.json` 到 `.runtime/config/device.local.json` 并填入本机路径（不入仓）
-- **OCR 模型**：将 PP-OCRv5 中文模型 `det.onnx` / `rec.onnx` 放到 `assets/resource/model/ocr/`（不入仓；同目录 `keys.txt` 已随仓提供）
+## 首次使用
+
+1. **准备环境**：Windows 64 位、Microsoft Edge WebView2 Runtime、支持 ADB 的模拟器。将便携包完整解压到当前用户可写目录，不要单独移动 `MaaUra.exe`。源码用户先按下节安装依赖。
+2. **配置设备**：在项目或便携包根目录下创建 `.runtime/config/`。选择 [MuMu 示例](assets/examples/device.example.json) 或 [ADB 直连示例](assets/examples/device.direct_adb.example.json)，复制为 `.runtime/config/device.local.json`，填写本机 ADB 路径及管理器与实例号，或填写直连地址。
+3. **核对识别资源**：准备匹配区服与版本的 `assets/templates/` 模板。源码仓库不含游戏模板和模型权重；繁中环境将 PP-OCRv5 中文模型 `det.onnx`、`rec.onnx` 放入 `assets/resource/model/ocr/`，与随仓 `keys.txt` 配套。
+4. **启动与核验**：普通用户双击 `MaaUra.exe` 或使用下方源码命令。保持自动调度关闭，先单次运行回主页任务，核对目标实例和 TP/RP 读数，再按需启用已验收任务及调度。窗口关闭行为可在设置中选择，最小化到托盘不会停止调度。
+
+## 源码启动与离线检查
+
+在仓库根目录打开 PowerShell。实测使用 CPython 3.15（64 位）。已有依赖目录时跳过安装并替换 `PYTHONPATH` 中的依赖路径。
 
 ```powershell
-# 设置包与依赖路径
-$env:PYTHONPATH = "$PWD\src;F:\工作区2\py_libs"
+python -m pip install --target py_libs -r requirements.txt
+$env:PYTHONPATH = "$PWD\src;$PWD\py_libs"
 $env:MAA_DEVICE_CONFIG = "$PWD\.runtime\config\device.local.json"
 
-# L1 静态与工作区卫生门禁
-python -m maaura.cli.hygiene
+# 桌面环境自检与启动
+python -m maaura.desktop --check
+python -m maaura.desktop
+```
 
-# L2 单元测试（离线，不连模拟器）
+离线验证只需准备依赖并设置 `PYTHONPATH`，无需启动桌面或模拟器：
+
+```powershell
+python -m maaura.cli.hygiene
 python -m unittest discover -s tests -t . -v
 ```
 
 ## 文档导航
 
-- 工程宪法（AI 开局必读）：[AGENTS.md](AGENTS.md)
-- 完整代码 / 工作区 / 维护规范：[docs/standards.md](docs/standards.md)
-- 游戏领域知识卡（ROI / 红线 / 避坑）：[docs/game-knowledge.md](docs/game-knowledge.md)
-- 当前重构进度看板：[docs/status.md](docs/status.md)
-- 长期开发路线图（M6–M10）：[docs/roadmap.md](docs/roadmap.md)
-- 双模型协作提示词：[docs/prompts/gemini-4-neon.md](docs/prompts/gemini-4-neon.md) · [docs/prompts/gpt-6.3-astra.md](docs/prompts/gpt-6.3-astra.md)
+- [运行与排障](docs/runbook.md)：托盘权限、维护与强更、账本校准、任务复位。
+- [架构与协议](docs/architecture.md)：插件接入、视觉漏斗、调度状态机。
+- [游戏知识卡](docs/game-knowledge.md) · [工程约束](AGENTS.md) · [开发规范](docs/standards.md) · [路线图](docs/roadmap.md)
 
-## 许可说明
+本机配置、凭据、运行记录和故障截图保存在 `.runtime/`，不入仓。反馈问题前请脱敏。
 
-- 自研代码采用 [GPL-3.0](LICENSE) 开源许可；第三方依赖说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
-- 游戏截图与模板素材版权归 **Cygames** 所有，不随代码入仓，亦不随 GPL-3.0 授权，仅限本地学习与识别用途。
+## 许可
+
+自研代码采用 [GPL-3.0](LICENSE)，依赖见[第三方说明](THIRD_PARTY.md)。游戏截图和模板素材版权归 Cygames 所有，不随代码入仓，亦不随 GPL-3.0 授权，仅限本地学习与识别用途。
