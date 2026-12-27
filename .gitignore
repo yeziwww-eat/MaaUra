@@ -55,3 +55,4 @@ scheduler.json.bak
 *.swo
 Thumbs.db
 .DS_Store
+/MaaUra.exe

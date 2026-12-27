@@ -4,3 +4,6 @@ MaaAgentBinary==1.0.1
 numpy==2.5.4
 Pillow==13.0.0
 StrEnum==0.4.15
+
+# Windows 桌面壳复用系统 WebView2 运行时
+pywebview==6.2.1

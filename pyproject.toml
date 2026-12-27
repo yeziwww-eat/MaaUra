@@ -17,6 +17,9 @@ dependencies = [
     "StrEnum>=0.4.15",
 ]
 
+[project.optional-dependencies]
+desktop = ["pywebview==6.2.1"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

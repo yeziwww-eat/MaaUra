@@ -83,5 +83,13 @@ def device_lock_path(runtime_root: str | Path | None = None) -> Path:
     return runtime_paths(runtime_root).locks / "device-owner.lock"
 
 
+def desktop_lock_path(runtime_root: str | Path | None = None) -> Path:
+    return runtime_paths(runtime_root).locks / "desktop.json"
+
+
+def desktop_icon_path(runtime_root: str | Path | None = None) -> Path:
+    return runtime_paths(runtime_root).state / "maaura.ico"
+
+
 def webui_pid_path(runtime_root: str | Path | None = None) -> Path:
     return runtime_paths(runtime_root).locks / "webui.pid"
