@@ -148,9 +148,11 @@ def _target(ctx, page, settings, failed):
         return name, _locate(items, roi, (name,))
     labels = ('未首通', 'NEW', '可挑戰')
     badges = [i for i in items if i.text.strip() in labels]
-    if not badges:
-        # 列表双锚点可能先于 NEW 徽标出现；只补采一帧，重新核页、核券，绝不沿用旧坐标。
+    # 双锚点先于自动滚动结束，不能沿用过渡帧的券数和坐标。
+    deadline = time.monotonic() + 2.5
+    while not badges and time.monotonic() + .25 <= deadline:
         ctx.check_cancelled()
+        time.sleep(.25)
         frame = ctx.engine.capture(tag='legend_race')
         hit = _hub_match(ctx, frame, DATE_CHANGED, LEGEND_LIST)
         if not hit or hit.screen_id != LEGEND_LIST.screen_id:

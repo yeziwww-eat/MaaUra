@@ -130,7 +130,7 @@ class LegendRaceTests(unittest.TestCase):
 
     @patch('maaura.tasks.legend_race.runner.time')
     def test_mixed_card(self, timer):
-        timer.monotonic.side_effect = [0, 0, 2.5]
+        timer.monotonic.side_effect = [0, 0, 2.5, 2.5]
         self.card = None
         self.engine.ocr_roi.side_effect = [(), (OcrItem('每日挑戰内容', .913, (120, 1068, 160, 28)),),
             (OcrItem('每日传奇竞赛', .99, (430, 988, 150, 30)),), *self.engine.ocr_roi.side_effect]
@@ -217,11 +217,23 @@ class LegendRaceTests(unittest.TestCase):
             elif x == 135:
                 self.assertEqual(r.payload['persist_settings']['failed_skip'], '')
 
-    def test_grid_badges_arrive_after_list(self):
-        self.engine.ocr_roi.side_effect = [(), (
+    @patch('maaura.tasks.legend_race.runner.time')
+    def test_grid_poll_timeout(self, timer):
+        timer.monotonic.side_effect = [0, .1, 2.26]
+        self.engine.ocr_roi.side_effect = [(), ()]
+        result = self.play(LEGEND_LIST, LEGEND_LIST)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.assertIn('未找到明确', result.reason)
+        timer.sleep.assert_called_once_with(.25)
+        self.engine.tap.assert_not_called()
+
+    @patch('maaura.tasks.legend_race.runner.time.sleep')
+    def test_grid_badges_arrive_after_list(self, sleep):
+        self.engine.ocr_roi.side_effect = [(), (), (), (
             OcrItem('NEW', .994, (248, 668, 65, 30)), OcrItem('NEW', .991, (30, 670, 56, 26)),
             OcrItem('日本打比', .999, (102, 785, 68, 21)))]
-        result = self.play(LEGEND_LIST, LEGEND_LIST, LEGEND_SELECT, dry_run=True)
+        result = self.play(*([LEGEND_LIST] * 4), LEGEND_SELECT, dry_run=True)
+        self.assertEqual([c.args for c in sleep.call_args_list], [(.25,)] * 3)
         self.assertEqual(result.status, TaskStatus.SKIPPED)
         self.assertIn('dry_run', result.reason)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list], [(135, 725)])
