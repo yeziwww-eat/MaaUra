@@ -359,6 +359,22 @@ class TestTrain(TestCase):
         self.assertEqual((result.status, result.spent_tp, self.engine.perf.captures), (Status.SKIPPED, 0, 9))
         self.assertEqual(self.engine.clicks, [(360, 300)] + [(360, 955)] * 3 + [(360, 1030)] + [(360, 800)] * 2)
 
+    def test_schedule_2305_overlay_and_fade(self):
+        title = '參加競賽設定完成'
+        overlay = {0: ['最後確認'], 270: [title], 925: ['開始自主訓練培育！'], 770: ['關閉']}
+        loaded = {**overlay, 270: [title, '已載入我的賽程表']}
+        result = self.play(COMMON_HOME, loaded, overlay, FINAL)
+        self.assertEqual((result.status, result.spent_tp, self.engine.perf.captures), (Status.SKIPPED, 0, 4))
+        self.assertEqual(self.engine.clicks, [(360, 300), (360, 800)])
+        self.assertFalse(result.payload['confirm_clicked'])
+
+    def test_schedule_2305_missing_body(self):
+        overlay = {0: ['最後確認'], 270: ['參加競賽設定完成'], 925: ['開始自主訓練培育！'], 770: ['關閉']}
+        result = self.play(COMMON_HOME, overlay, COMMON_REFILL_PANEL, enabled=True, dry_run=False, allow_unverified=True)
+        self.assertEqual((result.status, result.spent_tp), (Status.BLOCKED_REDLINE, 0))
+        self.assertEqual(self.engine.clicks, [(360, 300)])
+        self.assertFalse(result.payload['confirm_clicked'])
+
     def test_missing_tp_and_unverified(self):
         self.assertIsInstance(TrainPlugin(), TaskPlugin)
         self.assertIs(TrainPlugin.verified, False)

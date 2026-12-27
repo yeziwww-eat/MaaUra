@@ -246,6 +246,7 @@ def _confirm(ctx, frame, items, payload):
     raise s.Review('确认后未核实进入自主训练（严禁重试扣 TP）')
 
 
+LOADED_TITLES = ('竞赛預約完畢', '參加竞赛設定完成')
 SCENARIO_NEXT = (694, 584)
 # 2.30.5 宽底栏活动角标会拉低绿钮置信度。
 CONTINUE_ROI = (210, 1025, 300, 100)
@@ -285,7 +286,7 @@ def _setup(header, text, footer, seen):
         return None
     if ('support', '開始培育！') in seen and '确认載入我的赛程表' in text and '要載入這份我的赛程表' in text:
         return 'schedule', '決定', (400, 770, 220, 110)
-    if '竞赛預約完畢' in text and '已載入我的赛程表' in text:
+    if any(t in text for t in LOADED_TITLES) and '已載入我的赛程表' in text:
         return 'loaded', '關閉', (260, 770, 200, 105)
     if scenario:
         return 'scenario', '繼續', CONTINUE_ROI
@@ -352,7 +353,8 @@ def _start(ctx, payload):
             return _settle(ctx, None, frame)
         footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
         # 预约弹窗淡出时底层确认按钮也能读到，不能把两屏重叠帧当作确认页。
-        if '竞赛預約完畢' not in text and '最后确认' in header.replace('後', '后') and '开始自主训练培育' in footer:
+        if (not any(t in text for t in LOADED_TITLES) and '最后确认' in header.replace('後', '后')
+                and '开始自主训练培育' in footer):
             return _confirm(ctx, frame, buttons, payload)
         if spec != COMMON_HOME and (result := _balance(ctx)):
             return result
