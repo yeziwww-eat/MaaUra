@@ -111,15 +111,15 @@ class DesktopContract(unittest.TestCase):
                               on_toggle_scheduler=self.app.toggle_scheduler, on_show=self.app.show_window,
                               on_exit_immediately=self.app.request_exit_immediately)
         self.api.update(None, dict(enabled=False))
-        self.assertEqual(tray.dispatch_click('left'), [dict(id='toggle_scheduler', label='继续挂机'),
+        self.assertEqual(tray.dispatch_click('right'), [dict(id='toggle_scheduler', label='继续挂机'),
                          dict(id='show_main', label='显示主界面'), dict(id='exit_now', label='退出')])
         tray.dispatch_menu_action('toggle_scheduler')
         self.assertTrue(self.api.runner.is_running)
-        self.assertEqual(tray.dispatch_click('left')[0]['label'], '暂停挂机')
+        self.assertEqual(tray.dispatch_click('right')[0]['label'], '暂停挂机')
         tray.dispatch_menu_action('toggle_scheduler')
         self.assertFalse(self.api.runner.is_running)
         self.assertFalse(self.api.store.load().enabled)
-        self.assertIsNone(tray.dispatch_click('right'))
+        self.assertIsNone(tray.dispatch_click('left'))
         self.window.show.assert_called_once_with()
         self.window.restore.assert_called_once_with()
         tray.dispatch_menu_action('show_main')

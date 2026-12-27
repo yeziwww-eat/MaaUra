@@ -56,9 +56,9 @@ class TrayController:
 
     def dispatch_click(self, button: Literal['left', 'right']):
         if button == 'left':
-            return build_tray_menu_spec(self.enabled())
-        if button == 'right':
             return self.dispatch_menu_action('show_main')
+        if button == 'right':
+            return build_tray_menu_spec(self.enabled())
         raise ValueError(f'button={button!r}，期望 left 或 right')
 
     def dispatch_menu_action(self, action_id: str):
@@ -106,9 +106,9 @@ class TrayController:
             return 0
         if msg == _CALLBACK:
             if lp == 0x0202:
-                self._popup(self.dispatch_click('left'))
+                Thread(target=self.dispatch_click, args=('left',), daemon=True).start()
             elif lp == 0x0205:
-                Thread(target=self.dispatch_click, args=('right',), daemon=True).start()
+                self._popup(self.dispatch_click('right'))
             return 0
         return _user.CallWindowProcW(self._previous, hwnd, msg, wp, lp)
 
