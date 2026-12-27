@@ -128,6 +128,21 @@ class HomeTests(unittest.TestCase):
             self.simulate([None] * 11 + [HOME], partial)
             self.engine.tap.assert_not_called()
 
+    def test_challenge_hub_needs_all_four_anchors_without_dialog(self):
+        items = [OcrItem('每日挑戰內容', .991537, (326, 765, 171, 36)),
+                 OcrItem('每日競賽', .950381, (146, 981, 129, 40)),
+                 OcrItem('每日傳奇競賽', .959897, (418, 985, 180, 32)),
+                 OcrItem('主頁面', .92268, (326, 1240, 59, 18))]
+        result = self.simulate([None] * 11 + [HOME], items)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.challenge_hub', allow_danger_band=True)
+        self.engine.press_key.assert_not_called()
+        invalid = [items[:i] + items[i+1:] for i in range(len(items))]
+        for partial in invalid + [items + [word] for word in ('確定', '確認', '取消')]:
+            with self.subTest(partial=partial):
+                self.simulate([None] * 11 + [HOME], partial)
+                self.engine.tap.assert_not_called()
+
     def test_story_tab_needs_unique_anchors_without_dialog(self):
         items = [OcrItem('故事', .99, (47, 160, 86, 50)), OcrItem('主線故事', .99, (135, 901, 153, 37)),
                  OcrItem('主頁面', .95, (326, 1240, 59, 20))]

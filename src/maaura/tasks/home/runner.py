@@ -38,6 +38,13 @@ def _race_tab(items):
             and _unique(items, '主頁面', 315, 1230, 395, 1270))
 
 
+def _challenge_hub(items):
+    return (_unique(items, '每日挑戰內容', 260, 740, 540, 815)
+            and _unique(items, '每日競賽', 90, 950, 340, 1040)
+            and _unique(items, '每日傳奇競賽', 370, 950, 640, 1040)
+            and _unique(items, '主頁面', 315, 1225, 395, 1275))
+
+
 def _story_tab(ctx, frame, items):
     if not (_unique(items, '故事', 30, 150, 160, 220) and _unique(items, '主線故事', 100, 860, 320, 970)):
         return False
@@ -79,7 +86,12 @@ def _recover(ctx, frame, *, starting):
         return None, 'advance'
     # 一级页系统返回键无效，只有标题、入口与底栏同帧定位才允许切页。
     if not any(w in text for w in ('确定', '确认', '取消')):
-        screen = 'home.race_tab' if _race_tab(items) else 'home.story_tab' if _story_tab(ctx, frame, items) else None
+        if _race_tab(items):
+            screen = 'home.race_tab'
+        elif _challenge_hub(items):
+            screen = 'home.challenge_hub'
+        else:
+            screen = 'home.story_tab' if _story_tab(ctx, frame, items) else None
         if screen:
             ctx.engine.tap(*HOME_TAB, asserted_screen=screen, allow_danger_band=True)
             return None, 'advance'
