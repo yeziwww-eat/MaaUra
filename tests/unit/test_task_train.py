@@ -590,6 +590,16 @@ class TestTrain(TestCase):
         self.assertEqual((r.status, r.spent_tp), (Status.SUCCESS, 0))
         self.assertEqual(self.engine.clicks, [(518, 1182), (362, 1175)])
 
+    def test_panel_resume_grade_and_factor(self):
+        grade = [item('培育等級', 169, 7), item('評價分數', 196, 621), item('36,246', 346, 618),
+                 item('繼續', 350, 1168)]
+        factor = [item('因子獲得', 180, 10), item('再次獲得因子', 118, 1145), item('確定因子', 452, 1160)]
+        confirm = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050),
+                   item('確定後將無法再次獲得因子', 236, 1095), item('確定', 478, 1160)]
+        r = self.play((s.TRAIN_PANEL, '0:00:00'), grade, factor, confirm, COMMON_HOME)
+        self.assertEqual((r.status, r.spent_tp, r.payload['score']), (Status.SUCCESS, 0, 36246))
+        self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (512, 1178), (488, 1170)])
+
     def test_grade_without_evolution(self):
         grade = [item('培育等級', 169, 7), item('評價分數', 196, 621), item('10,527', 346, 618),
                  item('繼續', 350, 1168)]

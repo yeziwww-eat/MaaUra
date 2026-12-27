@@ -41,9 +41,19 @@ def _panel(ctx, frame, spent=0):
     if rem > 0:
         return TaskResult(Status.WAITING, '自主训练中', now_local() + timedelta(seconds=rem + 15), spent_tp=spent)
     s.tap(ctx, s.TRAIN_PANEL, (517, 832))
-    # 切入育成需冷加载资源，实测 8 秒仍在加载页。
-    s.wait(ctx, (s.TRAIN_HISTORY,), timeout=35)
-    return replace(_settle(ctx, s.TRAIN_HISTORY), spent_tp=spent)
+    # 跨日恢复可能跳过履历，直接进入评价或因子页。
+    expected = (s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_RANK)
+    deadline = monotonic() + 35
+    while monotonic() < deadline:
+        frame, spec = s.observe(ctx, expected)
+        if spec in expected:
+            return replace(_settle(ctx, spec, frame), spent_tp=spent)
+        header, _ = s.read(ctx, frame, (0, 0, 720, 210))
+        text, _ = s.read(ctx, frame, (45, 270, 630, 650))
+        if (res := _resume_settlement(ctx, frame, header, text)) is not None:
+            return replace(res, spent_tp=spent)
+        sleep(.15)
+    raise s.Review("未确认 ['train.history']")
 
 
 def _gain(items, labels):
