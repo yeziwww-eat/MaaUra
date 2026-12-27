@@ -18,6 +18,7 @@ class RegionProfile:
     ocr_model_subdir: str
     locale_file: str
     reset_hour: int = 5
+    official_apk_hosts: tuple[str, ...] = ()
 
     @property
     def timezone(self) -> timezone:
@@ -25,7 +26,8 @@ class RegionProfile:
 
 
 REGIONS: dict[str, RegionProfile] = {
-    'tw': RegionProfile('tw', '繁中服', 'com.komoe.umamusumeofficial', 8, 'tw', 'locales/tw.json'),
+    'tw': RegionProfile('tw', '繁中服', 'com.komoe.umamusumeofficial', 8, 'tw', 'locales/tw.json',
+                        official_apk_hosts=('pkg-uma.komoejoy.com',)),
     'cn': RegionProfile('cn', '国服', 'com.bilibili.umamusu', 8, 'cn', 'locales/cn.json'),
     'jp': RegionProfile('jp', '日服', 'jp.co.cygames.umamusume', 9, 'jp', 'locales/jp.json'),
 }

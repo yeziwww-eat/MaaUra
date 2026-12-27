@@ -77,6 +77,11 @@ class VisionEngine:
     def address(self):
         return self._device.address if self.is_connected else None
 
+    def adb_connection_info(self) -> tuple[str, str] | None:
+        if self._device is None or self._config is None or self._injected[0] is not None:
+            return None
+        return str(self._config.adb_executable), self._device.address
+
     @property
     def screencap_method(self):
         return self._device.screencap_method if self.is_connected else None

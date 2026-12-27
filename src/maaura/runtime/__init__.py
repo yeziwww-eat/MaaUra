@@ -14,7 +14,16 @@ from maaura.runtime.updater import (
     apply_update_zip, check_for_update, is_newer_version, parse_version, verify_sha256,
 )
 
+from maaura.runtime.apk_updater import (
+    ApkUpdateError, ApkUpdateResult, capture_official_apk_url, download_official_apk, extract_official_apk_url,
+    install_official_apk, perform_official_apk_update, read_package_version_code, stop_foreground_browser,
+    validate_official_apk_url, verify_apk_archive,
+)
+
 __all__ = (
+    'ApkUpdateError', 'ApkUpdateResult', 'capture_official_apk_url', 'download_official_apk', 'extract_official_apk_url',
+    'install_official_apk', 'perform_official_apk_update', 'read_package_version_code', 'stop_foreground_browser',
+    'validate_official_apk_url', 'verify_apk_archive',
     'UpdateApplyResult', 'UpdateCheckResult', 'UpdateError', 'UpdateIntegrityError', 'UpdateSecurityError',
     'apply_update_zip', 'check_for_update', 'is_newer_version', 'parse_version', 'verify_sha256',
     'ProbeState', 'ServerProbeResult', 'ServerStatusProbe', 'safe_probe_server', 'RecoveryOutcome',

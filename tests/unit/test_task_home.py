@@ -88,6 +88,23 @@ class HomeTests(unittest.TestCase):
         self.assertIn('请手动安装新版本', result.reason)
         self.engine.tap.assert_not_called()
 
+    def test_update_once(self):
+        from maaura.runtime import ApkUpdateResult
+
+        for after, status in [(['download_dialog'] * 5 + ['progress', HOME], TaskStatus.SUCCESS),
+                              (['update_dialog'] * 15, TaskStatus.APP_UPDATE_REQUIRED)]:
+            with unittest.mock.patch('maaura.tasks.home.runner.perform_official_apk_update',
+                                     return_value=ApkUpdateResult(True, '成功')) as update:
+                result = self.simulate(['update_dialog'] * 11 + after, {'download_dialog': ['資料下載12MB確定'],
+                                       'progress': ['下載中']}, auto_official_apk_update=True)
+                self.assertEqual(result.status, status)
+                update.assert_called_once()
+                if status == TaskStatus.SUCCESS:
+                    self.engine.tap.assert_called_once_with(450, 830, asserted_screen='common.data_download',
+                                                            allow_danger_band=False)
+                else:
+                    self.engine.tap.assert_not_called()
+
     def test_home_assets(self):
         self.simulate([HOME], assets=(12345, 0))
         self.engine.read_gold_gems.assert_called_once_with(HOME)
@@ -292,7 +309,12 @@ class HomeTests(unittest.TestCase):
         defaults = plugin.default_settings()
         self.assertEqual(plugin.validate_settings(defaults), defaults)
         legacy = defaults.copy()
-        self.assertEqual(set(defaults), {'enabled', 'max_steps', 'sync_resources', 'auto_launch', 'auto_restart_on_stuck'})
+        self.assertEqual(set(defaults), {'enabled', 'max_steps', 'sync_resources', 'auto_launch',
+                                         'auto_restart_on_stuck', 'auto_official_apk_update'})
+        self.assertIs(legacy.pop('auto_official_apk_update'), False)
+        self.assertEqual(plugin.validate_settings(legacy), defaults)
+        with self.assertRaisesRegex(ValueError, 'auto_official_apk_update'):
+            plugin.validate_settings(defaults | {'auto_official_apk_update': 1})
         self.assertEqual({s['key'] for s in plugin.settings_schema()}, set(defaults))
         self.assertTrue(legacy.pop('auto_restart_on_stuck'))
         self.assertEqual(plugin.validate_settings(legacy), defaults)

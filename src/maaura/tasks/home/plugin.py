@@ -18,11 +18,11 @@ class HomePlugin:
 
     def default_settings(self) -> dict[str, Any]:
         return dict(enabled=False, max_steps=30, sync_resources=True, auto_launch=True,
-                    auto_restart_on_stuck=True)
+                    auto_restart_on_stuck=True, auto_official_apk_update=False)
 
     def validate_settings(self, raw: dict[str, Any]) -> dict[str, Any]:
         defaults = self.default_settings()
-        optional = {'auto_launch', 'auto_restart_on_stuck'}
+        optional = {'auto_launch', 'auto_restart_on_stuck', 'auto_official_apk_update'}
         if not isinstance(raw, dict) or raw.keys() | optional != defaults.keys():
             raise ValueError(f'home={raw!r}，期望字段 {tuple(defaults)}')
         raw = defaults | raw
@@ -40,6 +40,8 @@ class HomePlugin:
             dict(key='max_steps', label='最大自愈步数', type='int', min=3, max=60, help='达到上限后停手留证'),
             dict(key='auto_launch', label='未启动时自动拉起游戏', type='bool', help='检测到停在模拟器桌面时拉起繁中服客户端'),
             dict(key='auto_restart_on_stuck', label='画面冻结时重启游戏', type='bool', help='每轮最多重启一次'),
+            dict(key='auto_official_apk_update', label='自动更新官方 APK', type='bool',
+                 help='默认关闭。强制更新时仅从已验证的官方直链下载并覆盖安装，每轮最多一次，失败停机通知'),
             dict(key='sync_resources', label='到主页后刷新 TP/RP', type='bool', help='只更新成功识别的资源'),
         ]
 

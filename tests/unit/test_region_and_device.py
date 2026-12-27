@@ -13,6 +13,9 @@ from maaura.vision.matcher import TemplateMatcher
 
 class RegionContract(unittest.TestCase):
     def test_profiles(self):
+        self.assertEqual(get_region('tw').official_apk_hosts, ('pkg-uma.komoejoy.com',))
+        for region in ('cn', 'jp'):
+            self.assertEqual(get_region(region).official_apk_hosts, ())
         self.assertEqual(get_region().id, 'tw')
         self.assertEqual(tuple(p.id for p in list_regions()), ('tw', 'cn', 'jp'))
         for key, package, hours in [('tw', 'com.komoe.umamusumeofficial', 8),

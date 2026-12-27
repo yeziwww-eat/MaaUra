@@ -4,6 +4,7 @@ import numpy as np
 
 from maaura.core.clock import now_local
 from maaura.core.text_norm import normalize_for_match
+from maaura.runtime.apk_updater import perform_official_apk_update
 from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.runtime.recovery import wait_data_download
@@ -196,13 +197,30 @@ def _should_restart(ctx, stagnant, escaping, restarted, action):
             and ctx.settings['auto_restart_on_stuck'])
 
 
+def _recover_unknown(ctx, frame, starting, sleep_fn, monotonic_fn):
+    reason, action = _recover(ctx, frame, starting=starting)
+    if reason:
+        return action, (TaskStatus.BLOCKED_REDLINE, reason)
+    if action in PROGRESS:
+        return action, _wait_progress(ctx, action, sleep_fn, monotonic_fn)
+    return action, None
+
+
+def _update(ctx, frame, tried, sleep_fn, monotonic_fn):
+    if tried or not ctx.settings['auto_official_apk_update']:
+        return '检测到客户端强制更新，请手动安装新版本后恢复挂机'
+    outcome = perform_official_apk_update(ctx.engine, frame, runtime_root=ctx.runtime_root,
+                                          check_cancelled=ctx.check_cancelled, log_fn=ctx.log,
+                                          sleep_fn=sleep_fn, monotonic_fn=monotonic_fn)
+    return None if outcome.ok else outcome.reason
+
+
 def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monotonic) -> TaskResult:
     engine, nav = ctx.engine, ctx.navigator
-    started = nav.reset_perf()
-    expected = _expected(ctx)
+    started, expected = nav.reset_perf(), _expected(ctx)
     unknown = stagnant = 0
     action = None
-    inspected = loading = escaping = launched = restarted = False
+    inspected = loading = escaping = launched = restarted = apk_update_tried = False
     for _ in range(ctx.settings['max_steps']):
         ctx.check_cancelled()
         nav.record_step()
@@ -225,8 +243,12 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                 if notice == COMMON_MAINTENANCE:
                     return _finish(ctx, started, TaskStatus.MAINTENANCE, '官服维护中')
                 if notice == COMMON_APP_UPDATE:
-                    return _finish(ctx, started, TaskStatus.APP_UPDATE_REQUIRED,
-                                   '检测到客户端强制更新，请手动安装新版本后恢复挂机')
+                    reason = _update(ctx, frame, apk_update_tried, sleep_fn, monotonic_fn)
+                    if reason is not None:
+                        return _finish(ctx, started, TaskStatus.APP_UPDATE_REQUIRED, reason)
+                    apk_update_tried = loading = True
+                    inspected, stagnant, unknown = False, 0, 0
+                    continue
                 if notice == COMMON_DATA_DOWNLOAD:
                     frame, outcome = _wait_data_download(ctx, frame, sleep_fn, monotonic_fn)
                     if outcome:
@@ -236,12 +258,10 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                     ctx.check_cancelled()
                 else:
                     inspected, last, unknown = True, frame, 0
-                    reason, action = _recover(ctx, frame, starting=loading or launched)
-                    if reason:
-                        return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, reason)
+                    action, result = _recover_unknown(ctx, frame, loading or launched, sleep_fn, monotonic_fn)
+                    if result:
+                        return _finish(ctx, started, *result)
                     if action in PROGRESS:
-                        if result := _wait_progress(ctx, action, sleep_fn, monotonic_fn):
-                            return _finish(ctx, started, *result)
                         inspected, stagnant, unknown = False, 0, 0
                     loading = action in ('desktop', 'loading', 'advance', *PROGRESS)
                     if action == 'desktop' and ctx.settings['auto_launch'] and not launched:
@@ -254,6 +274,5 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                 return _finish(ctx, started, *result)
             escaping |= hit.screen_id == COMMON_GACHA.screen_id
         sleep_fn(.4 if loading else .15)
-    if escaping:
-        return _finish(ctx, started, TaskStatus.BLOCKED_REDLINE, '转蛋脱离未确认')
-    return _finish(ctx, started, TaskStatus.FAILED, '回主页超过最大步数')
+    status, reason = (TaskStatus.BLOCKED_REDLINE, '转蛋脱离未确认') if escaping else (TaskStatus.FAILED, '回主页超过最大步数')
+    return _finish(ctx, started, status, reason)
