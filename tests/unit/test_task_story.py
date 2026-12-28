@@ -8,7 +8,7 @@ from maaura.runtime.context import TaskContext
 from maaura.runtime.race_selector import SelectionOutcome, SelectorStatus
 from maaura.tasks._base import TaskPlugin, TaskStatus as Status
 from maaura.tasks.story import StoryPlugin, screens as s
-from maaura.vision.common_screens import COMMON_GACHA, COMMON_REDLINE_SPECS
+from maaura.vision.common_screens import COMMON_GACHA, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
@@ -46,6 +46,8 @@ class StoryTests(unittest.TestCase):
         def read(frame, roi, *, only_rec):
             self.engine.perf.count_ocr(False)
             if isinstance(self.text, dict):
+                if (roi, only_rec) in self.text:
+                    return (self.text[roi, only_rec],)
                 return (OcrItem(self.text[roi], .99, roi),) if roi in self.text else ()
             if only_rec:
                 score = .64 if '低' in self.text else .65
@@ -178,6 +180,51 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(r.status, Status.SUCCESS)
         self.assertEqual(self.taps[3:6], [(363, 1174), (359, 1173), (363, 1174)])
         self.assertEqual(r.payload['actual_rank'], 1)
+
+    @patch('maaura.tasks.story.runner.select_best_runner')
+    def test_main_story_gii_race_and_skip(self, select):
+        self.cfg.update(enabled=True, dry_run=False, mute_voice=False)
+        select.return_value = SelectionOutcome(SelectorStatus.SELECTED, None)
+        detail = {s.EX_TITLE: '競賽詳情', s.EX_NAME: 'GII 阪神大賞典',
+                  s.EX_TRACK: '阪神草地3000m（長距離）順·内', s.EX_REQUIREMENT: '第6話開放條件：第1名',
+                  (s.EX_ENTRY, False): OcrItem('參赛', .57, s.EX_ENTRY),
+                  (s.EX_ENTRY_TEXT, True): OcrItem('參賽', .994, s.EX_ENTRY_TEXT)}
+        choose = (None, {s.EX_SELECT: '選擇參賽賽馬娘', s.EX_DECIDE: '決定'})
+        lineup = (None, {s.EX_LINEUP: '阪神大賞典', s.EX_NEXT: '繼續'})
+        paddock = (None, {s.EX_PADDOCK: '阪神大賞典', s.EX_FORWARD: '前往競賽'})
+        start = (None, {s.EX_LINEUP: '阪神大賞典', s.EX_NEXT: '參賽！'})
+        win = (None, {s.EX_WIN: '恭喜獲勝！', s.EX_RANK: '第1名', s.EX_WIN_NEXT: '繼續'})
+        skip_frames = []
+        def tap(x, y, **kw):
+            self.taps.append((x, y))
+            if (x, y) == (561, 1223):
+                skip_frames.append((self.text, kw))
+        self.engine.tap.side_effect = tap
+        with patch('maaura.tasks.story.runner.monotonic', return_value=1):
+            r = self.replay(LIST, (None, detail), choose, choose, lineup, paddock, start,
+                            (COMMON_RACE_SKIP, '灰'), (COMMON_RACE_SKIP, '亮'), (COMMON_RACE_SKIP, '残帧'),
+                            win, REWARD, (s.EPISODES_LIST, 'NEW 第六話'), PLAY, PLAYER, MENU, REWARD, LIST,
+                            allow_unverified=True)
+        self.assertEqual(r.status, Status.SUCCESS)
+        self.assertEqual(select.call_args.kwargs['condition'].distance, '長距離')
+        self.assertEqual(self.taps[1], (520, 1180))
+        self.assertEqual(skip_frames, [('亮', dict(asserted_screen='common.race_skip', allow_danger_band=True))])
+        self.assertEqual((r.payload['required_rank'], r.payload['actual_rank']), (1, 1))
+        self.assertIn((518, 834), self.taps)
+
+    def test_main_story_entry_requires_unlock_and_no_spend(self):
+        self.cfg.update(enabled=True, dry_run=False)
+        detail = {s.EX_TITLE: '競賽詳情', s.EX_NAME: '阪神大賞典', s.EX_TRACK: '草地長距離',
+                  s.EX_REQUIREMENT: '第6話開放條件：第1名', s.EX_ENTRY: '參賽'}
+        for change, status in [({s.EX_REQUIREMENT: '第1名'}, Status.NEEDS_REVIEW),
+                               ({s.EX_NAME: '消耗寶石購買'}, Status.BLOCKED_REDLINE),
+                               ({s.EX_ENTRY: '', (s.EX_ENTRY_TEXT, True): OcrItem('參賽', .89, s.EX_ENTRY_TEXT)},
+                                Status.NEEDS_REVIEW)]:
+            with self.subTest(change=change), patch('maaura.tasks.story.runner.monotonic', side_effect=[0, 0, 0, 0, 26]):
+                self.taps.clear()
+                result = self.replay(LIST, (None, {**detail, **change}), allow_unverified=True)
+                self.assertEqual(result.status, status)
+                self.assertEqual(self.taps, [(360, 436)])
 
     def test_schema(self):
         self.assertIsInstance(self.plugin, TaskPlugin)

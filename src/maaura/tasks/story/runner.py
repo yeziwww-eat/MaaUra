@@ -6,7 +6,7 @@ from maaura.core.text_norm import normalize_for_match
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.story import screens as s
 from maaura.tasks.story.plugin import StoryPlugin
-from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maaura.vision.common_screens import COMMON_HOME, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, race_skip_bright
 from maaura.runtime.race_selector import SelectorStatus, parse_track_condition, select_best_runner
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
@@ -83,33 +83,56 @@ class _UnlockBlocked(RuntimeError):
 
 
 def _ex_reader(ctx, frame):
-    def read(roi, *buttons):
-        items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
-        text = ''.join(i.text for i in items)
+    def read(roi, *buttons, only_rec=False):
+        items = ctx.engine.ocr_roi(frame, roi, only_rec=only_rec)
+        text = ''.join(''.join(i.text.split()) for i in items)
         verdict = check_spend_guard(text)
         if verdict.blocked:
             raise RedlineViolationError(verdict)
-        if re.search('解放道具|[鑰钥]匙|購買|购买|消耗', text):
+        if re.search('解放道具|[鑰钥]匙|[購购][買买]|消耗', text) or (
+                roi != s.EX_RESULT and re.search('[寶宝]石', text)):
             raise _UnlockBlocked('禁止付费或道具解锁')
         if not buttons:
             return ''.join(''.join(i.text.split()) for i in items if i.score >= .9)
-        if len(items) == 1 and items[0].score >= .9 and text.strip().rstrip('！!') in buttons:
+        label = text if roi in (s.EX_ENTRY, s.EX_ENTRY_TEXT) else text.rstrip('！!')
+        if len(items) == 1 and items[0].score >= .9 and label in buttons:
             x, y, w, h = items[0].box
             if roi[0] <= x < x+w <= roi[0]+roi[2] and roi[1] <= y < y+h <= roi[1]+roi[3]:
                 return x+w//2, y+h//2
     return read
 
 
-def _pre_race(ctx, frame, phase, read):
+def _ex_detail(ctx, frame):
+    read = _ex_reader(ctx, frame)
+    if read(s.EX_TITLE) != '競賽詳情':
+        return None
+    rank = re.search(r'第\d+話開放條件[:：]?\s*(?:前(\d+)名|第(\d+)名(?:以[內内])?)', read(s.EX_REQUIREMENT))
+    if not rank or not 1 <= int(rank[1] or rank[2]) <= 18:
+        return None
+    track = parse_track_condition(read(s.EX_TRACK))
+    name = read(s.EX_NAME)
+    if not track or not name:
+        return None
+    # 绿钮反光时检测框会混入背景，独立复核文字而不降低阈值。
+    entry = read(s.EX_ENTRY, '參賽', '参赛') or read(s.EX_ENTRY_TEXT, '參賽', '参赛', only_rec=True)
+    if entry:
+        return dict(name=name, required_rank=int(rank[1] or rank[2]), track=track, entry=entry)
+    return None
+
+
+def _pre_race(phase, read, name):
+    def heading(roi):
+        title = read(roi, only_rec=True)
+        return len(title) >= 2 and (title in name or re.search(r'[一-鿿]{2}|^(?:GI{1,3}|OP|EX)$', title))
+
     if phase == 'ex_result':
-        if read(s.EX_LINEUP) == '練習賽' and (btn := read(s.EX_NEXT, '繼續')):
+        if (btn := read(s.EX_NEXT, '繼續')) and heading(s.EX_LINEUP):
             return btn, 'ex_paddock'
         if view := read(s.EX_VIEW, '觀看結果'):
             return view, 'ex_finish'
-    if phase == 'ex_paddock' and _has(ctx, frame, s.EX_PADDOCK, '練習賽', exact=True, threshold=.85):
-        if btn := read(s.EX_FORWARD, '前往競賽'):
-            return btn, 'ex_start'
-    if phase == 'ex_start' and read(s.EX_LINEUP) == '練習賽' and (btn := read(s.EX_NEXT, '參賽')):
+    if phase == 'ex_paddock' and (btn := read(s.EX_FORWARD, '前往競賽')) and heading(s.EX_PADDOCK):
+        return btn, 'ex_start'
+    if phase == 'ex_start' and (btn := read(s.EX_NEXT, '參賽', '参赛')) and heading(s.EX_LINEUP):
         return btn, 'ex_live'
     return None, phase
 
@@ -118,25 +141,20 @@ def _ex(ctx, frame, phase, cfg, race, payload):
     read = _ex_reader(ctx, frame)
 
     if phase == 'play':
-        if read(s.EX_TITLE) != '競賽詳情' or not re.search('EX|練習賽', read(s.EX_NAME)):
-            return None, phase
-        requirement = read(s.EX_REQUIREMENT)
-        entry = read(s.EX_ENTRY, '參賽')
-        if not re.search(r'第\d+話開放條件', requirement) or not entry:
+        detail = _ex_detail(ctx, frame)
+        if not detail:
             return None, phase
         if cfg['dry_run']:
             if cancel := read(s.EX_CANCEL, '取消'):
                 ctx.check_cancelled()
                 ctx.engine.tap(*cancel, asserted_screen='story.ex_detail', allow_danger_band=True)
                 ctx.navigator.record_step()
-            return Status.SKIPPED, 'dry_run 拦截：检测到主线 EX 練習賽，参赛前停手'
+            return Status.SKIPPED, 'dry_run 拦截：检测到主线竞赛，参赛前停手'
         if race:
-            return Status.SUCCESS, '本轮已完成主线 EX 練習賽，不重复出赛'
-        rank = re.search(r'[第前](1[0-8]|[1-9])名', requirement)
-        race.update(required_rank=int(rank[1]) if rank else None, track=parse_track_condition(read(s.EX_TRACK)))
-        if not race['track']:
-            return Status.NEEDS_REVIEW, '主线 EX 赛道不可读'
-        return entry, 'ex_select'
+            return Status.SUCCESS, '本轮已完成主线竞赛，不重复出赛'
+        race.update(detail)
+        payload['race_name'] = race['name']
+        return race['entry'], 'ex_select'
     if phase in ('ex_select', 'ex_decide'):
         if not _has(ctx, frame, s.EX_SELECT, '選擇參賽賽馬娘', exact=True, threshold=.85) or read(s.EX_DECIDE) != '決定':
             return None, phase
@@ -149,40 +167,40 @@ def _ex(ctx, frame, phase, cfg, race, payload):
         reason = outcome.reason
         if outcome.status == SelectorStatus.NO_QUALIFIED_RUNNER:
             reason = '当前符合该赛道资质的最高评分马娘缺失，请检查阵容'
-            payload['alert'] = dict(level='error', message='主线剧情 EX 練習賽：当前赛道无符合资质的候补赛马娘，请检查阵容')
+            payload['alert'] = dict(level='error', message='主线剧情竞赛：当前赛道无符合资质的候补赛马娘，请检查阵容')
         return Status.NEEDS_REVIEW, reason
     if phase in ('ex_result', 'ex_paddock', 'ex_start'):
-        pos, target = _pre_race(ctx, frame, phase, read)
+        pos, target = _pre_race(phase, read, race['name'])
         if pos or phase != 'ex_result':
             return pos, target
-    if phase == 'ex_live' and read(s.EX_WIN) == '恭喜獲得勝利！' and read(s.EX_RANK) == '第1':
-        if btn := read(s.EX_WIN_NEXT, '繼續'):
+    if phase == 'ex_live' and read(s.EX_WIN, only_rec=True).rstrip('！!') in ('恭喜獲勝', '恭喜獲得勝利'):
+        if read(s.EX_RANK) in ('第1', '第1名') and (btn := read(s.EX_WIN_NEXT, '繼續')):
             payload.update(actual_rank=1, required_rank=race['required_rank'])
             return btn, 'ex_reward'
     if phase == 'ex_reward':
         pos, _ = _player(ctx, frame, 'reward')
         return pos, 'return' if pos else phase
-    if read(s.EX_TITLE) not in ('競賽結果', '競賽結算') or not (close := read(s.EX_CLOSE, '關閉', '結束', '下一步')):
+    if read(s.EX_TITLE, only_rec=phase == 'ex_live') not in ('競賽結果', '競賽結算'):
+        return None, phase
+    if not (close := read(s.EX_CLOSE, '關閉', '結束', '下一步')):
         return None, phase
     result, required = read(s.EX_RESULT), race['required_rank']
     rank = re.search(r'(?<!\d)(1[0-8]|[1-9])[名着]', result)
     actual = int(rank[1]) if rank else None
+    payload.update(actual_rank=actual, required_rank=required)
     if (actual <= required if actual and required else re.search(r'已開放第\d+話|WIN|クリア', result)):
         return close, 'return'
     if not (actual and required or re.search('LOSE|敗北|未達成', result)):
         return Status.NEEDS_REVIEW, '主线 EX 解锁结果不可读'
     reason = '当前符合该赛道资质的最高评分马娘未能达标，请检查阵容'
     payload.update(ex_race_failed=True, required_rank=required, actual_rank=actual,
-                   alert=dict(level='error', message='主线剧情 EX 練習賽：'+reason))
+                   alert=dict(level='error', message='主线剧情竞赛：'+reason))
     return Status.NEEDS_REVIEW, reason
 
 
 def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
     character = cfg['category'] == 'character'
     if phase == 'ex_live' and not sid:
-        # 播放期间没有可操作区，不对每帧动画做大面积文字检测。
-        if not _has(ctx, frame, s.EX_WIN, '恭喜獲得勝利', threshold=.9):
-            return None, phase
         return _ex(ctx, frame, phase, cfg, race, payload)
     def read(roi):
         return ctx.engine.ocr_roi(frame, roi, only_rec=False)
@@ -235,6 +253,24 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
     return None, phase
 
 
+def _match(ctx, frame, phase, scopes):
+    if phase == 'ex_live':
+        hit = ctx.engine.match(frame, (COMMON_RACE_SKIP,), redline_specs=COMMON_REDLINE_SPECS)
+        if hit:
+            return hit
+    expected = (s.CONNECTION_LOST, s.PLAY_DIALOG, *scopes.get(phase, ()))
+    return ctx.engine.match(frame, expected, redline_specs=COMMON_REDLINE_SPECS)
+
+
+def _skip_live(ctx, frame, skips):
+    if len(skips) < 10 and (not skips or monotonic() - skips[-1] >= .6) and race_skip_bright(frame):
+        ctx.check_cancelled()
+        ctx.engine.tap(561, 1223, asserted_screen=COMMON_RACE_SKIP.screen_id, allow_danger_band=True)
+        skips.append(monotonic())
+        ctx.navigator.record_step()
+    sleep(.12)
+
+
 def run_story(ctx):
     cfg = StoryPlugin().validate_settings(ctx.settings)
     if not cfg['dry_run'] and not (cfg['enabled'] and (StoryPlugin.verified is True or ctx.allow_unverified is True)):
@@ -245,18 +281,20 @@ def run_story(ctx):
     scopes = {'start': (s.STORY_CATEGORIES, *route, *pages, COMMON_HOME), 'category': (s.STORY_CATEGORIES,),
               'parts': (s.MAIN_PARTS,), 'chapters': (s.MAIN_CHAPTERS,), 'character': pages,
               'list': pages, 'continue': pages, 'return': pages}
-    phase, dispatched = 'start', []
+    phase, dispatched, skips = 'start', [], []
     race, payload = {}, {}
     deadline = monotonic()+15
     while monotonic() < deadline:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag=phase)
-        expected = (s.CONNECTION_LOST, s.PLAY_DIALOG, *scopes.get(phase, ()))
-        hit = ctx.engine.match(frame, expected, redline_specs=COMMON_REDLINE_SPECS)
+        hit = _match(ctx, frame, phase, scopes)
         sid = hit.screen_id if hit else None
         if hit and hit.is_redline:
             status, reason = Status.BLOCKED_REDLINE, sid
             break
+        if sid == COMMON_RACE_SKIP.screen_id:
+            _skip_live(ctx, frame, skips)
+            continue
         if sid == s.CONNECTION_LOST.screen_id:
             status, reason = Status.RECOVERABLE, '剧情通信断连'
             break
