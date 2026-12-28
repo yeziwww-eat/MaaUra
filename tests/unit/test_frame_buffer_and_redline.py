@@ -78,7 +78,9 @@ class RedlineTests(unittest.TestCase):
                 self.assertIs(guard(text).kind, RedlineKind.GEM_SPEND_FORBIDDEN, text)
 
     def test_confirmation(self):
-        for text in ('補充TP', '恢復 RP', '使用道具', '回復道具', '道具回復'):
+        self.assertFalse(check_spend_guard('補充糖分用的汽水糖').blocked)
+        for text in ('補充TP', '補充 RP', 'TP補充', 'RP補充', '補充體力', '體力補充', '補充道具',
+                     '道具補充', '恢復 RP', '使用道具', '回復道具', '道具回復', '消耗道具'):
             verdict = check_spend_guard(text)
             self.assertIs(verdict.kind, RedlineKind.REFILL_ASK_USER)
             self.assertIs(verdict.task_status, TaskStatus.BLOCKED_REDLINE)

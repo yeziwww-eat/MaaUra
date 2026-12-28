@@ -194,6 +194,16 @@ def _restart(engine, check, restart_pause_s, stop_wait_s, sleep_fn):
     engine.start_app()
 
 
+def _recovery_text(items):
+    # 加载漫画台词可能提到消费，只有底部高置信加载标识才能排除这一帧。
+    if any('loading' in i.text.lower() and i.score >= .9 and i.box[1] >= 1180 for i in items):
+        return None
+    text = ''.join(''.join(item.text for item in items).split()).upper()
+    if (guard := check_spend_guard(text)).blocked:
+        raise RedlineViolationError(guard)
+    return text
+
+
 def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS, home_spec=COMMON_HOME,
                           stop_wait_s=0.5, restart_pause_s=2.0, home_timeout_s=90.0, poll_s=0.25,
                           sleep_fn=time.sleep, monotonic_fn=time.monotonic, cancel_event=None) -> HardRecoveryResult:
@@ -233,9 +243,10 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
             return baseline
         if monotonic_fn() >= fallback:
             items = engine.fullscreen_ocr_fallback(frame, reason='重启后连续未命中确定性锚点')
-            text = ''.join(''.join(item.text for item in items).split()).upper()
-            if (guard := check_spend_guard(text)).blocked:
-                raise RedlineViolationError(guard)
+            if (text := _recovery_text(items)) is None:
+                fallback = monotonic_fn() + 1.5
+                sleep_fn(max(0, min(poll_s, .25, deadline - monotonic_fn())))
+                continue
             if any(w in text for w in ('中斷的培育', '中斷的競賽', '繼續進行')):
                 return HardRecoveryResult(True, '检测到中断续接框，保留交由目标任务接管')
             check()

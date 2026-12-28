@@ -108,6 +108,30 @@ class RecoveryContract(TestCase):
         self.recover.assert_called_once()
         self.engine.tap.assert_not_called()
 
+    def test_loading_comic_waits_for_home_without_tapping(self):
+        self.engine.capture.side_effect = lambda: sum(self.waits)
+        self.engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame >= 2 else None
+        self.engine.fullscreen_ocr_fallback.return_value = [
+            Mock(text='寶石 補充糖分 使用道具 TAP TO START', score=.99),
+            Mock(text='Loading', score=.999, box=(460, 1222, 147, 28)),
+        ]
+        result = self.recover_now(self.engine, self.ledger, restart_pause_s=0)
+        self.assertTrue(result.ok)
+        self.assertEqual(sum(self.waits), 2)
+        self.engine.fullscreen_ocr_fallback.assert_called_once()
+        self.engine.tap.assert_not_called()
+
+    def test_refill_without_reliable_loading_marker_stops_immediately(self):
+        self.engine.match.return_value = None
+        for marker in ([], [Mock(text='Loading', score=.89, box=(460, 1222, 147, 28))],
+                       [Mock(text='Loading', score=.999, box=(460, 1179, 147, 28))]):
+            self.waits.clear()
+            self.engine.fullscreen_ocr_fallback.return_value = [Mock(text='使用道具', score=.99), *marker]
+            with self.assertRaises(RedlineViolationError):
+                self.recover_now(self.engine, self.ledger, restart_pause_s=0)
+            self.assertEqual(sum(self.waits), 1.5)
+            self.engine.tap.assert_not_called()
+
     def test_title_loading_cooldown(self):
         taps = []
         self.engine.capture.side_effect = lambda: sum(self.waits)

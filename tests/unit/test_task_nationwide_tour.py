@@ -54,6 +54,31 @@ class TourTests(TestCase):
         self.assertEqual(self.play({}, hit=COMMON_HOME).status, S.RECOVERABLE)
         self.assertFalse(self.taps)
 
+    @patch('maaura.tasks.nationwide_tour.runner.time')
+    def test_swallowed_home_entry_retries_once(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .15
+        plugin = Plugin()
+        engine = Mock(perf=PerfCounter())
+        engine.capture.side_effect = lambda **kw: {} if timer.monotonic() < 9 else BUSY
+        icon = MatchResult(s.TOUR_HOME_ENTRY.screen_id, 1, (311, 1065, 39, 49), 1, False)
+
+        def match(frame, specs, *, redline_specs):
+            self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+            if frame is BUSY:
+                return None
+            if specs == (COMMON_HOME,):
+                return COMMON_HOME
+            self.assertEqual(specs, (s.TOUR_HOME_ENTRY,))
+            return icon
+
+        engine.match.side_effect = match
+        engine.ocr_roi.side_effect = lambda f, r, only_rec: (OcrItem(f[r], .99, r),) if r in f else ()
+        taps = []
+        engine.tap.side_effect = lambda x, y, **kw: taps.append((timer.monotonic(), x, y, kw['asserted_screen']))
+        ctx = TaskContext(plugin.id, plugin.default_settings() | {'enabled': True}, engine, Navigator(engine), None)
+        self.assertEqual(plugin.run(ctx).status, S.WAITING)
+        self.assertEqual(taps, [(0, 330, 1089, COMMON_HOME.screen_id), (4.05, 330, 1089, COMMON_HOME.screen_id)])
+
     def test_unknown_entry(self):
         result = self.play({})
         self.assertEqual((result.status, result.reason), (S.RECOVERABLE, '缺少巡演目录上下文'))

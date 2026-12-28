@@ -47,17 +47,24 @@ class Tour:
 
     def observe(self, expected=None, detail=None, *, timeout_s=25.0):
         # 实测进巡演的连接与漫画加载耗时 7～15 秒，旧的 6 秒上限会误判超时。
-        deadline = time.monotonic() + timeout_s
+        start = time.monotonic()
+        deadline = start + timeout_s
+        retry_entry = expected == s.HUB and self.page == 'home' and not self.started
         while time.monotonic() < deadline:
             hit = self.capture()
-            if not expected and hit and hit.screen_id == COMMON_HOME.screen_id:
+            if (hit and hit.screen_id == COMMON_HOME.screen_id
+                    and (not expected or (retry_entry and time.monotonic() - start >= 4.0))):
                 icon = self.engine.match(self.frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
-                if not icon:
-                    raise Stop('未核实主页巡演入口', Status.RECOVERABLE)
-                if icon.is_redline:
+                if icon and icon.is_redline:
                     raise Stop(icon.screen_id, Status.BLOCKED_REDLINE)
-                self.page, self.entry = 'home', icon.matched_roi
-                return
+                if icon and icon.screen_id == s.TOUR_HOME_ENTRY.screen_id:
+                    self.page, self.entry = 'home', icon.matched_roi
+                    if not expected:
+                        return
+                    self.tap(self.entry)
+                    retry_entry = False
+                elif not expected:
+                    raise Stop('未核实主页巡演入口', Status.RECOVERABLE)
             self.page = self.read(s.HEADER)
             if expected == s.MAP and not self.page:
                 self.page = self.read(s.MAP_HEADER)
