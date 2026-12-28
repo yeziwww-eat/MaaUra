@@ -18,7 +18,7 @@ PLAY = (s.PLAY_DIALOG, '故事播放確認 無語音 取消')
 PLAYER = (None, '拍攝 AUTO')
 MENU = (None, '履歷 跳過')
 REWARD = (None, '領取完畢 獲得 寶石×50 關閉')
-REGIONS = {(450, 1227, 47, 20): ('拍攝',), (515, 1195, 95, 48): ('AUTO',),
+REGIONS = {(520, 1215, 80, 45): ('拍摄',), (450, 1227, 47, 20): ('拍攝',), (515, 1195, 95, 48): ('AUTO',),
            (620, 1125, 65, 32): ('履歷',), (620, 830, 65, 30): ('跳過', '跳調', '跳通'),
            (245, 385, 235, 65): ('領取完畢', '確認播放'), (310, 805, 100, 55): ('關閉',),
            (140, 800, 170, 65): ('取消',), (425, 665, 105, 50): ('無語音',)}
@@ -37,7 +37,10 @@ class StoryTests(unittest.TestCase):
         def capture(*, tag):
             self.page, self.text = next(queue)
             self.engine.perf.captures += 1
-            return np.full((1280, 720, 3), 150 if '灰' in self.text else 255, np.uint8)
+            frame = np.full((1280, 720, 3), 150 if '灰' in self.text else 255, np.uint8)
+            if '拍摄' in self.text:
+                frame[1208:1241:15, 622:682] = (30, 75, 140)
+            return frame
 
         def match(frame, candidates, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
@@ -65,6 +68,19 @@ class StoryTests(unittest.TestCase):
         ctx = TaskContext('story', self.cfg, self.engine, Navigator(self.engine), None, allow_unverified=allow_unverified)
         with patch('maaura.tasks.story.runner.sleep'):
             return self.plugin.run(ctx)
+
+    def test_cutscene_skip_after_first_skip(self):
+        self.cfg.update(enabled=True, dry_run=False, mute_voice=False)
+        menu = (None, {((585, 740, 130, 430), False): OcrItem('跳過', .8, (620, 950, 60, 30))})
+        result = self.replay(LIST, PLAY, PLAYER, MENU, (None, '拍摄'), menu, REWARD, LIST)
+        self.assertEqual(result.status, Status.SUCCESS)
+        self.assertEqual(self.taps[-4:], [(651, 823), (652, 1224), (650, 965), (360, 832)])
+
+    def test_resume_from_cutscene_player(self):
+        self.cfg.update(enabled=True, dry_run=False)
+        result = self.replay((None, '拍摄'), MENU, REWARD, (s.EPISODES_LIST, '已讀'))
+        self.assertEqual(result.status, Status.SUCCESS)
+        self.assertEqual(self.taps, [(652, 1224), (651, 823), (360, 832)])
 
     def test_dry_run(self):
         result = self.replay((s.STORY_CATEGORIES, ''), (s.MAIN_PARTS, ''), (s.MAIN_CHAPTERS, ''), LIST, PLAY)

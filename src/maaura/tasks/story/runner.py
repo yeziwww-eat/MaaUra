@@ -24,22 +24,39 @@ def _has(ctx, frame, roi, *labels, threshold=.9, exact=False):
     return False
 
 
+def _is_cutscene_player(ctx, frame):
+    b, g, r = frame[1190:1258, 618:686, :3].transpose(2, 0, 1)
+    return (((b > 220) & (g > 220) & (r > 220)).mean() > .50 and
+            ((r > 110) & (g < 95) & (b < 55)).mean() > .03 and
+            _has(ctx, frame, (520, 1215, 80, 45), '拍攝', '拍摄', threshold=.85))
+
+
 def _player(ctx, frame, phase):
-    if phase == 'playing':
-        if _has(ctx, frame, (450, 1227, 47, 20), '拍攝') and _has(ctx, frame, (515, 1195, 95, 48), 'AUTO'):
-            return (646, 1224), 'skip'
-    elif phase == 'skip':
+    if phase == 'skip':
         if (_has(ctx, frame, (620, 1125, 65, 32), '履歷') and
                 _has(ctx, frame, (620, 830, 65, 30), '跳過', '跳通', '跳調', threshold=.65)):
             return (651, 823), 'reward'
-    elif phase == 'reward':
-        if (_has(ctx, frame, _TITLE, '領取完畢', exact=True) and
-                _has(ctx, frame, (310, 805, 100, 55), '關閉', exact=True)):
+        items = ctx.engine.ocr_roi(frame, (585, 740, 130, 430), only_rec=False)
+        text = ''.join(''.join(i.text.split()) for i in items)
+        if check_spend_guard(text).blocked or re.search('消耗|[購购][買买]|花[費费]|[兌兑][換换]', text):
+            return Status.BLOCKED_REDLINE, '跳过菜单存在消费风险'
+        hits = [i.box for i in items if i.score >= .65 and re.search('跳[過过通調]', i.text)]
+        if len(hits) == 1:
+            x, y, w, h = hits[0]
+            if 585 <= x < x+w <= 715 and 740 <= y < y+h <= 1170:
+                return (x+w//2, y+h//2), 'reward'
+    player = phase in ('playing', 'reward', 'start')
+    if player or phase == 'ex_reward':
+        if _has(ctx, frame, _TITLE, '領取完畢', exact=True) and _has(ctx, frame, (310, 805, 100, 55), '關閉', exact=True):
             return (360, 832), 'continue'
-    elif phase == 'continue':
-        if (_has(ctx, frame, _TITLE, '確認播放', exact=True) and
-                _has(ctx, frame, (140, 800, 170, 65), '取消', exact=True)):
+    if player or phase == 'continue':
+        if _has(ctx, frame, _TITLE, '確認播放', exact=True) and _has(ctx, frame, (140, 800, 170, 65), '取消', exact=True):
             return (225, 832), 'return'
+    if player:
+        if _has(ctx, frame, (450, 1227, 47, 20), '拍攝') and _has(ctx, frame, (515, 1195, 95, 48), 'AUTO'):
+            return (646 if phase == 'playing' else 652, 1224), 'skip'
+        if _is_cutscene_player(ctx, frame):
+            return (652, 1224), 'skip'
     return None, phase
 
 
@@ -178,7 +195,7 @@ def _ex(ctx, frame, phase, cfg, race, payload):
             payload.update(actual_rank=1, required_rank=race['required_rank'])
             return btn, 'ex_reward'
     if phase == 'ex_reward':
-        pos, _ = _player(ctx, frame, 'reward')
+        pos, _ = _player(ctx, frame, phase)
         return pos, 'return' if pos else phase
     if read(s.EX_TITLE, only_rec=phase == 'ex_live') not in ('競賽結果', '競賽結算'):
         return None, phase
@@ -211,8 +228,6 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
     if check_spend_guard(text).blocked or re.search('解放道具|[鑰钥]匙|购买|消耗|解[鎖锁]确认', text) or (
             not listing and re.search('解[鎖锁]', text)):
         return Status.BLOCKED_REDLINE, '禁止付费或道具解锁'
-    if phase == 'continue' and not listing:
-        return _player(ctx, frame, phase)
     if phase in ('start', 'category', 'parts', 'chapters'):
         if sid == COMMON_HOME.screen_id:
             return _button(read((0, 1190, 720, 90)), ('故事', '劇情', '剧情'), home=True), 'category'
@@ -224,7 +239,7 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
             return (561, 461), 'list'
 
     if listing and phase in ('start', 'list', 'character', 'continue', 'return'):
-        count = len(dispatched)
+        count = len(dispatched) + ('resumed' in payload)
         if count >= cfg['max_episodes']:
             return Status.SUCCESS, f'已领取 {count} 话'
         if not items:
@@ -246,10 +261,13 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
                 return (477, 690), 'ready'
             return None, phase
         return (518, 834), 'playing'
-    if not sid:
+    if not sid and not (phase == 'start' and cfg['dry_run']):
         if not character and (phase == 'play' or phase.startswith('ex_')):
             return _ex(ctx, frame, phase, cfg, race, payload)
-        return _player(ctx, frame, phase)
+        pos, target = _player(ctx, frame, phase)
+        if phase == 'start' and pos:
+            payload['resumed'] = True
+        return pos, target
     return None, phase
 
 
@@ -309,7 +327,7 @@ def run_story(ctx):
         if pos:
             ctx.check_cancelled()
             ctx.engine.tap(*pos, asserted_screen=sid or f'story.{phase}',
-                           allow_danger_band=sid == COMMON_HOME.screen_id or phase == 'playing' or
+                           allow_danger_band=sid == COMMON_HOME.screen_id or target == 'skip' or phase == 'skip' or
                            target == 'ex_select' or phase in ('ex_result', 'ex_paddock', 'ex_start', 'ex_finish', 'ex_live'))
             ctx.navigator.record_step()
             if target == 'cancelled':
@@ -321,7 +339,7 @@ def run_story(ctx):
             elif target == 'ex_select':
                 dispatched.pop()
             # 首次练习赛没有观看结果按钮，3200 米全程播放超过三分钟。
-            budget = {'play': 25, 'playing': 20, 'ex_live': 330, 'ex_start': 35}
+            budget = {'play': 25, 'playing': 20, 'reward': 25, 'ex_live': 330, 'ex_start': 35}
             phase, deadline = target, monotonic() + budget.get(target, 15)
         elif target == 'ex_decide' and phase != target:
             phase, deadline = target, monotonic() + 15
