@@ -171,7 +171,7 @@ class TestTrain(TestCase):
 
     def test_scenario_catalog(self):
         plugin = TrainPlugin()
-        self.assertIs(TrainPlugin.verified, False)
+        self.assertIs(TrainPlugin.verified, True)
         self.assertEqual(plugin.tier, TaskTier.STANDARD)
         self.assertEqual(plugin.recovery_mode, RecoveryMode.SESSION_REENTER)
         self.assertEqual([spec.id for spec in SCENARIOS], FIXED_IDS)
@@ -252,8 +252,12 @@ class TestTrain(TestCase):
 
     def test_hall_read_only_and_authorization(self):
         cap, _, grid, *_ = self.hall_frames()
-        for options in ({}, {'enabled': True, 'dry_run': False}, {'dry_run': False, 'allow_unverified': True}):
+        for options in ({}, {'enabled': True, 'dry_run': True}, {'dry_run': False, 'allow_unverified': True}):
             self.assertEqual(self.play(cap, hall_limit_policy='auto', **options).status, Status.SKIPPED)
+            self.assertFalse(self.engine.clicks)
+        with patch.object(TrainPlugin, 'verified', False):
+            result = self.play(cap, enabled=True, dry_run=False, hall_limit_policy='auto')
+            self.assertEqual(result.status, Status.SKIPPED)
             self.assertFalse(self.engine.clicks)
         self.assertEqual(self.play(grid, hall_limit_policy='auto').payload['hall_target'], (33002, 357, 256))
         self.assertFalse(self.engine.clicks)
@@ -396,13 +400,16 @@ class TestTrain(TestCase):
 
     def test_missing_tp_and_unverified(self):
         self.assertIsInstance(TrainPlugin(), TaskPlugin)
-        self.assertIs(TrainPlugin.verified, False)
-        for tp in (None, 14, 50):
+        self.assertIs(TrainPlugin.verified, True)
+        for tp in (None, 14):
             r = self.play(FINAL, tp=tp, enabled=True, dry_run=False)
             self.assertEqual(r.status, Status.SKIPPED)
             self.assertFalse(self.engine.clicks)
-            if tp != 50:
-                self.assertIsNotNone(r.next_run)
+            self.assertIsNotNone(r.next_run)
+        with patch.object(TrainPlugin, 'verified', False):
+            r = self.play(FINAL, tp=50, enabled=True, dry_run=False)
+            self.assertEqual(r.status, Status.SKIPPED)
+            self.assertFalse(self.engine.clicks)
 
     def test_confirm_once(self):
         with patch('maaura.tasks.train.runner.TrainPlugin', wraps=TrainPlugin, verified=True):
@@ -657,7 +664,7 @@ class TestTrain(TestCase):
         end = [item('前往主頁面', 170, 1168), item('再次培育', 510, 1168)]
         r = self.play(s.TRAIN_RANK, factor, confirm, details, reward, end, COMMON_HOME)
         self.assertEqual((r.status, r.spent_tp, r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 0, 0))
-        self.assertIs(TrainPlugin.verified, False)
+        self.assertIs(TrainPlugin.verified, True)
         self.assertEqual(self.engine.clicks, [(362, 1175), (512, 1178), (527, 783), (360, 1178),
                                               (360, 1178), (180, 1178)])
         for danger in (COMMON_REFILL_PANEL, [*reward, item('消耗', 300, 600)]):

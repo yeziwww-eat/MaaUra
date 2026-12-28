@@ -8,7 +8,7 @@ class TrainPlugin:
     help_text = '支持全部 11 个固定剧本，latest 自动选择最新剧本（含后续新增）。默认演练拦截扣 TP，含结算、买技能与 340 上限防护。'
     tier = TaskTier.STANDARD
     recovery_mode = RecoveryMode.SESSION_REENTER
-    verified = False
+    verified = True
     risk_level = RiskLevel.FREE_ENERGY
 
     def default_settings(self):
