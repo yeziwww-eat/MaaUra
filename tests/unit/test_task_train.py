@@ -572,6 +572,25 @@ class TestTrain(TestCase):
         self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (488, 1172), (360, 640),
                                              (362, 1175), (360, 1170)])
 
+    def test_end_detail_afterimage_does_not_skip_awakening(self):
+        stale = [item('培育結束確認', 20, 12), item('詳情', 580, 90)]
+        awaken = (s.TRAIN_AWAKEN, 400, 610)
+        animation = [item('技能進化！', 45, 837), item('TAP', 315, 1182)]
+        with patch('maaura.tasks.train.skill_buy.sleep'), patch('maaura.tasks.train.runner.sleep'):
+            r = self.play(s.TRAIN_END, '結束', stale, awaken, awaken, animation,
+                          s.TRAIN_RANK, COMMON_HOME, buy_skills=False)
+        self.assertEqual(r.status, Status.SUCCESS)
+        self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (70, 610), (520, 1175),
+                                             (360, 640), (362, 1175)])
+
+    def test_resume_awakening_without_tp(self):
+        awaken = (s.TRAIN_AWAKEN, 400, 610)
+        evo = (s.TRAIN_EVO, 550)
+        with patch('maaura.tasks.train.skill_buy.sleep'), patch('maaura.tasks.train.runner.sleep'):
+            r = self.play(awaken, awaken, awaken, evo, evo, s.TRAIN_RANK, COMMON_HOME, tp=0, dry_run=False)
+        self.assertEqual((r.status, r.spent_tp, r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 0, 0))
+        self.assertEqual(self.engine.clicks, [(70, 610), (520, 1175), (70, 550), (520, 1175), (362, 1175)])
+
     def test_resume_two_evolutions_with_local_tap_only(self):
         title = (item('技能進化！', 45, 837),)
         animation = {0: [], (45, 270, 630, 650): title, (45, 300, 630, 665): title,

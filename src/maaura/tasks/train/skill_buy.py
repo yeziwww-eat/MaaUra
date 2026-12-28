@@ -244,7 +244,7 @@ def resolve_evolutions(ctx):
             text, items = s.settlement(ctx, frame)
             if s.is_grade(items):
                 return frame, None
-            if any(t in text for t in ('因子获得', '获得此因子', '報酬', '詳情', '前往主頁面', '历代', '获得宝石')):
+            if any(t in text for t in ('因子获得', '获得此因子', '報酬', '赛馬娘詳情', '前往主頁面', '历代', '获得宝石')):
                 return frame, None
             if _is_evo_animation(ctx, frame, items):
                 if taps < 4 and step - last_tap_step >= 3:

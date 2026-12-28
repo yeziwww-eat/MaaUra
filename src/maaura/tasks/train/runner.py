@@ -115,6 +115,7 @@ def _settle(ctx, spec, frame=None):
         s.tap(ctx, spec, (510, 1100))
         s.wait(ctx, word='結束', roi=(405, 730, 230, 110))
         s.tap(ctx, 'train.end_dialog', (527, 783))
+    if spec in (s.TRAIN_END, s.TRAIN_AWAKEN, s.TRAIN_EVO):
         frame, spec = resolve_evolutions(ctx)
     score = None
     sent = set()
@@ -406,7 +407,8 @@ def _next_label(spec, seen, header, footer):
 
 
 def _start(ctx, payload):
-    expected = (s.TRAIN_PANEL, s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_RANK, s.TRAIN_MODE, COMMON_HOME)
+    settlement = (s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_AWAKEN, s.TRAIN_EVO, s.TRAIN_RANK)
+    expected = (s.TRAIN_PANEL, *settlement, s.TRAIN_MODE, COMMON_HOME)
     seen = set()
     carousel = _Carousel()
     confirm_ready_at = None
@@ -416,7 +418,7 @@ def _start(ctx, payload):
         frame, spec = s.observe(ctx, expected)
         if spec == s.TRAIN_PANEL:
             return _panel(ctx, frame)
-        if spec in (s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_RANK):
+        if spec in settlement:
             return _settle(ctx, spec, frame)
         previous, prev_frame = prev_frame, frame
         if previous is not None and monotonic() - last_action < .8 and frame_diff_score(previous, frame) < .012:
