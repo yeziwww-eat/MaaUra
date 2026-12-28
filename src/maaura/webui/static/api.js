@@ -41,7 +41,7 @@ window.MaaApi = (() => {
       source.onerror = event => event.data ? error(JSON.parse(event.data).error) : connected(false);
       source.addEventListener('log', event => log(JSON.parse(event.data)));
       for (const name of ['snapshot', 'started', 'finished', 'state_changed', 'degraded', 'degraded_cleared',
-                          'maintenance', 'maintenance_cleared']) {
+                          'maintenance', 'maintenance_cleared', 'daily_reset_completed']) {
         source.addEventListener(name, () => refresh());
       }
       return source;

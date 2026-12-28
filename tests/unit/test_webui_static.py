@@ -48,7 +48,7 @@ class WebUIStaticTests(unittest.TestCase):
         for path in ('/reset', '/api/scheduler/cancel', '/api/scheduler/degraded/clear', '/api/ledger/calibrate',
                      '/api/alerts/dismiss', '/api/logs', '/api/ledger/stats?period=', '/api/ledger/reveal'):
             self.assertIn(path, api)
-        for event in ('snapshot', 'started', 'finished', 'state_changed', "'log'"):
+        for event in ('snapshot', 'started', 'finished', 'state_changed', 'daily_reset_completed', "'log'"):
             self.assertIn(event, api)
         app = (STATIC / 'app.js').read_text(encoding='utf-8')
         self.assertNotIn('onBeforeUnmount', app)
@@ -67,6 +67,33 @@ class WebUIStaticTests(unittest.TestCase):
         for token in ('el-drawer', 'el-table', '保存并运行', '紧急停止', '校准 TP/RP', '解除降级', '已知晓',
                       '看看现在', '开发者视图', '简化账本开箱动效', '今日运行概览'):
             self.assertIn(token, html)
+
+    def test_desktop_breakpoints(self):
+        css = (STATIC / 'style.css').read_text(encoding='utf-8')
+        self.assertIn('html, body { overflow-x: hidden;', css)
+        for width in (1280, 1080, 820):
+            self.assertIn(f'@media (max-width: {width}px)', css)
+        rail, compact = css.split('@media (max-width: 1280px)')[1].split('@media (max-width: 1080px)')
+        self.assertIn('.log-rail { position: static;', rail)
+        compact = compact.split('@media (max-width: 820px)')[0]
+        for rule in ('#app { grid-template-columns: 176px minmax(0, 1fr)',
+                     '.grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr))',
+                     '.task-row { grid-template-columns: 40px minmax(0, 1fr) auto'):
+            self.assertIn(rule, compact)
+
+    def test_wake_sync_lifecycle(self):
+        app = (STATIC / 'app.js').read_text(encoding='utf-8')
+        mounted, cleanup = app.split('mounted() {')[1].split('beforeUnmount() {')
+        cleanup = cleanup.split('methods:')[0]
+        for target, event in (('document', 'visibilitychange'), ('window', 'focus')):
+            self.assertIn(f"{target}.addEventListener('{event}', this._onWake)", mounted)
+            self.assertIn(f"{target}.removeEventListener('{event}', this._onWake)", cleanup)
+        self.assertIn('this._syncTimer = setInterval(this._onWake, 60000)', mounted)
+        self.assertIn('clearInterval(this._syncTimer)', cleanup)
+        wake = mounted.split('this._onWake = () => {')[1].split('};')[0]
+        for token in ("document.visibilityState === 'hidden'", '< 2000', 'this.nowTick = Date.now()', 'this.refresh()'):
+            self.assertIn(token, wake)
+        self.assertRegex(app, r'connect\(online\)[^}]*if \(online\)[^}]*this\.refresh\(\)')
 
     def test_system_settings(self):
         html, api, app = [(STATIC / name).read_text(encoding='utf-8') for name in ('index.html', 'api.js', 'app.js')]

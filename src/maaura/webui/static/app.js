@@ -191,6 +191,14 @@ Vue.createApp({
     MaaApi.fetchNotify().then(cfg => { this.notify = cfg; }).catch(e => ElMessage.error(e.message));
     this.refresh();
     this._timer = setInterval(() => { this.nowTick = Date.now(); }, 30000);
+    let lastWake = 0;
+    this._onWake = () => {
+      if (document.visibilityState === 'hidden' || Date.now() - lastWake < 2000) return;
+      lastWake = this.nowTick = Date.now(); this.refresh();
+    };
+    document.addEventListener('visibilitychange', this._onWake);
+    window.addEventListener('focus', this._onWake);
+    this._syncTimer = setInterval(this._onWake, 60000);
     this._events = MaaApi.connectEvents(this.refresh, this.connect, entry => {
       this.logs.push(entry);
       if (this.logs.length > 200) this.logs.shift();
@@ -198,7 +206,9 @@ Vue.createApp({
   },
   beforeUnmount() {
     this.leaveLedger();
-    clearInterval(this._timer);
+    clearInterval(this._timer); clearInterval(this._syncTimer);
+    document.removeEventListener('visibilitychange', this._onWake);
+    window.removeEventListener('focus', this._onWake);
     this._events?.close();
   },
   methods: {
@@ -327,7 +337,7 @@ Vue.createApp({
       return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     },
     relTime(ts) { return ts ? formatDuration(Date.parse(ts) - this.nowTick) : '未排期'; },
-    connect(online) { this.online = online; if (online) this.logs = []; },
+    connect(online) { this.online = online; if (online) { this.logs = []; this.refresh(); } },
     scroll() {
       this.$nextTick(() => {
         const box = this.$refs.terminal;
