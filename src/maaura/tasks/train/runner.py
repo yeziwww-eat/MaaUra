@@ -173,8 +173,11 @@ def _result_action(spec, text, items):
     if '确定要再次获得' in text or ('tp' in text and any(t in text for t in ('消耗', '使用', '花费'))):
         raise s.Review('疑似再次获得因子，停止结算')
     if '确定要获得此因子' in text:
-        if '消耗' not in text and '再次获得此因子' not in text:
-            if '确认获得因子' in text and '确定後将無法再次获得因子' in text:
+        if not any(t in text for t in ('消耗', '再次获得此因子', 'tp')):
+            if '确认获得因子' in text:
+                if not (any(i.score >= .9 and i.text == '確認獲得因子' and 0 <= i.box[1] < 120 for i in items)
+                        and any(i.box[1] >= 1000 and re.search('确定[後后]将[無无]法再次', normalize_for_match(i.text)) for i in items)):
+                    return None
                 btns = [i for i in items if i.score >= .9 and i.text == '確定'
                         and 440 <= i.box[0] < 550 and 1140 <= i.box[1] < 1200]
                 # 淡入时正文先出现，空候选等下一帧，重复候选仍由 _button 拒绝。

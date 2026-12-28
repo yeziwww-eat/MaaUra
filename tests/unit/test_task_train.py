@@ -677,6 +677,15 @@ class TestTrain(TestCase):
         self.assertEqual(self.play(s.TRAIN_RANK, dialog, dialog, stale, COMMON_HOME).status, Status.SUCCESS)
         self.assertEqual(self.engine.clicks, [(362, 1175), (488, 1170)])
 
+    def test_factor_warning_ocr_omission(self):
+        body = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050)]
+        for warning in ('確定後将無法再次得因子', '确定后将无法再次获得因子'):
+            live = [*body, item(warning, 236, 1095), OcrItem('確定', .985, (478, 1161, 78, 40))]
+            self.assertEqual((self.play(live, COMMON_HOME).status, self.engine.clicks), (Status.SUCCESS, [(517, 1181)]))
+            for risk in ('再次獲得此因子', '消耗', 'TP'):
+                self.assertEqual(self.play([*live, item(risk)]).status, Status.NEEDS_REVIEW)
+                self.assertEqual(self.engine.clicks, [])
+
     def test_resume_factor_fade_and_duplicate(self):
         body = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050),
                 item('確定後將無法再次獲得因子', 236, 1095)]
