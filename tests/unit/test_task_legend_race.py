@@ -23,6 +23,7 @@ class LegendRaceTests(unittest.TestCase):
         self.engine = Mock(perf=PerfCounter())
         self.select = self.enterContext(patch('maaura.tasks.legend_race.runner.select_best_runner',
                                              return_value=SelectionOutcome(SelectorStatus.SELECTED, None)))
+        self.watch = np.zeros((1280, 720, 3), np.uint8)
         self.engine.match.side_effect = self.match
         self.engine.ocr_roi_text.return_value = '剩餘 1/1'
         self.engine.ocr_roi.side_effect = [
@@ -37,14 +38,14 @@ class LegendRaceTests(unittest.TestCase):
         if candidates == (DAILY_CARD,) and frame not in redline_specs:
             self.assertIs(frame, LEGEND_RACE_HUB)
             return self.card
-        if frame in ('resume', 'watch'):
+        if frame is self.watch or frame in ('resume', 'watch'):
             return None
         self.assertIn(frame, (*redline_specs, *candidates))
         return MatchResult(frame.screen_id, 1, frame.anchors[0].roi, 1, frame.is_redline)
 
     def play(self, *pages, **settings):
         self.ctx.settings.update(settings)
-        self.engine.capture.side_effect = pages
+        self.engine.capture.side_effect = (self.watch if isinstance(p, str) and p == 'watch' else p for p in pages)
         with patch('maaura.tasks.legend_race.runner.now_local', return_value=datetime(2026, 12, 26, 12)):
             result = self.plugin.run(self.ctx)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
@@ -80,13 +81,46 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual([c.args for c in calls], [(505, 1003), (518, 834), (360, 1170), (361, 1182)])
         self.assertEqual(calls[1].kwargs['asserted_screen'], 'legend_race.resume')
 
+    def test_resume_recheck_rejected(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        for title in ('繼續競賽', '取消繼續競賽'):
+            with self.subTest(title=title), patch('maaura.tasks.legend_race.runner.time.sleep'):
+                self.engine.ocr_roi_text.return_value = title
+                reads = [(OcrItem('繼續', s, (475, 810, 80, 40)),) for s in (.8688, .899)]
+                self.engine.ocr_roi.side_effect = [*reads, ()] if title == '繼續競賽' else [()]
+                result = self.play('resume', COMMON_REFILL_PANEL, enabled=True, dry_run=False)
+                self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
+                self.engine.tap.assert_not_called()
+
+    @patch('maaura.tasks.legend_race.runner.time.sleep')
+    def test_resume_recheck_direct_paddock(self, sleep):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        self.watch[1145:1200, 380:550] = (50, 214, 154)
+        title = '天皇賞（春）HARD'
+        roi = (377, 797, 282, 74)
+        self.engine.ocr_roi.side_effect = [
+            (OcrItem('繼續', .8688, (475, 810, 80, 40)),), (OcrItem('繼續', .9722, roi),),
+            (OcrItem('前往競賽', .96, (380, 1148, 170, 55)),), (OcrItem('觀看結果', .96, (175, 1148, 155, 55)),),
+            (OcrItem('返回', .96, (32, 1150, 90, 50)),), (OcrItem(title, .96, (170, 20, 380, 50)),),
+            (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
+        self.engine.ocr_roi_text.side_effect = ['繼續競賽', title, '', '恭喜獲勝！', '勝利報酬', '參賽報酬',
+                                                '繼續', '0/1', '0/1']
+        result = self.play('resume', 'watch', 'watch', 'watch', LEGEND_CHALLENGE_HUB, enabled=True, dry_run=False)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertTrue(result.payload['resumed_win'])
+        self.assertNotIn('item_confirmed', result.payload)
+        self.assertEqual([(c.args, c.kwargs) for c in self.engine.ocr_roi.call_args_list[:2]],
+                         [(('resume', roi), {'only_rec': mode}) for mode in (False, True)])
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list],
+                         [(518, 834), (464, 1174), (515, 1177), (360, 1178)])
+
     def test_resume_lineup(self):
         self.ctx = replace(self.ctx, allow_unverified=True)
         button = (OcrItem('參賽！', .975, (313, 1152, 85, 36)),)
         self.engine.ocr_roi.side_effect = [(OcrItem('繼續', .99, (475, 810, 80, 40)),), button, button,
             (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
         title = '東京優駿（日本打比）HARD'
-        self.engine.ocr_roi_text.side_effect = ['繼續競賽', '[', title, '', title, '自主訓練賽馬娘', '', '',
+        self.engine.ocr_roi_text.side_effect = ['繼續競賽', '[', title, '', title, '自主訓練賽馬娘', '', '', '',
             '新的獎盃已置於獎盃室', '傳奇競賽VS勝利獎券', '關閉', '恭喜獲勝！', '勝利報酬', '梦赛報酬',
             '繼續', '每日傳奇競賽', '返回', '剩餘 0/1', '0 / 1']
         with patch('maaura.tasks.legend_race.runner.time.sleep'):

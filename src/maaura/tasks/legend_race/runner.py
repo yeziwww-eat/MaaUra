@@ -226,15 +226,18 @@ def _result(text, name, failed, payload):
 def _is_resume_dialog(ctx, frame):
     title = ctx.engine.ocr_roi_text(frame, RESUME_TITLE_ROI, only_rec=True) or ''
     _guard(ctx, title)
-    if '继续竞赛' not in _label(title):
+    if _label(title) != '继续竞赛':
         return None
-    buttons = ctx.engine.ocr_roi(frame, RESUME_BTN_ROI, only_rec=False)
-    _guard(ctx, ' '.join(i.text for i in buttons))
-    hits = [i for i in buttons if _label(i.text) == '继续']
-    if len(hits) != 1 or hits[0].score < .9:
-        return None
-    _locate(hits, RESUME_BTN_ROI, ('继续',))
-    return MatchResult('legend_race.resume', hits[0].score, RESUME_BTN_ROI, 1, False)
+    # 绿底白字检测仅得 0.8688；只允许唯一同文按钮在原框单行复核。
+    for only_rec in (False, True):
+        buttons = ctx.engine.ocr_roi(frame, RESUME_BTN_ROI, only_rec=only_rec)
+        _guard(ctx, ' '.join(i.text for i in buttons))
+        if len(buttons) != 1 or _label(buttons[0].text) != '继续':
+            return None
+        if buttons[0].score >= .9:
+            _locate(buttons, RESUME_BTN_ROI, ('继续',))
+            return MatchResult('legend_race.resume', buttons[0].score, RESUME_BTN_ROI, 1, False)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,7 +360,8 @@ def _settlement(ctx, frame, stage, playback):
         title = read((135, 25, 510, 36))
         won = title.startswith('恭喜獲勝')
         if not won and not _LOSS.search(title):
-            if 'item_confirmed' not in playback or (stage == 'race' and _paddock(ctx, frame, playback)):
+            if ('item_confirmed' not in playback and 'resumed_race' not in playback) or (
+                    stage == 'race' and _paddock(ctx, frame, playback)):
                 return stage
             return _return_from_opponent(ctx, read, stage, playback)
         # 下沿的背景字会被识别成第三个按钮，且拉低「繼續」的置信度。
@@ -424,7 +428,7 @@ def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='legend_race')
         expected = (LEGEND_LIST, COMMON_HOME) if stage in ('defeat', 'reward', 'returning') else targets
-        if stage == 'reward' and 'item_confirmed' in playback:
+        if stage == 'reward' and ('item_confirmed' in playback or 'resumed_race' in playback):
             expected += (LEGEND_CHALLENGE_HUB,)
         hit = _hub_match(ctx, frame, DATE_CHANGED, *expected)
         if hit and hit.screen_id == DATE_CHANGED.screen_id:
@@ -446,6 +450,11 @@ def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool
             if allow_item_confirm and 'item_confirmed' not in playback and _item_confirm(ctx, frame):
                 playback.update(item_confirmed=True, lineup=True)
                 stage = 'race'
+                started = time.perf_counter()
+                continue
+            if 'resumed_race' in playback and _paddock(ctx, frame, playback):
+                stage = 'race'
+                playback.setdefault('lineup', True)
                 started = time.perf_counter()
                 continue
             # 限于演出底部，避免把尚未消失的存档「繼續」再次点击。
