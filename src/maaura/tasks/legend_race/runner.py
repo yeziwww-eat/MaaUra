@@ -330,7 +330,7 @@ def _paddock(ctx, frame, playback):
     if not (green > 185 and green - blue > 100 and green - red > 30):
         return False
     anchors = (((380, 1148, 170, 55), '前往競賽'), ((175, 1148, 155, 55), '觀看結果'),
-               ((32, 1150, 90, 50), '返回'), ((195, 27, 360, 36), r'[\u4e00-\u9fff（）() ]{2,30}HARD'))
+               ((32, 1150, 90, 50), '返回'), ((170, 20, 380, 50), r'[\u4e00-\u9fff（）() ]{2,30}HARD'))
     for roi, pattern in anchors:
         items = ctx.engine.ocr_roi(frame, roi, only_rec=True)
         _guard(ctx, ' '.join(i.text for i in items))

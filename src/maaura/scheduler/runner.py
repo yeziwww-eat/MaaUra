@@ -290,6 +290,8 @@ class SchedulerRunner:
         return False
 
     def _isolate(self, plugin, ctx, now, cancel):
+        if plugin.risk_level == RiskLevel.READ_ONLY and get_plugin_tier(plugin) == TaskTier.CORE_SAFE:
+            return None
         terminal = (TaskStatus.BLOCKED_REDLINE, TaskStatus.MAINTENANCE, TaskStatus.APP_UPDATE_REQUIRED)
         try:
             if self._at_home(ctx.engine):

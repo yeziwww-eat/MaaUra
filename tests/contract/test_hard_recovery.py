@@ -8,7 +8,7 @@ from maaura.core.clock import game_day_key
 from maaura.core.device import JobTimeoutError
 from maaura.runtime import HardRecoveryResult, ResourceLedger, TaskContext, perform_hard_recovery
 from maaura.scheduler import SchedulerRunner, SchedulerStore, pick_next_due_task
-from maaura.tasks._base import RecoveryMode, RiskLevel, TaskResult, TaskStatus as S
+from maaura.tasks._base import RecoveryMode, RiskLevel, TaskResult, TaskStatus as S, TaskTier
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
 from maaura.vision.redline import RedlineViolationError
 from tests.contract.test_scheduler_contract import DummyPlugin
@@ -42,6 +42,7 @@ class RecoveryContract(TestCase):
         return perform_hard_recovery(*args, **kwargs, sleep_fn=self.waits.append, monotonic_fn=lambda: sum(self.waits))
 
     def test_isolation_restarts_before_next_task(self):
+        self.safe.tier = TaskTier.STANDARD
         self.p.run.return_value = TaskResult(S.NEEDS_REVIEW)
         self.engine.match.return_value = None
 
@@ -62,11 +63,24 @@ class RecoveryContract(TestCase):
         self.assertEqual(cfg.task_states[self.safe.id].consecutive_failures, 0)
 
     def test_isolation_already_at_home(self):
+        self.safe.tier = TaskTier.STANDARD
         self.p.run.return_value = TaskResult(S.NEEDS_REVIEW)
         self.assertEqual(self.runner.tick_once().status, S.NEEDS_REVIEW)
         self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
         self.engine.capture.assert_called_once_with(tag='scheduler.isolation')
         self.safe.run.assert_called_once()
+        self.recover.assert_not_called()
+
+    def test_baseline_recovers_directly_and_clears_isolation(self):
+        self.safe.tier = TaskTier.CORE_SAFE
+        self.engine.match.return_value = None
+        self.p.run.side_effect = [TaskResult(S.NEEDS_REVIEW), TaskResult(S.SUCCESS)]
+        self.assertEqual(self.runner.run_task_now(self.p.id).status, S.NEEDS_REVIEW)
+        self.assertEqual(self.runner.run_task_now(self.safe.id).status, S.SUCCESS)
+        self.assertEqual(self.runner.run_task_now(self.p.id).status, S.SUCCESS)
+        self.safe.run.assert_called_once()
+        self.assertEqual(self.p.run.call_count, 2)
+        self.engine.capture.assert_not_called()
         self.recover.assert_not_called()
 
     def test_isolation_baseline(self):
@@ -82,6 +96,7 @@ class RecoveryContract(TestCase):
         self.recover.assert_not_called()
 
     def test_isolation_unconfirmed_then_redline(self):
+        self.safe.tier = TaskTier.STANDARD
         self.p.run.return_value = TaskResult(S.NEEDS_REVIEW)
         self.runner.run_task_now(self.p.id)
         self.engine.match.return_value = None

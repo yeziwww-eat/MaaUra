@@ -436,7 +436,16 @@ class LegendRaceTests(unittest.TestCase):
         for call, screen in zip(calls[3:5], ('paddock', 'paid_lineup')):
             self.assertEqual(call.kwargs, dict(asserted_screen='legend_race.' + screen, allow_danger_band=True))
 
-    def item_race(self, *, selected=None, missing=None, before='1', row='消耗1', pre=False, paddock=False):
+    def test_paddock_spring_title(self):
+        result = self.item_race(pre=True, paddock=True, title='天皇賞（春）HARD')
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertIn((170, 20, 380, 50), [c.args[1] for c in self.engine.ocr_roi.call_args_list])
+        taps = [c for c in self.engine.tap.call_args_list if c.args == (464, 1174)]
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(taps[0].kwargs, dict(asserted_screen='legend_race.paddock', allow_danger_band=True))
+
+    def item_race(self, *, selected=None, missing=None, before='1', row='消耗1', pre=False, paddock=False,
+                  title=None):
         frame = np.full((1280, 720, 3), 250, np.uint8)
         for x, y in ((186, 830), (396, 912)):
             if missing != x:
@@ -446,7 +455,7 @@ class LegendRaceTests(unittest.TestCase):
         self.ctx = replace(self.ctx, allow_unverified=True)
         self.engine.match.side_effect = lambda f, *a, **kw: None if f is frame else self.match(f, *a, **kw)
         prefix = [] if pre else ['1/1']*3
-        transition = ['', '', '', '', '東京優駿（日本打比）HARD', 'EX'] if paddock else []
+        transition = ['', '', '', '', title or '東京優駿（日本打比）HARD', 'EX'] if paddock else []
         tail = ['', '限時特賣開放', '取消', '前往限時特賣', '勝利報酬', '參賽報酬', '繼續', '0/1'] if paddock else ['每日傳奇競賽', '返回']
         self.engine.ocr_roi_text.side_effect = prefix + ['', '選擇道具', '請選擇道具', row,
             '取消', '參賽！', '消耗1', before, '1', '0', '1', *transition, '', '', '',
@@ -457,12 +466,15 @@ class LegendRaceTests(unittest.TestCase):
         if pre:
             start = (LEGEND_CHALLENGE_HUB,)
             items = [(OcrItem('每日傳奇競賽', .99, (430, 988, 150, 30)),), *self.pre_anchors()]
+            if title:
+                items[1] = (OcrItem(title, .96, items[1][0].box),)
         if paddock:
             frame[1145:1200, 380:550] = (50, 214, 154)
             items.extend((OcrItem(text, .96, roi),) for text, roi in (
                 ('前往競賽', (380, 1148, 170, 55)), ('觀看結果', (175, 1148, 155, 55)),
-                ('返回', (32, 1150, 90, 50)), ('東京優駿（日本打比)HARD', (195, 27, 360, 36)),
-                ('參賽！', (313, 1152, 85, 36))))
+                ('返回', (32, 1150, 90, 50))))
+            items.append((OcrItem(title or '東京優駿（日本打比)HARD', .979 if title else .96, (170, 20, 380, 50)),))
+            items.append((OcrItem('參賽！', .96, (313, 1152, 85, 36)),))
         self.engine.ocr_roi.side_effect = [*items,
             (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
         with patch('maaura.tasks.legend_race.runner.time.sleep'):
