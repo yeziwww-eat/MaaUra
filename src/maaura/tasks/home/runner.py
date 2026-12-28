@@ -117,27 +117,33 @@ def _recover(ctx, frame, *, starting, localized=False):
     return _navigate(ctx, frame, items, text, starting)
 
 
-ICON_CHARS = str.maketrans('後遊戲圖', '后游戏图')
+ICON_CHARS = str.maketrans('後遊戲圖連線錯誤標題畫', '后游戏图连线错误标题画')
+UNSAFE_DIALOG = (*GEM_SPEND_VERBS, '宝石', '购买', '道具', '刪除', '删除', '取消')
 
 
-def _icon_change(ctx, items, text):
-    if any(word in text for word in (*GEM_SPEND_VERBS, '宝石', '购买', '道具', '刪除', '删除', '取消')):
+def _conn_error(ctx, items, text):
+    if any(v in text for v in (*UNSAFE_DIALOG, '维护', '維護', '更新')):
         return None, 'hold'
-    # 通用归一化未覆盖「後、遊戲、圖」，仅在本弹窗兼容繁简混排。
+    return _dialog_action(ctx, items, ('连线错误', 320, 390, 400, 435), ('返回游戏标题画面', '返回标题画面'),
+                          (550, 730), ('返回标题', 310, 790, 410, 875), 'home.conn_error', 'advance')
+
+
+def _dialog_action(ctx, items, title, hints, rows, button, screen, action):
     labels = [OcrItem(normalize_for_match(i.text).translate(ICON_CHARS), i.score, i.box) for i in items]
-    buttons = [i for i in labels if i.text == '确认']
-    if not (_unique(labels, '更换app图示', 340, 315, 380, 345)
-            and any('确认更换后将关闭游戏' in i.text and i.score >= .9 and 825 <= i.box[1] <= 845 for i in labels)
-            and len(buttons) == 1 and _unique(buttons, '确认', 345, 900, 375, 935)):
+    buttons = [i for i in labels if i.text == button[0]]
+    if not (_unique(labels, *title) and len(buttons) == 1 and _unique(buttons, *button)
+            and any(i.score >= .9 and rows[0] <= i.box[1] <= rows[1] and any(h in i.text for h in hints) for i in labels)):
         return None, 'hold'
     x, y, w, h = buttons[0].box
     if not (0 <= x < x+w <= 720 and 0 <= y < y+h <= DANGER_Y_MIN):
         return None, 'hold'
-    ctx.engine.tap(x+w//2, y+h//2, asserted_screen='home.icon_change', allow_danger_band=False)
-    return None, 'icon_change'
+    ctx.engine.tap(x+w//2, y+h//2, asserted_screen=screen, allow_danger_band=False)
+    return None, action
 
 
 def _startup_dialog(ctx, items, text):
+    if '连线错误' in text.translate(ICON_CHARS):
+        return _conn_error(ctx, items, text)
     if (allowed := login_reward_allowed(items, text)) is not None:
         if not allowed:
             return None, 'hold'
@@ -160,7 +166,10 @@ def _startup_dialog(ctx, items, text):
         ctx.engine.tap(201, 1181, asserted_screen='home.gift_box_close', allow_danger_band=True)
         return None, 'advance'
     if '更换app图示' in text.translate(ICON_CHARS) or '确认更换后将关闭游戏' in text.translate(ICON_CHARS):
-        return _icon_change(ctx, items, text)
+        if any(v in text for v in UNSAFE_DIALOG):
+            return None, 'hold'
+        return _dialog_action(ctx, items, ('更换app图示', 340, 315, 380, 345), ('确认更换后将关闭游戏',),
+                              (825, 845), ('确认', 345, 900, 375, 935), 'home.icon_change', 'icon_change')
 
 
 def _navigate(ctx, frame, items, text, starting):

@@ -362,6 +362,22 @@ class HomeTests(unittest.TestCase):
                 self.engine.tap.assert_not_called()
                 self.engine.press_key.assert_not_called()
 
+    CONN = [OcrItem('連線錯誤', .9963, (292, 393, 132, 40)), OcrItem('將返回遊戲標題畫面。', .9964, (239, 658, 234, 27)),
+            OcrItem('返回標題', .9952, (297, 814, 123, 38))]
+
+    def test_conn_error(self):
+        result = self.simulate([0]*11 + [1]*6 + [HOME], {0: self.CONN, 1: ['Tap To Start']})
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(self.engine.tap.call_args_list, [call(358, 833, asserted_screen='home.conn_error', allow_danger_band=False),
+                                                        call(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)])
+
+    def test_conn_error_rejects_unsafe_dialog(self):
+        for lines in [self.CONN[::2], *(self.CONN + [extra] for extra in ('取消', '維護', '寶石', self.CONN[-1]))]:
+            with self.subTest(lines=lines):
+                self.simulate([0]*11, lines, max_steps=11)
+                self.engine.tap.assert_not_called()
+                self.engine.press_key.assert_not_called()
+
     def test_cold_start(self):
         frames = [0] * 11 + [1] * 6 + [2] * 6 + ['home.login_skip', HOME]
         result = self.simulate(frames, {0: ['系統應用'], 1: ['Loading'], 2: ['Tap To Start']})
