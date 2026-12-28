@@ -38,8 +38,8 @@ MENU = [item('選單', 320, 80), OcrItem('前往主頁面', .9929, (155, 541, 14
 class Replay:
     def __init__(self, frames):
         self.frames, self.perf = iter(frames), PerfCounter()
-        self.clicks, self.dumps = [], []
-        self.swipes, self.matcher = [], TemplateMatcher()
+        self.clicks, self.dumps, self.swipes = [], [], []
+        self.matcher = TemplateMatcher()
         self.icon = np.random.default_rng(7).integers(0, 255, (30, 30, 3), np.uint8)
         for name in ('evo_check', 'evo_radio', 'awaken_radio'):
             self.matcher.register_template_array(f'train/{name}.png', self.icon)
@@ -56,19 +56,21 @@ class Replay:
         if self.screen == s.TRAIN_END:
             frame[1056:1076, 95:320] = (224, 207, 57)
         if isinstance(self.screen, list):
+            colors = {'持有SP': (110, 130, 55, 115, (40, 90, 255)), '粉徽': (122, 142, 300, 320, (120, 40, 245)),
+                      '亮绿': (1064, 1092, 324, 344, (135, 233, 197)), 'OK': (1165, 1195, 400, 450, (10, 210, 150)),
+                      '確認自動選擇': (805, 860, 410, 625, (0, 210, 80)), '勾': (695, 735, 250, 292, (0, 210, 80)),
+                      '灰': (695, 735, 250, 292, 236), '可载入': (520, 560, 530, 670, (0, 210, 80))}
             for i in self.screen:
-                if i.text == '持有SP':
-                    frame[110:130, 55:115] = (40, 90, 255)
-                if i.text == '粉徽':
-                    frame[122:142, 300:320] = (120, 40, 245)
-                if i.text == '亮绿':
-                    frame[1064:1092, 324:344] = (135, 233, 197)
-                if i.text == 'OK':
-                    frame[1165:1195, 400:450] = (10, 210, 150)
+                if i.text.startswith('页'):
+                    frame[978:986, 276:444] = 0
+                    for n in range(11):
+                        frame[978:986, 276+16*n:283+16*n] = (0, 210, 80) if n+1 == int(i.text[1:]) else (0, 40, 140)
+                if i.text in colors:
+                    top, bottom, left, right, color = colors[i.text]
+                    frame[top:bottom, left:right] = color
         if isinstance(self.screen, tuple) and self.screen[0] == s.SKILL_PAGE:
-            _, shade, pt, rows, order, compact = self.screen
-            frame.fill(shade)
-            for y in rows:
+            frame.fill(self.screen[1])
+            for y in self.screen[3]:
                 frame[y-15:y+15, 635:665] = (0, 210, 0)
         if isinstance(self.screen, tuple) and self.screen[0] in (s.TRAIN_EVO, s.TRAIN_AWAKEN):
             for y in self.screen[1:]:
@@ -113,8 +115,8 @@ class Replay:
         self.perf.roi_ocr_calls += 1
         if roi == (610, 976, 43, 31):
             return self.screen[4]
-        if roi == (310, 999, 100, 29):
-            return self.screen[999]
+        if roi in (s.GOLD_COST, s.GOLD_BALANCE, s.SCENARIO_PAGE_ROI):
+            return self.screen[999 if roi == s.SCENARIO_PAGE_ROI else roi]
         return self.screen[1] if roi == s.REMAINING else '12345'
 
     def tap(self, x, y, *, asserted_screen, allow_danger_band):
@@ -130,8 +132,7 @@ class TestTrain(TestCase):
         ledger = ResourceLedger(runtime_root=root)
         if tp is not None:
             ledger.observe_tp(tp, now=now_local())
-        self.engine = Replay(frames)
-        plugin = TrainPlugin()
+        self.engine, plugin = Replay(frames), TrainPlugin()
         ctx = TaskContext('train', plugin.validate_settings(options), self.engine, Navigator(self.engine), ledger, root,
                           allow_unverified=allow_unverified)
         return plugin.run(ctx)
@@ -141,6 +142,17 @@ class TestTrain(TestCase):
         schema = plugin.settings_schema()
         self.assertCountEqual([f['key'] for f in schema], plugin.default_settings().keys())
         legacy = plugin.default_settings()
+        choices = {'inherit_mode': ['keep', 'auto', 'auto_with_rental', 'clear'], 'support_deck': list(range(11)),
+                   'schedule_mode': ['auto_load', 'skip', *(f'slot_{n}' for n in range(1, 6))]}
+        for key, values in choices.items():
+            self.assertEqual(legacy.pop(key), values[0])
+        self.assertEqual(plugin.validate_settings(legacy), plugin.default_settings())
+        for key, value in [('inherit_mode', 'bad'), ('inherit_mode', 0), ('schedule_mode', 'slot_6'),
+                           ('daily_limit', 21), ('tp_cost', 20), ('tp_cost', True), ('tp_cost', 15.0),
+                           ('scenario', 'unknown'), ('unknown', 1), ('confirm_grace_s', 0.5), ('confirm_grace_s', 121),
+                           *(('support_deck', v) for v in (True, -1, 11, 2.0, '2'))]:
+            with self.assertRaisesRegex(ValueError, key):
+                plugin.validate_settings({key: value})
         self.assertEqual(legacy.pop('scenario'), 'island_11')
         self.assertEqual(len(legacy), 7)
         self.assertEqual(plugin.validate_settings(legacy), plugin.default_settings())
@@ -153,6 +165,8 @@ class TestTrain(TestCase):
             if key in bounds:
                 self.assertEqual(f['type'], 'int')
                 self.assertEqual((f['min'], f['max']), bounds[key])
+            elif key in choices:
+                self.assertEqual((f['type'], [o['value'] for o in f['options']]), ('select', choices[key]))
             elif key in ('scenario', 'tp_cost'):
                 self.assertEqual(f['type'], 'select')
                 self.assertEqual([o['value'] for o in f['options']],
@@ -164,10 +178,6 @@ class TestTrain(TestCase):
                                                 {'label': '永久转籍可见非编组最低分一张（不排除收藏）', 'value': 'auto'}])
             else:
                 self.assertEqual(f['type'], 'bool')
-        for key, bad in [('daily_limit', 21), ('tp_cost', 20), ('tp_cost', True), ('tp_cost', 15.0),
-                         ('scenario', 'unknown'), ('unknown', 1), ('confirm_grace_s', 0.5), ('confirm_grace_s', 121)]:
-            with self.assertRaisesRegex(ValueError, key):
-                plugin.validate_settings({key: bad})
 
     def test_scenario_catalog(self):
         plugin = TrainPlugin()
@@ -206,8 +216,7 @@ class TestTrain(TestCase):
                 frame = {**ISLAND, (35, 925, 650, 320): (OcrItem('繼續', .88, box),),
                          (210, 1025, 300, 100): (OcrItem('繼續', score, box),)}
                 result = self.play(frame, FINAL)
-                self.assertEqual(result.status, Status.SKIPPED)
-                self.assertEqual(self.engine.clicks, clicks)
+                self.assertEqual((result.status, self.engine.clicks), (Status.SKIPPED, clicks))
 
     def test_carousel_shortest_path(self):
         for page in (None, (0, 12), (0, 0), (13, 12)):
@@ -226,8 +235,8 @@ class TestTrain(TestCase):
         self.assertIsNone(parse_tp_cost_line((*LINE, item('72', 430))))
 
     def test_rental(self):
-        self.assertEqual(self.play('確認自動選擇 包含租借賽馬娘（消耗金幣）').status, Status.SKIPPED)
-        self.assertEqual(self.engine.clicks, [(210, 830)])
+        r = self.play('確認自動選擇 包含租借賽馬娘（消耗金幣）')
+        self.assertEqual((r.status, self.engine.clicks), (Status.SKIPPED, [(210, 830)]))
 
     def test_limit(self):
         for policy, status in [('stop', Status.NEEDS_REVIEW), ('skip', Status.SKIPPED)]:
@@ -357,6 +366,44 @@ class TestTrain(TestCase):
         self.assertEqual((result.status, result.spent_tp), (Status.SKIPPED, 0))
         self.assertEqual(self.engine.clicks, clicks)
 
+    def test_opening_options(self):
+        self.menu_clock(capture_time=.95)
+        inherit = [item('選擇繼承賽馬娘', 20, 160), item('自動選擇', 576, 945), item('重置', 122, 945), item('繼續', 350, 1060)]
+        start = (ISLAND, {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}, inherit)
+        dialog = [item('確認自動選擇', 270, 390), item('並自動選擇繼承賽馬娘嗎？租借', 210, 570), item('取消', 190, 820)]
+        on, off = [*dialog, item('勾')], [*dialog, item('灰')]
+        deck = [item('編組支援', 20, 160), item('開始培育！', 350, 1060)]
+        general = [item('最後確認', 300, 50), item('自主訓練培育', 518, 205), item('開始培育！')]
+        prompt = [item('確認載入我的賽程表', 220, 390), item('我的賽程表1', 110, 485), item('要載入這份我的賽程表嗎', 220, 715),
+                  item('取消', 191, 823), item('決定', 507, 823)]
+        fee = {0: ['最後確認'], 270: [], 925: ['消耗金幣', FINAL[4:]], s.GOLD_COST: '1,000', s.GOLD_BALANCE: '1,001'}
+        for mode, frames, schedule, point, final in [('auto', (on, on, off, off), 'skip', s.PROMPT_CANCEL, FINAL),
+                ('auto_with_rental', (off, on, on), 'slot_1', s.PROMPT_OK, fee), ('clear', (), 'skip', s.PROMPT_CANCEL, FINAL)]:
+            r = self.play(*start, *frames, inherit, [*deck, item('页1')], [*deck, item('页11')], [*deck, item('页10')],
+                          general, prompt, final, inherit_mode=mode, support_deck=10, schedule_mode=schedule)
+            self.assertEqual((r.status, r.spent_tp, r.payload['inherit_applied'], r.payload['support_deck_selected'],
+                              r.payload['schedule_applied']), (Status.SKIPPED, 0, mode, 10, schedule))
+            self.assertEqual(self.engine.clicks[2:], [*([s.AUTO_SELECT, s.RENTAL_TOGGLE, s.PROMPT_OK] if frames else [s.RESET]),
+                                                      (360, 1070), (28, 571), (28, 571), (360, 1070), s.AUTO_TAB, point])
+        for mode, state, balance, reason in [('auto', off, '1,001', '未授权租借却出现消耗金币行'),
+                ('auto_with_rental', on, '999', '继承金币余额不足或不能核实')]:
+            r = self.play(*start, state, inherit, {**fee, s.GOLD_BALANCE: balance}, inherit_mode=mode)
+            self.assertEqual((r.status, r.reason), (Status.NEEDS_REVIEW, reason))
+        r = self.play(*start, off, inherit, FINAL, (s.TRAIN_PANEL, '0:30:00'), inherit_mode='auto', enabled=True, dry_run=False)
+        self.assertEqual((r.status, r.spent_tp, self.engine.clicks[-1]), (Status.WAITING, 15, (510, 1180)))
+        self.assertEqual(self.play(*start, *([on] * 7), inherit_mode='auto').status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.engine.clicks[3:], [s.RENTAL_TOGGLE, s.RENTAL_TOGGLE, s.PROMPT_CANCEL])
+        close = item('關閉', 349, 1170)
+        auto = [item('最後確認', 300, 50), item('參賽行程表', 50, 600), item('編輯', 616, 603), item('開始自主訓練培育')]
+        editor = [item('參賽行程表', 350, 55), item('我的賽程表', 615, 1076), close]
+        cards = [item('我的賽程表', 350, 55), item('我的賽程表3', 50, 405), item('保存到這裡', 590, 460), item('載入', 590, 530), close]
+        loaded = [item('已載入我的賽程表', 200, 400), item('關閉', 349, 823)]
+        r = self.play(*start, deck, prompt, auto, editor, cards, [*cards, item('可载入')], loaded, cards, editor, FINAL, schedule_mode='slot_3')
+        self.assertEqual((r.status, r.payload['schedule_applied'], len(self.engine.swipes)), (Status.SKIPPED, 'slot_3', 1))
+        self.assertEqual(self.engine.clicks[-7:], [s.PROMPT_CANCEL, s.SCHEDULE_EDIT, s.MY_SCHEDULE, (600, 540), s.CLOSE, s.SCHEDULE_CLOSE, s.SCHEDULE_CLOSE])
+        self.assertEqual(self.play(auto, editor, *([cards]*4), schedule_mode='slot_3').status, Status.NEEDS_REVIEW)
+        self.assertEqual((len(self.engine.swipes), self.engine.clicks), (3, [s.SCHEDULE_EDIT, s.MY_SCHEDULE, s.SCHEDULE_CLOSE]))
+
     def test_direct_ura_and_schedule_fade(self):
         character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
         inherit = {0: ['選擇繼承賽馬娘'], 270: [], 925: ['繼續']}
@@ -423,10 +470,8 @@ class TestTrain(TestCase):
 
     def menu_clock(self, *, capture_time=0):
         clock = self.enterContext(patch('maaura.tasks.train.runner.monotonic', return_value=0))
-
         def advance(seconds):
             clock.return_value = round(clock.return_value + seconds + capture_time, 2)
-
         self.enterContext(patch('maaura.tasks.train.runner.sleep', side_effect=advance))
         return clock
 

@@ -6,7 +6,7 @@ from time import monotonic, sleep
 from maaura.core.clock import now_local
 from maaura.core.text_norm import normalize_for_match, parse_int, parse_ratio
 from maaura.tasks._base import TaskResult, TaskStatus as Status
-from maaura.tasks.train import TrainPlugin, screens as s
+from maaura.tasks.train import TrainPlugin, guards as g, screens as s
 from maaura.tasks.train.guards import (is_hall_of_fame_limit_dialog, is_rental_auto_select_dialog,
                                       parse_panel_remaining, parse_tp_cost_line)
 from maaura.tasks.train.scenarios import LATEST_SCENARIO_ID, choose_carousel_direction, matches_scenario as _matches_scenario
@@ -298,7 +298,21 @@ def _confirm(ctx, frame, items, payload):
         raise s.Review(f"不能核实扣费为 {ctx.settings['tp_cost']} TP")
     pos = _button(items, '開始自主訓練培育')
     payload.update(tp_before=pair[0], tp_after=pair[1])
+    mode = ctx.settings['inherit_mode']
+    has_gold_fee = '消耗金币' in normalize_for_match(''.join(i.text for i in items))
+    if has_gold_fee and mode == 'auto':
+        raise s.Review('未授权租借却出现消耗金币行')
+    if has_gold_fee and mode == 'auto_with_rental':
+        amounts = [normalize_for_match(ctx.engine.ocr_roi_text(frame, roi)) for roi in (s.GOLD_COST, s.GOLD_BALANCE)]
+        if not all(re.fullmatch(r'\d{1,3}(?:,\d{3})*|\d+', v) for v in amounts):
+            raise s.Review('继承金币余额不足或不能核实')
+        cost, balance = (int(v.replace(',', '')) for v in amounts)
+        if cost > balance:
+            raise s.Review('继承金币余额不足或不能核实')
     if ctx.settings['dry_run']:
+        payload.setdefault('inherit_applied', 'keep')
+        payload.setdefault('support_deck_selected', 0)
+        payload.setdefault('schedule_applied', 'skip' if ctx.settings['schedule_mode'] == 'skip' else None)
         return TaskResult(Status.SKIPPED, 'dry_run 拦截：到达扣 TP 确认前已停手', payload=payload)
     if ctx.settings['enabled'] is not True or not (TrainPlugin.verified is True or ctx.allow_unverified is True):
         return TaskResult(Status.SKIPPED, '未验收或未启用，禁止扣费')
@@ -370,10 +384,187 @@ def _setup(header, text, footer, seen):
         return 'support', '開始培育！', (230, 1000, 270, 145)
 
 
-def _advance(ctx, frame, action, seen, carousel):
+def _at(items, label, point, radius=55):
+    matches = [i for i in items if i.score >= .9 and normalize_for_match(i.text) == normalize_for_match(label)]
+    if len(matches) != 1:
+        return False
+    x, y, w, h = matches[0].box
+    return abs(x+w//2-point[0]) <= radius and abs(y+h//2-point[1]) <= 32
+
+
+class _Opening:
+    def __init__(self, ctx, payload):
+        self.ctx, self.payload = ctx, payload
+        self.inherit = ctx.settings['inherit_mode']
+        self.deck = ctx.settings['support_deck']
+        self.schedule = ctx.settings['schedule_mode']
+        self.requested = self.accepted = self.switched = False
+        self.toggles = self.turns = 0
+        self.last_deck = None
+
+    def rental(self, frame, text, items):
+        if self.accepted:
+            return
+        if not self.requested or self.inherit not in ('auto', 'auto_with_rental'):
+            s.tap(self.ctx, 'train.rental', s.RENTAL_CANCEL)
+            return TaskResult(Status.SKIPPED, '已取消租借')
+        if not g.is_auto_select_ok_ready(frame, text, items):
+            return
+        checked = g.is_rental_checkbox_checked(frame)
+        if checked is (self.inherit == 'auto_with_rental'):
+            s.tap(self.ctx, 'train.auto_select', s.PROMPT_OK)
+            self.accepted = True
+            self.payload['inherit_applied'] = self.inherit
+        elif checked is None or self.toggles >= 2:
+            s.tap(self.ctx, 'train.rental', s.PROMPT_CANCEL)
+            if self.inherit == 'auto':
+                raise s.Review('自动选择未能关闭租借勾选，已取消防花金币')
+            raise s.Review('无法确认租借勾选，已取消')
+        else:
+            s.tap(self.ctx, 'train.rental', s.RENTAL_TOGGLE)
+            self.toggles += 1
+            # 动画残影不能作为再次反转的依据，仍需外层重新确认弹窗再点 OK。
+            until = monotonic() + 1.2
+            while (remaining := until - monotonic()) > 0:
+                sleep(min(.15, remaining))
+                current = g.is_rental_checkbox_checked(s.observe(self.ctx, ())[0])
+                if current is not None and current != checked:
+                    break
+
+    def prepare(self, page, frame):
+        if page == 'inherit' and self.inherit != 'keep' and not self.accepted:
+            if self.requested:
+                return False
+            clear = self.inherit == 'clear'
+            label, point = ('重置', s.RESET) if clear else ('自動選擇', s.AUTO_SELECT)
+            if not _at(s.read(self.ctx, frame, s.INHERIT_ROW)[1], label, point):
+                return False
+            s.tap(self.ctx, 'train.inherit', point)
+            self.requested = True
+            if clear:
+                self.accepted = True
+                self.payload['inherit_applied'] = 'clear'
+            return True
+        if page == 'support' and self.deck:
+            deck = g.detect_support_deck(frame, '') or g.detect_support_deck(
+                frame, self.ctx.engine.ocr_roi_text(frame, s.DECK_TITLE))
+            if not deck or deck[0] == self.last_deck:
+                return False
+            current, total = deck
+            if current != self.deck:
+                if self.turns >= 12 or self.deck > total:
+                    raise s.Review('未找到目标支援牌组')
+                direction = g.choose_deck_direction(current, self.deck, total)
+                s.tap(self.ctx, 'train.support', s.DECK_ARROW[direction])
+                self.last_deck = current
+                self.turns += 1
+                return True
+            self.payload['support_deck_selected'] = current
+
+    def prompt(self, text, items, seen):
+        if ('schedule', '取消') in seen or ('schedule', '決定') in seen:
+            return False
+        accept = self.schedule == f'slot_{g.parse_schedule_slot(text)}'
+        label, point = ('決定', s.PROMPT_OK) if accept else ('取消', s.PROMPT_CANCEL)
+        if not _at(items, label, point):
+            return False
+        s.tap(self.ctx, 'train.schedule', point)
+        seen.add(('schedule', label))
+        if accept or self.schedule == 'skip':
+            self.payload['schedule_applied'] = self.schedule
+        return True
+
+    def advance(self, frame, spec, header, text, items, footer, buttons, seen, carousel):
+        action = _setup(header, text, footer, seen)
+        if action:
+            if action[0] == 'schedule' and self.schedule != 'auto_load':
+                return self.prompt(text, items, seen)
+            return _advance(self.ctx, frame, action, seen, carousel, self)
+        label = _next_label(spec, seen, header, footer)
+        key = (header if label == '下一步' else '', label)
+        if not label or key in seen:
+            return False
+        s.tap(self.ctx, spec or 'train.setup', _button((*items, *buttons), label))
+        seen.add(key)
+        if len(seen) > 10:
+            raise s.Review('开局页面未收敛')
+        return True
+
+    def final(self, frame, text, items, footer, buttons, seen):
+        if '开始自主训练培育' not in footer:
+            if not self.switched and '开始培育' in footer and _at(
+                    s.read(self.ctx, frame, s.AUTO_TABS)[1], '自主訓練培育', s.AUTO_TAB):
+                s.tap(self.ctx, 'train.general', s.AUTO_TAB)
+                self.switched = True
+            return
+        if self.schedule.startswith('slot_') and 'schedule_applied' not in self.payload:
+            if '参赛行程表' in text.replace('參', '参') and _at(items, '編輯', s.SCHEDULE_EDIT):
+                s.tap(self.ctx, 'train.auto_confirm', s.SCHEDULE_EDIT)
+                _load_slot(self.ctx, int(self.schedule[-1]))
+                self.payload['schedule_applied'] = self.schedule
+            return
+        if self.inherit != 'keep' and not self.accepted or self.deck and 'support_deck_selected' not in self.payload:
+            raise s.Review('开局配置未完成，拒绝确认')
+        if ('schedule', '決定') in seen and self.schedule == 'auto_load':
+            self.payload['schedule_applied'] = 'auto_load'
+        return _confirm(self.ctx, frame, buttons, self.payload)
+
+
+def _load_slot(ctx, slot):
+    opened = clicked = decided = loaded = closed = False
+    swipes = 0
+    deadline = monotonic() + 20
+    while monotonic() < deadline:
+        sleep(.15)
+        frame, _ = s.observe(ctx, ())
+        text, items = s.read(ctx, frame, (45, 270, 630, 650))
+        if any(t in text for t in SCHEDULE_OVERLAYS):
+            if clicked and not decided and '确认載入我的赛程表' in text and _at(items, '決定', s.PROMPT_OK):
+                if g.parse_schedule_slot(text) != slot:
+                    raise s.Review('载入确认的赛程表编号不一致')
+                s.tap(ctx, 'train.schedule', s.PROMPT_OK)
+                decided = True
+            elif clicked and not loaded and '已載入我的赛程表' in text and _at(items, '關閉', s.CLOSE):
+                s.tap(ctx, 'train.loaded', s.CLOSE)
+                loaded = True
+            continue
+        _, title = s.read(ctx, frame, (0, 0, 720, 210))
+        _, footer = s.read(ctx, frame, (35, 925, 650, 320))
+        if not _at(footer, '關閉', s.SCHEDULE_CLOSE):
+            continue
+        if _at(title, '參賽行程表', (360, 65)):
+            if loaded:
+                s.tap(ctx, 'train.editor', s.SCHEDULE_CLOSE)
+                return
+            if not opened and _at(footer, '我的賽程表', s.MY_SCHEDULE):
+                s.tap(ctx, 'train.editor', s.MY_SCHEDULE)
+                opened = True
+        elif opened and not closed and _at(title, '我的賽程表', (360, 65)):
+            if loaded:
+                s.tap(ctx, 'train.my_schedule', s.SCHEDULE_CLOSE)
+                closed = True
+            elif not clicked:
+                cards = s.read(ctx, frame, s.SCHEDULE_CARDS)[1]
+                if pos := g.find_schedule_load_button(frame, cards, slot):
+                    s.tap(ctx, 'train.my_schedule', pos)
+                    clicked = True
+                elif slot >= 3 and swipes < 3:
+                    ctx.check_cancelled()
+                    ctx.engine.swipe(360, 860, 360, 420, 350, asserted_screen='train.my_schedule')
+                    ctx.navigator.record_step()
+                    swipes += 1
+                else:
+                    s.tap(ctx, 'train.my_schedule', s.SCHEDULE_CLOSE)
+                    raise s.Review(f'我的赛程表{slot}不可载入或为空')
+    raise s.Review(f'未核实我的赛程表{slot}载入完成')
+
+
+def _advance(ctx, frame, action, seen, carousel, opening):
     page, label, roi = action
     if (page, label) in seen:
         return False
+    if (changed := opening.prepare(page, frame)) is not None:
+        return changed
     if page == 'scenario':
         turns = carousel.turns
         if not carousel.select(ctx, frame):
@@ -417,7 +608,21 @@ def _next_label(spec, seen, header, footer):
         return '下一步'
 
 
+def _resume(ctx, spec, frame, text, items, header, payload):
+    if spec is None and '培育结束' in text:
+        final, _ = s.settlement(ctx, frame)
+        if '再次培育' in final and '前往主頁面' in final:
+            return _settle(ctx, None, frame)
+    if is_hall_of_fame_limit_dialog(text):
+        return handle_limit(ctx, frame, items, payload)
+    if spec is None and (result := _resume_settlement(ctx, frame, header, text)):
+        return result
+    if ctx.settings['dry_run'] and ctx.settings['hall_limit_policy'] == 'auto' and '殿堂赛馬娘一覽' in header:
+        return handle_limit(ctx, frame, items, payload, rehearse=True)
+
+
 def _start(ctx, payload):
+    opening = _Opening(ctx, payload)
     settlement = (s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_AWAKEN, s.TRAIN_EVO, s.TRAIN_RANK)
     expected = (s.TRAIN_PANEL, *settlement, s.TRAIN_MODE, COMMON_HOME)
     seen = set()
@@ -436,52 +641,40 @@ def _start(ctx, payload):
             sleep(.15)
             continue
         text, items = s.read(ctx, frame, (45, 270, 630, 650))
-        if spec is None and '培育结束' in text:
-            final, _ = s.settlement(ctx, frame)
-            if '再次培育' in final and '前往主頁面' in final:
-                return _settle(ctx, None, frame)
-        if is_hall_of_fame_limit_dialog(text):
-            return handle_limit(ctx, frame, items, payload)
         if is_rental_auto_select_dialog(text):
-            s.tap(ctx, 'train.rental', s.RENTAL_CANCEL)
-            return TaskResult(Status.SKIPPED, '已取消租借')
+            toggles = opening.toggles
+            if result := opening.rental(frame, text, items):
+                return result
+            if opening.toggles != toggles:
+                deadline = monotonic() + 20
+            else:
+                sleep(.15)
+            continue
         header, _ = s.read(ctx, frame, (0, 0, 720, 210))
-        if spec is None and (result := _resume_settlement(ctx, frame, header, text)):
+        if result := _resume(ctx, spec, frame, text, items, header, payload):
             return result
-        if ctx.settings['dry_run'] and ctx.settings['hall_limit_policy'] == 'auto' and '殿堂赛馬娘一覽' in header:
-            return handle_limit(ctx, frame, items, payload, rehearse=True)
         footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
         # 支援页后底层确认会先于赛程弹窗出现；已处理弹窗或直接恢复确认页时无需等待。
-        if (not any(t in text for t in SCHEDULE_OVERLAYS) and '最后确认' in header.replace('後', '后')
-                and '开始自主训练培育' in footer):
-            if ('support', '開始培育！') in seen and not seen.intersection({('schedule', '決定'), ('loaded', '關閉')}):
-                if confirm_ready_at is None:
-                    confirm_ready_at = monotonic() + 1.5
+        if not any(t in text for t in SCHEDULE_OVERLAYS) and '最后确认' in header.replace('後', '后'):
+            if ('开始自主训练培育' in footer and (('support', '開始培育！') in seen or opening.switched)
+                    and not seen.intersection({('schedule', '決定'), ('schedule', '取消'), ('loaded', '關閉')})):
+                confirm_ready_at = confirm_ready_at or monotonic() + 1.5
                 if monotonic() < confirm_ready_at:
                     sleep(.2)
                     continue
-            return _confirm(ctx, frame, buttons, payload)
+            before = opening.switched, 'schedule_applied' in payload
+            if result := opening.final(frame, text, items, footer, buttons, seen):
+                return result
+            if before != (opening.switched, 'schedule_applied' in payload):
+                deadline = monotonic() + 20
+            sleep(.15)
+            continue
         confirm_ready_at = None
         if spec != COMMON_HOME and (result := _balance(ctx)):
             return result
-        action = _setup(header, text, footer, seen)
-        if action:
-            if _advance(ctx, frame, action, seen, carousel):
-                last_action = monotonic()
-                deadline = last_action + 20
-            sleep(.15)
-            continue
-        label = _next_label(spec, seen, header, footer)
-        if not label:
-            sleep(0.15)
-            continue
-        key = (header if label == '下一步' else '', label)
-        if key not in seen:
-            s.tap(ctx, spec or 'train.setup', _button((*items, *buttons), label))
-            seen.add(key)
-            expected = (s.TRAIN_PANEL, s.TRAIN_MODE)
-            if len(seen) > 10:
-                raise s.Review('开局页面未收敛')
+        if opening.advance(frame, spec, header, text, items, footer, buttons, seen, carousel):
+            if ('', '培育') in seen or ('', '一般模式') in seen or any(label == '下一步' for _, label in seen):
+                expected = (s.TRAIN_PANEL, s.TRAIN_MODE)
             last_action = monotonic()
             deadline = last_action + 20
         sleep(0.15)

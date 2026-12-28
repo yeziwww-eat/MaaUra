@@ -3,6 +3,15 @@ from maaura.tasks.train.scenarios import VALID_SCENARIO_IDS, scenario_options
 from maaura.tasks.train.screens import SCREENS
 
 
+OPENING = {
+    'inherit_mode': ('继承选择', {'keep': '保持当前', 'auto': '自动选择（不租借）',
+                               'auto_with_rental': '自动选择（包含好友租借，会消耗金币）', 'clear': '重置'}),
+    'support_deck': ('支援牌组', {0: '保持当前', **{n: f'牌组 {n}' for n in range(1, 11)}}),
+    'schedule_mode': ('参赛行程表', {'auto_load': '自动载入', 'skip': '跳过载入',
+                                  **{f'slot_{n}': f'我的赛程表 {n}' for n in range(1, 6)}}),
+}
+
+
 class TrainPlugin:
     id, label = 'train', '育成（开局与结算）'
     help_text = '支持全部 11 个固定剧本，latest 自动选择最新剧本（含后续新增）。默认演练拦截扣 TP，含结算、买技能与 340 上限防护。'
@@ -13,6 +22,7 @@ class TrainPlugin:
 
     def default_settings(self):
         return dict(enabled=False, dry_run=True, daily_limit=3, scenario='island_11', tp_cost=15,
+                    inherit_mode='keep', support_deck=0, schedule_mode='auto_load',
                     buy_skills=True, hall_limit_policy='stop', confirm_grace_s=25)
 
     def validate_settings(self, raw):
@@ -30,6 +40,9 @@ class TrainPlugin:
                                    ('hall_limit_policy', data['hall_limit_policy'] in ('stop', 'skip', 'auto'), 'stop / skip / auto')]:
             if not valid:
                 raise ValueError(f'{k}={data[k]!r} 应为 {expected}')
+        for key, (_, choices) in OPENING.items():
+            if data[key] not in choices:
+                raise ValueError(f'{key}={data[key]!r} 应为 {tuple(choices)}')
         return data
 
     def settings_schema(self):
@@ -39,6 +52,8 @@ class TrainPlugin:
             dict(key='daily_limit', label='每日执行上限', type='int', min=1, max=20),
             dict(key='scenario', label='育成剧本', type='select', options=scenario_options(),
                  help='选择固定剧本，或自动选择最后一页的最新剧本'),
+            *(dict(key=k, label=label, type='select', options=[dict(value=v, label=t) for v, t in choices.items()])
+              for k, (label, choices) in OPENING.items()),
             dict(key='tp_cost', label='单次 TP 消耗', type='select', options=[
                 dict(label='15 TP（半体活动）', value=15), dict(label='30 TP（常规）', value=30)],
                 help='必须与最后确认页实扣 TP 一致，否则拒点'),
