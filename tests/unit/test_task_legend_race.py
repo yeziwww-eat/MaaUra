@@ -10,7 +10,7 @@ from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.legend_race import LegendRacePlugin
 from maaura.tasks.legend_race.screens import DAILY_CARD, LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB
 from maaura.tasks.legend_race.screens import LEGEND_ENTRY, LEGEND_LIST, LEGEND_RESULT, LEGEND_SELECT
-from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.navigator import Navigator
@@ -469,6 +469,25 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(self.engine.ocr_roi_text.call_args.args[1], (575, 830, 55, 30))
         for call, screen in zip(calls[3:5], ('paddock', 'paid_lineup')):
             self.assertEqual(call.kwargs, dict(asserted_screen='legend_race.' + screen, allow_danger_band=True))
+
+    @patch('maaura.tasks.legend_race.runner.time.sleep')
+    def test_summary(self, sleep):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        buttons = (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))
+        self.engine.ocr_roi.side_effect = [(), buttons, (), buttons, buttons]
+        self.engine.ocr_roi_text.side_effect = ['', '恭喜獲勝！'] * 3 + ['勝利報酬', '參賽報酬', '繼續',
+                                                '', '限時特賣開放', '取消', '前往限時特賣']
+        self.assertEqual(self.play('watch', enabled=True, dry_run=True).status, TaskStatus.SKIPPED)
+        self.engine.tap.assert_not_called()
+        result = self.play('watch', 'watch', 'watch', COMMON_HOME, enabled=True, dry_run=False)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list], [(515, 1177), (360, 1178), (200, 834)])
+
+    @patch('maaura.tasks.legend_race.runner.time.perf_counter')
+    def test_long_race_275s(self, clock):
+        clock.side_effect = lambda: 275 if self.engine.tap.call_count >= 5 else 0
+        result = self.item_race(pre=True, paddock=True, title='天皇賞（春）HARD')
+        self.assertEqual((result.status, result.payload['outcome']), (TaskStatus.SUCCESS, 'WIN'))
 
     def test_paddock_spring_title(self):
         result = self.item_race(pre=True, paddock=True, title='天皇賞（春）HARD')

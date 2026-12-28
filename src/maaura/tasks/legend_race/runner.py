@@ -356,10 +356,12 @@ def _settlement(ctx, frame, stage, playback):
         if read((260, 610, 270, 45)).startswith('傳奇競賽VS') and read((300, 890, 120, 55)) == '關閉':
             _click(ctx, (360, 918), 'legend_race.trophy')
             return 'trophy'
-    elif stage in ('race', 'trophy'):
+    elif stage in ('race', 'trophy', 'summary'):
         title = read((135, 25, 510, 36))
         won = title.startswith('恭喜獲勝')
         if not won and not _LOSS.search(title):
+            if stage == 'summary':
+                return None
             if ('item_confirmed' not in playback and 'resumed_race' not in playback) or (
                     stage == 'race' and _paddock(ctx, frame, playback)):
                 return stage
@@ -370,6 +372,8 @@ def _settlement(ctx, frame, stage, playback):
         texts = [i.text for i in buttons if i.score >= .9]
         if len(texts) == len(buttons) and (texts == ['名次表', '繼續'] or (not won and texts == ['繼續'])):
             pos = _locate(buttons, (400, 1140, 230, 80), ('繼續',))
+            if stage == 'summary':
+                return MatchResult('legend_race.summary', 1, (400, 1140, 230, 80), 1, False)
             stage = 'victory' if won else 'defeat'
             playback['outcome'] = 'WIN' if won else title
             _click(ctx, pos, 'legend_race.' + stage)
@@ -380,7 +384,7 @@ def _settlement(ctx, frame, stage, playback):
             return 'reward'
     if stage in ('reward', 'defeat', 'victory'):
         return _return_from_opponent(ctx, read, stage, playback)
-    return stage
+    return None if stage == 'summary' else stage
 
 
 def _return_from_opponent(ctx, read, stage, playback):
@@ -420,15 +424,15 @@ def _opponent(ctx, frame):
     return None
 
 
-def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool = False):
+def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool = False, initial_stage=None):
     started = time.perf_counter()
-    stage = None
+    stage = initial_stage
     last = None
-    for attempt in range(1, 401):
+    for attempt in range(1, 721):
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='legend_race')
         expected = (LEGEND_LIST, COMMON_HOME) if stage in ('defeat', 'reward', 'returning') else targets
-        if stage == 'reward' and ('item_confirmed' in playback or 'resumed_race' in playback):
+        if stage == 'reward' and (initial_stage or 'item_confirmed' in playback or 'resumed_race' in playback):
             expected += (LEGEND_CHALLENGE_HUB,)
         hit = _hub_match(ctx, frame, DATE_CHANGED, *expected)
         if hit and hit.screen_id == DATE_CHANGED.screen_id:
@@ -442,6 +446,8 @@ def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool
             hit = _opponent(ctx, frame) if opponent else _is_resume_dialog(ctx, frame)
             if not hit and LEGEND_LIST in targets:
                 hit = _is_pre_lineup(ctx, frame)
+            if not hit and COMMON_HOME in targets:
+                hit = _settlement(ctx, frame, 'summary', None)
         if hit:
             return WaitOutcome(hit, frame, attempt, time.perf_counter() - started)
         if stage:
@@ -474,7 +480,7 @@ def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool
                     last = label
         # 实机完整赛程超过一分钟，拍摄和快进图标均不是确认按钮。
         racing = playback and 'lineup' in playback
-        if time.perf_counter() - started >= (240 if racing else 15):
+        if time.perf_counter() - started >= (360 if racing else 15):
             break
         time.sleep(.65 if racing else .15)
     raise NavigationTimeoutError(tuple(t.screen_id for t in targets), ())
@@ -544,6 +550,11 @@ def _enter(ctx):
 
 def _race(ctx, settings, verified, payload):
     page = _enter(ctx)
+    if page.match.screen_id == 'legend_race.summary':
+        _authorize(settings, verified or ctx.allow_unverified is True)
+        stage = _settlement(ctx, page.frame, 'race', payload)
+        _wait(ctx, LEGEND_LIST, COMMON_HOME, LEGEND_CHALLENGE_HUB, playback=payload, initial_stage=stage)
+        return '已接管完成传奇竞赛赛果领奖'
     failed = list(dict.fromkeys(n.strip() for n in settings['failed_skip'].split(',') if n.strip()))
     if isinstance(page.match, _PreLineup):
         if settings['dry_run']:
