@@ -178,6 +178,17 @@ class TourTests(TestCase):
         self.assertEqual(result.status, S.BLOCKED_REDLINE)
         self.assertEqual(self.taps, [(132, 609)])
 
+    def test_tall_story_notice(self):
+        notice = {s.STORY_TALL_TITLE: '開放賽馬娘故事', s.STORY_TALL_BODY: '已開放賽馬娘故事',
+                  s.CLOSE: '關閉', (65, 190): (13, 204, 126), (1180, 260): (246, 243, 245)}
+        back = {s.RESULT: '巡演完成！', s.RETURN: '全國巡演首頁'}
+        result = self.play(notice, back, BUSY, manual=True, dry_run=False)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(self.taps, [(360, 1170), (192, 1170)])
+        for change in ({s.STORY_TALL_BODY: ''}, {s.CLOSE: '前往'}, {(65, 190): (0,)*3}, {(1180, 260): (0,)*3}):
+            self.assertEqual(self.play(notice | change, manual=True, dry_run=False).status, S.NEEDS_REVIEW)
+            self.assertFalse(self.taps)
+
     def test_map_info_icon(self):
         frames = [EMPTY, {s.MAP_HEADER: s.MAP, s.CARDS[0]: '函館賽場', (675, 305): (165,)*3,
                           s.CARDS[1]: '札幌賽場', (675, 640): (255,)*3},

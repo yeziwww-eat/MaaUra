@@ -87,12 +87,17 @@ class Tour:
         self.observe(target, detail)
 
     def reward_action(self):
-        if self.read(s.STORY_TITLE) == '開放賽馬娘故事':
-            b, g, r = map(int, self.frame[410, 190])
-            if (g > 145 and g > max(b, r) + 40 and min(self.frame[830, 260]) > 215
-                    and self.read(s.STORY_BODY) == '已可開放賽馬娘故事'
-                    and self.read(s.STORY_CLOSE).replace(' ', '') == '關閉'):
-                return '故事通知', s.STORY_CLOSE
+        for title, body, close, green, white in (
+            (s.STORY_TITLE, s.STORY_BODY, s.STORY_CLOSE, (410, 190), (830, 260)),
+            (s.STORY_TALL_TITLE, s.STORY_TALL_BODY, s.CLOSE, (65, 190), (1180, 260)),
+        ):
+            if self.read(title) != '開放賽馬娘故事':
+                continue
+            b, g, r = map(int, self.frame[green])
+            if (g > 145 and g > max(b, r) + 40 and min(self.frame[white]) > 215
+                    and self.read(body) in ('已可開放賽馬娘故事', '已開放賽馬娘故事')
+                    and self.read(close).replace(' ', '') == '關閉'):
+                return '故事通知', close
             raise Stop('故事通知正文或关闭按钮不明')
         if self.read(s.RESULT).rstrip('!/') == '巡演完成':
             label = self.read(s.CLOSE)
@@ -114,6 +119,8 @@ class Tour:
                 self.page, roi = action
                 self.tap(roi)
                 previous = action
+                if self.page == '故事通知':
+                    deadline = time.monotonic() + 15
             elif not action and previous and self.read(s.HEADER) == s.HUB:
                 self.page = s.HUB
                 return
