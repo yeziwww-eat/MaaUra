@@ -232,9 +232,11 @@ def resolve_evolutions(ctx):
     # 多项技能会分段播放，留出转场时间，避免连拍残影。
     animated = False
     taps, last_tap_step = 0, -99
-    for step in range(48):
-        if step >= 16 and not animated:
+    idle = 0
+    for step in range(64):
+        if idle >= (24 if confirmed or animated else 16):
             break
+        idle += 1
         frame, spec = s.observe(ctx, (s.TRAIN_EVO, s.TRAIN_AWAKEN, s.TRAIN_RANK))
         if spec == s.TRAIN_RANK:
             return frame, spec
@@ -252,10 +254,13 @@ def resolve_evolutions(ctx):
                     taps += 1
                     last_tap_step = step
                     animated = True
+                    idle = 0
                 sleep(.2)
                 continue
             if any(i.score >= .9 and i.text == '確認技能進化' and i.box[1] < 90 for i in items):
-                confirmed = confirmed or _confirm_evolution(ctx, frame, text, items)
+                if not confirmed and _confirm_evolution(ctx, frame, text, items):
+                    confirmed = True
+                    idle = 0
                 sleep(.2)
                 continue
             buttons = [i for i in items if normalize_for_match(i.text) in ('确认', '決定', '确定')
@@ -263,17 +268,21 @@ def resolve_evolutions(ctx):
             if len(buttons) == 1 and ('進化' in text or '确认' in text or decided) and 'tp' not in text:
                 x, y, w, h = buttons[0].box
                 s.tap(ctx, 'train.evo_confirm', (x+w//2, y+h//2))
+                idle = 0
                 spec = last = None
         if decided and spec == s.TRAIN_AWAKEN:
             _scroll(ctx, spec)
+            idle = 0
             selected, decided = [], False
         elif spec and not decided:
             point = None if spec == s.TRAIN_EVO and len(selected) == 2 else _option(ctx, frame, spec, selected)
             if point:
                 s.tap(ctx, spec, point)
+                idle = 0
                 selected.append(point[1])
             elif selected or spec == s.TRAIN_AWAKEN:
                 s.tap(ctx, spec, (520, 1175))
+                idle = 0
                 decided = True
         sleep(.2)
     raise s.Review('进化未收敛')
