@@ -53,6 +53,9 @@ class HomeTests(unittest.TestCase):
                 return [OcrItem('資料下載中', .99, roi)]
             if frame == 'startup' and roi == (234, 1125, 122, 36):
                 return [OcrItem('遊戲啟動中', .99, roi)]
+            if frame == 'challenge' and roi == (313, 1239, 84, 22):
+                self.assertIs(kwargs['only_rec'], True)
+                return [OcrItem('主頁面', .967, roi)]
             if frame == 'date':
                 labels = {385: '日期已變更', 480: '將返回標題畫面', 790: 'OK', 760: 'OK'}
                 return [OcrItem(labels[roi[1]], .90, roi)]
@@ -264,6 +267,17 @@ class HomeTests(unittest.TestCase):
             with self.subTest(partial=partial):
                 self.simulate([None] * 11 + [HOME], partial)
                 self.engine.tap.assert_not_called()
+
+    def test_challenge_hub_home_recheck(self):
+        items = [OcrItem('每日挑戰內容', .99, (326, 765, 171, 36)),
+                 OcrItem('每日競賽', .95, (146, 981, 129, 40)),
+                 OcrItem('每日傳奇競賽', .96, (418, 985, 180, 32)),
+                 OcrItem('主頁面', .796, (326, 1240, 59, 18))]
+        result = self.simulate(['challenge'] * 11 + [HOME], items)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.challenge_hub', allow_danger_band=True)
+        self.simulate([None] * 11 + [HOME], items)
+        self.engine.tap.assert_not_called()
 
     def test_story_tab_needs_unique_anchors_without_dialog(self):
         items = [OcrItem('故事', .99, (47, 160, 86, 50)), OcrItem('主線故事', .99, (135, 901, 153, 37)),

@@ -311,6 +311,27 @@ class LegendRaceTests(unittest.TestCase):
                          [(110, 515), (145, 686), (513, 1181), (360, 1080), (361, 1182)])
         self.assertTrue(self.engine.tap.call_args_list[2].kwargs['allow_danger_band'])
 
+    def test_modal_track_details(self):
+        result = self.modal(select=('賽道詳情', '赛道詳情'))
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(self.engine.tap.call_args_list[3].args, (360, 1080))
+
+    def test_track_details_without_opponent(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        self.engine.ocr_roi_text.side_effect = ['剩餘1/1', '', '賽道詳情']
+        result = self.play(LEGEND_LIST, LEGEND_SELECT, enabled=True, dry_run=False)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.select.assert_not_called()
+
+    def test_modal_track_details_expired(self):
+        result = self.modal(select=('赛道详情', '賽道詳情0/1'))
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.assertEqual(self.engine.tap.call_count, 3)
+
+    def test_modal_track_details_unknown(self):
+        self.assertEqual(self.modal(select=('賽道詳情未知', '')).status, TaskStatus.SKIPPED)
+        self.select.assert_not_called()
+
     def test_modal_border_noise(self):
         result = self.modal(entry='[', select=('[', ']'))
         self.assertEqual(result.status, TaskStatus.SUCCESS)

@@ -47,9 +47,10 @@ def _is_blank(text: str) -> bool:
 
 def _ticket(ctx, page, *, resumed=False, from_opponent=False, modal=False):
     if modal:
-        # 选马页底部是筛选排序栏；仅已核券的对手页路径允许顶栏消失。
+        # 2.30.5 选马页用赛道详情替代券数，只有对手页已核券才能沿用。
         top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
-        if top == '1/1' or (from_opponent and _is_blank(top)):
+        label = _label(top).replace('詳', '详')
+        if top == '1/1' or (from_opponent and (_is_blank(label) or label in ('赛道详情', '赛场详情'))):
             return True
         raise _Skip('选马页顶部免费券无法核验')
     roi = (360, 210, 340, 50) if page.match.screen_id == LEGEND_LIST.screen_id else (330, 956, 360, 54)

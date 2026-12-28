@@ -1,3 +1,4 @@
+import re
 import time
 from datetime import timedelta
 
@@ -32,6 +33,13 @@ def _popup(engine, frame, *, entering, retry_card):
                                '花费', '兌換', '兑换', '消費', '消费', '抽取', '支付', '回復', '回复',
                                '寶石', '宝石', '道具')):
         return None
+
+    number = r'(?:\d+|\d{1,3}(?:,\d{3})+)'
+    if (any(i.score >= .90 and 320 <= i.box[1] <= 520 and
+            i.text.strip().rstrip('！!') in ('更新高分紀錄', '更新高分纪录') for i in items)
+            and any(i.score >= .90 and 460 <= i.box[1] <= 720 and
+                    re.fullmatch(rf'(?:{number}pt|第{number}名)', i.text.replace(' ', ''), re.I) for i in items)):
+        return 'arena.high_score', (360, 640)
 
     def region(left, top, right, bottom):
         return ''.join(i.text for i in items for x, y, w, h in [i.box] if i.score >= .85
@@ -91,6 +99,8 @@ def _settlement(ctx, page, frame, expected):
 def _wait(ctx, expected):
     started, misses, popups = time.monotonic(), 0, 0
     entering = expected == (s.ARENA_LOBBY,)
+    settling = any(page in expected for page in (s.ARENA_WIN_DETAIL, s.ARENA_REWARD, *s.DONE))
+    popup_limit = 3 if entering else 2 if settling else 1
     retry_card = entering
     # 扣款后可能长时间停留在旧帧，绝不重发參賽。
     grace = 25 if expected == (s.ARENA_RESULT,) else 1.5
@@ -113,11 +123,11 @@ def _wait(ctx, expected):
                 return ready, frame
         misses += 1
         elapsed = time.monotonic() - started
-        if popups < (3 if entering else 1) and ctx.navigator.should_trigger_l3(
+        if popups < popup_limit and ctx.navigator.should_trigger_l3(
                 misses, elapsed, min_elapsed_s=probe_at):
             popup = _popup(ctx.engine, frame, entering=entering, retry_card=retry_card)
             retry_card = False
-            if popup:
+            if popup and s.ARENA_ITEM_SELECT not in expected:
                 _tap(ctx, *popup)
                 if popup[0] != s.ARENA_RACE.screen_id:
                     popups += 1

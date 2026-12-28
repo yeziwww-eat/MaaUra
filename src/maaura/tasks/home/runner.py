@@ -57,16 +57,19 @@ def _race_tab(items):
             and _unique(items, '主頁面', 315, 1230, 395, 1270))
 
 
-def _challenge_hub(items):
+def _challenge_hub(ctx, frame, items):
     return (_unique(items, '每日挑戰內容', 260, 740, 540, 815)
             and _unique(items, '每日競賽', 90, 950, 340, 1040)
             and _unique(items, '每日傳奇競賽', 370, 950, 640, 1040)
-            and _unique(items, '主頁面', 315, 1225, 395, 1275))
+            and _home_tab_ready(ctx, frame, items))
 
 
 def _story_tab(ctx, frame, items):
-    if not (_unique(items, '故事', 30, 150, 160, 220) and _unique(items, '主線故事', 100, 860, 320, 970)):
-        return False
+    return (_unique(items, '故事', 30, 150, 160, 220) and _unique(items, '主線故事', 100, 860, 320, 970)
+            and _home_tab_ready(ctx, frame, items))
+
+
+def _home_tab_ready(ctx, frame, items):
     if _unique(items, '主頁面', 315, 1225, 395, 1275):
         return True
     # 全屏检测会把底栏图标混入字框；只在原位唯一低分同文时复核，不降高危带阈值。
@@ -182,7 +185,7 @@ def _navigate(ctx, frame, items, text, starting):
     if not any(w in text for w in ('确定', '确认', '取消')):
         if _race_tab(items):
             screen = 'home.race_tab'
-        elif _challenge_hub(items):
+        elif _challenge_hub(ctx, frame, items):
             screen = 'home.challenge_hub'
         else:
             screen = 'home.story_tab' if _story_tab(ctx, frame, items) else None

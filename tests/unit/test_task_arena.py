@@ -83,6 +83,28 @@ class ArenaTests(TestCase):
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual(self.taps[2:4], [(360, 1180), (345, 820)])
 
+    def test_high_score_then_promotion(self):
+        score = [OcrItem('更新高分紀錄！', .9488, (170, 400, 380, 68)),
+                 OcrItem('第8,130名', .985, (180, 501, 356, 87)),
+                 OcrItem('1,223,877 pt', .9945, (205, 621, 320, 63))]
+        promotion = [OcrItem('CLASS 晉級', .99, (150, 200, 220, 40)),
+                     OcrItem('首次晉級報酬', .99, (180, 450, 200, 40)),
+                     OcrItem('繼續', .99, (310, 1160, 100, 40))]
+        result = self.delayed(START + ROUND[:4] + ['loading'] * 11 + ROUND[4:], [score, promotion])
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertEqual(self.taps[7:9], [(360, 640), (360, 1179)])
+
+    def test_high_score_guards(self):
+        title = OcrItem('更新高分纪录！', .95, (170, 400, 380, 68))
+        points = OcrItem('1,223,877 pt', .99, (205, 621, 320, 63))
+        spend = OcrItem('消耗RP1', .99, (450, 910, 130, 30))
+        for popup in ([title], [title, points, spend], [title, OcrItem('123 pt', .89, points.box)]):
+            result = self.delayed(START + ROUND[:4] + ['loading'] * 6, [popup])
+            self.assertEqual(result.status, Status.NEEDS_REVIEW)
+            self.assertNotIn((360, 640), self.taps)
+        self.delayed(START + ROUND[:2] + ['loading'] * 6, [[title, points]])
+        self.assertNotIn((360, 640), self.taps)
+
     def test_unsafe_weekly_rewards(self):
         for word in ('再次參賽', '回復RP', '寶石', '關閉'):
             popup = [OcrItem('CLASS 維持', .99, (150, 200, 220, 40)), OcrItem(word, .99, (100, 800, 120, 40)),
