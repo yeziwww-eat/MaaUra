@@ -52,9 +52,9 @@ def _unique(items, label, left, top, right, bottom):
                for i in items for x, y, w, h in [i.box]) == 1
 
 
-def _race_tab(items):
+def _race_tab(ctx, frame, items):
     return (_unique(items, '競賽', 30, 155, 160, 215) and _unique(items, '隊伍競技場', 80, 850, 340, 965)
-            and _unique(items, '主頁面', 315, 1230, 395, 1270))
+            and _home_tab_ready(ctx, frame, items))
 
 
 def _challenge_hub(ctx, frame, items):
@@ -73,7 +73,7 @@ def _home_tab_ready(ctx, frame, items):
     if _unique(items, '主頁面', 315, 1225, 395, 1275):
         return True
     # 全屏检测会把底栏图标混入字框；只在原位唯一低分同文时复核，不降高危带阈值。
-    labels = [i for i in items if i.text == '主頁面' and 1225 <= i.box[1] <= 1275]
+    labels = [i for i in items if i.text in ('主頁面', '主页面') and 1225 <= i.box[1] <= 1275]
     if len(labels) != 1 or not 315 <= labels[0].box[0] <= 395 or labels[0].score >= .9:
         return False
     return _unique(ctx.engine.ocr_roi(frame, (313, 1239, 84, 22), only_rec=True), '主頁面', 315, 1225, 395, 1275)
@@ -183,7 +183,7 @@ def _navigate(ctx, frame, items, text, starting):
         return None, 'advance'
     # 一级页系统返回键无效，只有标题、入口与底栏同帧定位才允许切页。
     if not any(w in text for w in ('确定', '确认', '取消')):
-        if _race_tab(items):
+        if _race_tab(ctx, frame, items):
             screen = 'home.race_tab'
         elif _challenge_hub(ctx, frame, items):
             screen = 'home.challenge_hub'

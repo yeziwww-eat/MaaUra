@@ -53,6 +53,9 @@ class HomeTests(unittest.TestCase):
                 return [OcrItem('資料下載中', .99, roi)]
             if frame == 'startup' and roi == (234, 1125, 122, 36):
                 return [OcrItem('遊戲啟動中', .99, roi)]
+            if frame in ('race', 'race_low') and roi == (313, 1239, 84, 22):
+                self.assertIs(kwargs['only_rec'], True)
+                return [OcrItem('主頁面', .9666 if frame == 'race' else .899, roi)]
             if frame == 'challenge' and roi == (313, 1239, 84, 22):
                 self.assertIs(kwargs['only_rec'], True)
                 return [OcrItem('主頁面', .967, roi)]
@@ -251,6 +254,16 @@ class HomeTests(unittest.TestCase):
         self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.race_tab', allow_danger_band=True)
         for partial in (items[:2], items[1:], items + ['取消']):
             self.simulate([None] * 11 + [HOME], partial)
+            self.engine.tap.assert_not_called()
+
+    def test_race_tab_simplified_home_recheck(self):
+        items = [OcrItem('競賽', .999, (47, 160, 86, 50)), OcrItem('隊伍競技場', .998, (135, 901, 153, 37)),
+                 OcrItem('主页面', .7959, (328, 1240, 59, 20))]
+        result = self.simulate(['race'] * 11 + [HOME], items)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.race_tab', allow_danger_band=True)
+        for frame in ('race_low', None):
+            self.simulate([frame] * 11 + [HOME], items)
             self.engine.tap.assert_not_called()
 
     def test_challenge_hub_needs_all_four_anchors_without_dialog(self):
