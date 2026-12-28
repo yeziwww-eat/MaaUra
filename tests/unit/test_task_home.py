@@ -235,6 +235,24 @@ class HomeTests(unittest.TestCase):
             self.simulate(frames, items)
             self.engine.tap.assert_not_called()
 
+    def test_train_confirm_cancel_requires_all_anchors(self):
+        title = OcrItem('最後確認', .99, (296, 46, 128, 38))
+        cancel = OcrItem('取消', .99, (161, 1161, 79, 39))
+        body = ['一般培育', '自主訓練培育', '將消耗15TP開始培育']
+        for label in ('開始培育', '開始自主訓練培育'):
+            right = OcrItem(label, .99, (393, 1165, 235, 32))
+            items = [title, *body, cancel, right]
+            self.assertEqual(self.simulate([None] * 11 + [HOME], items).status, TaskStatus.SUCCESS)
+            self.engine.tap.assert_called_once_with(200, 1180, asserted_screen='home.train_confirm_cancel',
+                                                    allow_danger_band=True)
+            for partial in (items[1:], items[:-1], items + ['寶石'], items + ['恢復道具'], items + ['抽卡'],
+                            [title, *body, right, OcrItem('取消', .99, (261, 1161, 79, 39))],
+                            items[:-1] + [OcrItem(label, .89, right.box)],
+                            items[:-1] + [OcrItem(label, .99, (349, 1165, 235, 32))]):
+                self.simulate([None] * 11 + [HOME], partial)
+                self.engine.tap.assert_not_called()
+                self.engine.press_key.assert_not_called()
+
     def test_login_dialogs_require_exact_anchors(self):
         notice = [OcrItem('公告', .999, (325, 44, 69, 41)), OcrItem('關閉', .987, (325, 1164, 69, 34))]
         promo = [OcrItem('可購買高級通行證', .999, (234, 396, 251, 36)),

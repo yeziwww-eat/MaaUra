@@ -19,10 +19,8 @@ from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 
-
 def item(t, x=240, y=1093):
     return OcrItem(t, 1., (x, y, 20, 20))
-
 
 LINE = (item('ＴＰ'), item('35', 460), item('50', 320), item('999', 559, 1070))
 FIXED_IDS = ['ura_1', 'aoharu_2', 'mant_3', 'grand_live_4', 'grand_masters_5', 'larc_6',
@@ -33,7 +31,6 @@ ISLAND = {**URA, 270: [], 680: ['歡迎来到 無人鳥 DESIGN YOUR ISLAND 突�
 RUNNING = {0: ['自主訓練中'], 320: [], 925: []}
 MENU = [item('選單', 320, 80), OcrItem('前往主頁面', .9929, (155, 541, 146, 32)),
         OcrItem('放棄', .99, (519, 537, 76, 37))]
-
 
 class Replay:
     def __init__(self, frames):
@@ -124,7 +121,6 @@ class Replay:
 
     def dump_failure_frames(self, reason, *, runtime_root):
         self.dumps.append(reason)
-
 
 class TestTrain(TestCase):
     def play(self, *frames, tp=50, allow_unverified=False, **options):
@@ -228,6 +224,10 @@ class TestTrain(TestCase):
 
     def test_tp_geometry(self):
         self.assertEqual(parse_tp_cost_line(LINE), (50, 35))
+        for text, expected in (('86 71', (86, 71)), ('86▸71', (86, 71)), ('671', None), ('86 -71', None)):
+            wide = OcrItem(text, .91, (346, 1091, 133, 30))
+            self.assertEqual(parse_tp_cost_line((LINE[0], wide)), expected, text)
+            self.assertIsNone(parse_tp_cost_line((LINE[0], wide, item('72', 430))))
         for bad in (item('34', 460), item('-35', 460), item('35', 511), item('35', 460, 1062)):
             self.assertIsNone(parse_tp_cost_line((LINE[0], LINE[2], bad)))
         self.assertIsNone(parse_tp_cost_line((*LINE, item('72', 430))))

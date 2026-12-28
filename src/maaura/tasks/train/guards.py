@@ -17,13 +17,21 @@ def parse_tp_cost_line(items: Sequence[OcrItem], *, expected_cost: int = 15) -> 
     if not (220 <= x <= 260 and abs(y - 1093) <= 28):
         return None
     values = []
+    merged = None
     for i in items:
         if 40 <= i.box[0] - x <= 270 and abs(i.box[1] - y) <= 30:
             text = normalize('NFKC', i.text).strip()
             if re.fullmatch('[0-9]{1,4}', text):
                 values.append((i.box[0], int(text)))
+            elif i.box[2] >= 85 and (pair := re.fullmatch(r'([0-9]{1,4})\s*(?:[▸▶►>→]|\s)\s*([0-9]{1,4})', text)):
+                if merged is not None:
+                    return None
+                merged = int(pair[1]), int(pair[2])
             elif re.search(r'\d|[-−]', text):
                 return None
+    # 箭头可能被识别成空格；必须扫完整行排除额外数字，不能命中宽框就放行。
+    if merged is not None:
+        return merged if not values and merged[0] - merged[1] == expected_cost else None
     if len(values) != 2 or values[0][0] == values[1][0]:
         return None
     before, after = (v for _, v in sorted(values))

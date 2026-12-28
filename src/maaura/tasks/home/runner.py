@@ -142,6 +142,17 @@ def _dialog_action(ctx, items, title, hints, rows, button, screen, action):
 
 
 def _startup_dialog(ctx, items, text):
+    # 培育确认含消耗动词，缺锚时不能退回通用导航，更不能点右侧扣费钮。
+    starts = ('开始培育', '开始自主训练培育')
+    if '最後确认' in text or any(label in text for label in starts):
+        if (any(word in text for word in ('宝石', '抽卡', '转蛋', '彩虹结晶', '恢复', '回复', '道具', '购买'))
+                or not _unique(items, '最後確認', 310, 40, 410, 90)
+                or not _unique(items, '取消', 160, 1150, 240, 1205)
+                or not any(i.score >= .9 and i.box[0] >= 350 and 1145 <= i.box[1] <= 1210
+                           and any(label in normalize_for_match(i.text) for label in starts) for i in items)):
+            return None, 'hold'
+        ctx.engine.tap(200, 1180, asserted_screen='home.train_confirm_cancel', allow_danger_band=True)
+        return None, 'advance'
     if '连线错误' in text.translate(ICON_CHARS):
         return _conn_error(ctx, items, text)
     if (allowed := login_reward_allowed(items, text)) is not None:
