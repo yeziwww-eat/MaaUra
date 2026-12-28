@@ -67,12 +67,12 @@ class ArenaTests(TestCase):
         self.assertEqual(self.engine.fullscreen_ocr_fallback.call_count, fallback_calls)
         return result
 
-    def delayed(self, frames, popups):
+    def delayed(self, frames, popups, step=4):
         self.engine.reset_mock()
         self.engine.fullscreen_ocr_fallback.side_effect = popups
         clock = Mock(return_value=0)
         def advance(_):
-            clock.return_value += 4
+            clock.return_value += step
         with patch('maaura.tasks.arena.runner.time.monotonic', clock), \
                 patch('maaura.tasks.arena.runner.time.sleep', advance):
             return self.play(frames, fallback_calls=len(popups))
@@ -92,7 +92,7 @@ class ArenaTests(TestCase):
         promotion = [OcrItem('CLASS 晉級', .99, (150, 200, 220, 40)),
                      OcrItem('首次晉級報酬', .99, (180, 450, 200, 40)),
                      OcrItem('繼續', .99, (310, 1160, 100, 40))]
-        result = self.delayed(START + ROUND[:4] + ['loading'] * 11 + ROUND[4:], [score, promotion])
+        result = self.delayed(START + ROUND[:4] + ['loading'] * 19 + ROUND[4:], [score, promotion])
         self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
         self.assertEqual(self.taps[7:9], [(360, 640), (360, 1179)])
 
@@ -101,7 +101,7 @@ class ArenaTests(TestCase):
         points = OcrItem('1,223,877 pt', .99, (205, 621, 320, 63))
         spend = OcrItem('消耗RP1', .99, (450, 910, 130, 30))
         for popup in ([title], [title, points, spend], [title, OcrItem('123 pt', .89, points.box)]):
-            result = self.delayed(START + ROUND[:4] + ['loading'] * 6, [popup])
+            result = self.delayed(START + ROUND[:4] + ['loading'] * 10, [popup])
             self.assertEqual(result.status, Status.NEEDS_REVIEW)
             self.assertNotIn((360, 640), self.taps)
         self.delayed(START + ROUND[:2] + ['loading'] * 6, [[title, points]])
@@ -134,7 +134,7 @@ class ArenaTests(TestCase):
 
     def test_timeout_spend_boundary(self):
         for prefix, status, taps in [([], Status.RECOVERABLE, 0), (START + ROUND[:3], Status.NEEDS_REVIEW, 1)]:
-            result = self.delayed(prefix + ['loading'] * 8, [[]])
+            result = self.delayed(prefix + ['loading'] * 10, [[]])
             self.assertEqual((result.status, result.spent_rp), (status, 0))
             self.assertEqual(self.taps.count((505, 905)), taps)
 
@@ -213,6 +213,21 @@ class ArenaTests(TestCase):
         self.assertEqual(self.taps.count((505, 905)), 1)
         self.assertEqual(self.taps[-4:], [(360, 1110), (359, 1173), (360, 1179), (573, 1179)])
         self.assertNotIn((190, 1179), self.taps)
+
+    def test_summary_after_25_seconds(self):
+        self.engine.ocr_roi.side_effect = [self.engine.ocr_roi.return_value, [OcrItem('繼續', .988, (322, 1093, 76, 35))]]
+        frames = START + ROUND[:4] + ['loading'] * 5 + ['arena.summary'] + ROUND[5:]
+        result = self.delayed(frames, [], step=5)
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertEqual(self.taps[6:8], [(360, 1180), (360, 1110)])
+
+    def test_resume_summary_without_rp(self):
+        from maaura.core.clock import now_local
+        self.ctx.ledger.observe_rp(0, now=now_local())
+        self.engine.ocr_roi.return_value = [OcrItem('繼續', .988, (322, 1093, 76, 35))]
+        result = self.play(['arena.summary', 'arena.reward', 'arena.done', 'arena.lobby'])
+        self.assertEqual((result.status, result.spent_rp, result.payload['completed']), (Status.SUCCESS, 0, 1))
+        self.assertEqual(self.taps, [(360, 1110), (360, 1179), (573, 1179)])
 
     def test_resume_locked_opponent(self):
         self.ctx = replace(self.ctx, allow_unverified=True)

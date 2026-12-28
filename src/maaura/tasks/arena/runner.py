@@ -123,6 +123,8 @@ def _wait(ctx, expected, skips=None):
     # 实机切入大厅会先黑屏再 Connecting，过早调用一次性兜底会把加载帧判为迷路。
     if expected in ((s.ARENA_RACE,), (s.ARENA_LOBBY,), (s.ARENA_ENTRY,), (s.ARENA_ITEM_SELECT,)) or s.ARENA_SELECT in expected:
         grace = 20
+    if s.ARENA_SUMMARY in expected or s.ARENA_WIN in expected:
+        grace = 35  # 五场滚动和礼盒动画实测超过 20 秒，须等「繼續」淡入。
     probe_at = 3 if entering else grace
     while time.monotonic() - started < grace + 8:
         ctx.check_cancelled()
@@ -190,8 +192,7 @@ def run_arena(ctx):
     cfg, nav = ArenaPlugin().validate_settings(ctx.settings), ctx.navigator
     started = nav.reset_perf()
     planned = completed = spent = 0
-    skips = None
-    spend_attempted = False
+    skips, spend_attempted = None, False
     reserve = cfg['reserve_rp']
 
     def finish(status, reason, retry=None):
@@ -201,24 +202,30 @@ def run_arena(ctx):
                           payload=dict(planned=planned, completed=completed))
 
     try:
-        page, frame = _wait(ctx, s.START)
-        now = now_local()
-        if page == s.COMMON_HOME and (rp := ctx.engine.read_rp(frame)) is not None:
-            if rp[1] != RP_MAX or not 0 <= rp[0] <= RP_MAX:
-                return finish(Status.SKIPPED, 'RP 读数越界')
-            ctx.ledger.observe_rp(rp[0], now=now, maximum=rp[1])
-        estimate = ctx.ledger.estimate_rp(now)
-        if estimate is None or not 0 <= estimate[0] <= RP_MAX:
-            return finish(Status.SKIPPED, '无法读取当前 RP，fail-closed 停手')
-        available, anchor = estimate
-        planned = max(0, available - reserve)
-        if cfg['mode'] == 'count':
-            planned = min(planned, cfg['target_count'])
-        retry = anchor + timedelta(seconds=RP_RECOVERY_SECONDS * (reserve + 1 - available + planned))
-        if not planned:
-            return finish(Status.SKIPPED, 'RP 不足', retry)
+        page, frame = _wait(ctx, (*s.START, s.ARENA_SUMMARY))
+        resumed = spend_attempted = page == s.ARENA_SUMMARY
+        if resumed:
+            planned = 1
+        else:
+            now = now_local()
+            if page == s.COMMON_HOME and (rp := ctx.engine.read_rp(frame)) is not None:
+                if rp[1] != RP_MAX or not 0 <= rp[0] <= RP_MAX:
+                    return finish(Status.SKIPPED, 'RP 读数越界')
+                ctx.ledger.observe_rp(rp[0], now=now, maximum=rp[1])
+            estimate = ctx.ledger.estimate_rp(now)
+            if estimate is None or not 0 <= estimate[0] <= RP_MAX:
+                return finish(Status.SKIPPED, '无法读取当前 RP，fail-closed 停手')
+            available, anchor = estimate
+            planned = max(0, available - reserve)
+            if cfg['mode'] == 'count':
+                planned = min(planned, cfg['target_count'])
+            retry = anchor + timedelta(seconds=RP_RECOVERY_SECONDS * (reserve + 1 - available + planned))
+            if not planned:
+                return finish(Status.SKIPPED, 'RP 不足', retry)
         for _ in range(16 * planned):
             if completed == planned and page in (s.ARENA_LOBBY, s.COMMON_HOME):
+                if resumed:
+                    return finish(Status.SUCCESS, '竞技场残局结算完成')
                 next_run = retry if available - completed <= reserve else next_game_day_reset(now_local())
                 return finish(Status.SUCCESS, '竞技场完成', next_run)
             pos, expected = s.ROUTE[page]
@@ -227,6 +234,8 @@ def run_arena(ctx):
             elif page == s.ARENA_SELECT:
                 pos = s.OPPONENTS[cfg['opponent_slot']]
             elif page == s.ARENA_ITEM_SELECT:
+                if resumed:
+                    return finish(Status.NEEDS_REVIEW, '续结模式禁止二次消费')
                 if cfg['dry_run']:
                     return finish(Status.SKIPPED, 'dry_run 拦截：已到达選擇道具页，扣 RP 前停手')
                 if cfg['enabled'] is not True or not (ArenaPlugin.verified is True or ctx.allow_unverified is True):
@@ -243,20 +252,19 @@ def run_arena(ctx):
             page, frame = _wait(ctx, expected, skips)
         raise TimeoutError('竞技场步骤超限')
     except (TimeoutError, RedlineViolationError, _UnverifiedCost) as exc:
-        status = Status.NEEDS_REVIEW
-        if isinstance(exc, RedlineViolationError):
-            status = Status.BLOCKED_REDLINE
-        elif isinstance(exc, TimeoutError) and not spend_attempted and spent == 0:
-            status = Status.RECOVERABLE
-        _dump_stop(ctx)
-        return finish(status, str(exc))
+        return finish(_stop(ctx, exc, spend_attempted or spent > 0), str(exc))
 
 
-def _dump_stop(ctx):
+def _stop(ctx, exc, attempted):
     try:
         ctx.engine.dump_failure_frames('arena_stop', runtime_root=ctx.runtime_root)
     except OSError as error:
         ctx.log(f'竞技场留证失败：{error}')
+    if isinstance(exc, RedlineViolationError):
+        return Status.BLOCKED_REDLINE
+    if isinstance(exc, TimeoutError) and not attempted:
+        return Status.RECOVERABLE
+    return Status.NEEDS_REVIEW
 
 
 def _confirm(ctx, need, frame):
