@@ -98,10 +98,26 @@ def _route(settings):
                    s.DAILY_EVENTS: (s.center(event.roi), (difficulty,)),
                    difficulty: (None, (s.DAILY_ENTRY,)),
                    s.DAILY_ENTRY: (None, (s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)),
-                   s.DAILY_SELECT: (None, (s.DAILY_BATCH_CONFIRM,)),
+                   s.DAILY_SELECT: (None, (s.DAILY_BATCH_CONFIRM, s.DAILY_ENTRY)),
                    s.DAILY_BATCH_CONFIRM: (s.center(FINAL_BUTTON), (s.DAILY_SUMMARY,)),
                    s.DAILY_SUMMARY: (None, (s.DAILY_DIFFICULTY, s.DAILY_EVENTS, s.DAILY_HUB, COMMON_HOME))}
     return difficulty, transitions
+
+
+def _advance(ctx, nav, current, pos, expected):
+    options = dict(asserted_screen=current.screen_id, runtime_root=ctx.runtime_root,
+                   allow_danger_band=1090 <= pos[1] <= 1265)
+    if current != s.DAILY_SELECT:
+        timeout = 20 if current == s.DAILY_BATCH_CONFIRM else 8
+        return nav.tap_and_wait(pos, expected, timeout_s=timeout, **options)
+    try:
+        return nav.tap_and_wait(pos, expected, timeout_s=4, **options)
+    except NavigationTimeoutError:
+        fresh = nav.wait_for_screen((*expected, current), timeout_s=1, runtime_root=ctx.runtime_root)
+        if fresh.match.screen_id != current.screen_id:
+            return fresh
+        ctx.check_cancelled()
+        return nav.tap_and_wait(pos, expected, timeout_s=4, **options)
 
 
 def _navigate(ctx, nav, settings, plugin, payload):
@@ -150,9 +166,9 @@ def _navigate(ctx, nav, settings, plugin, payload):
                 pos = s.center(hit.match.matched_roi if current == difficulty else current.anchors[-1].roi)
         ctx.check_cancelled()
         expected = tuple(t for t in (*POPUPS, *targets) if t != current)
-        hit = nav.tap_and_wait(pos, expected, asserted_screen=current.screen_id, runtime_root=ctx.runtime_root,
-                               allow_danger_band=1090 <= pos[1] <= 1265,
-                               timeout_s=20 if current == s.DAILY_BATCH_CONFIRM else 8)
+        if current == s.DAILY_BATCH_CONFIRM:
+            payload['spend_attempted'] = True
+        hit = _advance(ctx, nav, current, pos, expected)
     return Status.NEEDS_REVIEW, '每日竞赛超出步数上限'
 
 
@@ -163,7 +179,7 @@ def run_daily_race(ctx):
     if not set(COMMON_REDLINE_SPECS).issubset(nav.redline_specs):
         nav = Navigator(ctx.engine, redline_specs=(*COMMON_REDLINE_SPECS, *nav.redline_specs))
     started = nav.reset_perf()
-    payload = {}
+    payload = dict(spend_attempted=False)
     try:
         try:
             status, reason = _navigate(ctx, nav, settings, plugin, payload)
@@ -178,7 +194,8 @@ def run_daily_race(ctx):
                     ctx.log(f'红线留证失败：{error}')
             else:
                 nav.inspect_unknown_l3(frame, reason='daily_race_unknown', runtime_root=ctx.runtime_root)
-                status, reason = Status.NEEDS_REVIEW, str(exc)
+                status = Status.NEEDS_REVIEW if payload['spend_attempted'] else Status.RECOVERABLE
+                reason = str(exc)
     except RedlineViolationError as exc:
         status, reason = Status.BLOCKED_REDLINE, str(exc)
     perf = nav.snapshot_perf(started)

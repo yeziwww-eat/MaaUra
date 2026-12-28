@@ -35,7 +35,7 @@ class ArenaTests(TestCase):
                                ResourceLedger(runtime_root=tmp.name), Path(tmp.name))
         self.ctx.settings.update(enabled=True, dry_run=False)
 
-    def play(self, frames, **settings):
+    def play(self, frames, *, fallback_calls=0, **settings):
         self.ctx.settings.update(settings)
         screens = iter(frames)
 
@@ -55,13 +55,55 @@ class ArenaTests(TestCase):
             if self.current == 'loading':
                 return None
             sid = 'arena.win_detail' if self.current in ('early', 'dual') else self.current
+            if sid == 'arena.race' and all(p.screen_id != sid for p in expected):
+                return None
             return next(p for p in (*redline_specs, *expected) if p.screen_id == sid)
 
         self.engine.match.side_effect = match
         result = self.plugin.run(self.ctx)
         self.taps = [call.args for call in self.engine.tap.call_args_list]
-        self.engine.fullscreen_ocr_fallback.assert_not_called()
+        self.assertEqual(self.engine.fullscreen_ocr_fallback.call_count, fallback_calls)
         return result
+
+    def delayed(self, frames, popups):
+        self.engine.reset_mock()
+        self.engine.fullscreen_ocr_fallback.side_effect = popups
+        clock = Mock(return_value=0)
+        def advance(_):
+            clock.return_value += 4
+        with patch('maaura.tasks.arena.runner.time.monotonic', clock), \
+                patch('maaura.tasks.arena.runner.time.sleep', advance):
+            return self.play(frames, fallback_calls=len(popups))
+
+    def test_weekly_rewards(self):
+        first = [OcrItem('CLASS 維持', .99, (150, 200, 220, 40)), OcrItem('獲得報酬', .99, (180, 450, 200, 40)),
+                 OcrItem('繼續', .90, (310, 1160, 100, 40))]
+        second = [OcrItem('領取完畢', .99, (210, 450, 200, 40)), OcrItem('關閉', .98, (300, 800, 90, 40))]
+        result = self.delayed(START[:2] + ['loading'] * 6 + START[2:] + ROUND, [first, second])
+        self.assertEqual(result.status, Status.SUCCESS)
+        self.assertEqual(self.taps[2:4], [(360, 1180), (345, 820)])
+
+    def test_unsafe_weekly_rewards(self):
+        for word in ('再次參賽', '回復RP', '寶石', '關閉'):
+            popup = [OcrItem('CLASS 維持', .99, (150, 200, 220, 40)), OcrItem(word, .99, (100, 800, 120, 40)),
+                     OcrItem('繼續', .98, (310, 1160, 100, 40))]
+            blocked = word in ('回復RP', '寶石')
+            result = self.delayed(START[:2] + ['loading'] * 6, [popup] * (1 if blocked else 2))
+            self.assertEqual(result.status, Status.BLOCKED_REDLINE if blocked else Status.RECOVERABLE)
+            self.assertEqual(self.taps, [(545, 1215), (150, 380)])
+
+    def test_retry_entrance_once(self):
+        card = [OcrItem('降級區間內', .98, (153, 792, 140, 36)), OcrItem('隊伍競技場', .99, (134, 905, 154, 34))]
+        self.engine.ocr_roi.return_value = card
+        result = self.delayed(START[:2] + ['arena.race'] * 3 + START[2:] + ROUND, [card])
+        self.assertEqual(result.status, Status.SUCCESS)
+        self.assertEqual(self.taps.count((211, 852)), 2)
+
+    def test_timeout_spend_boundary(self):
+        for prefix, status, taps in [([], Status.RECOVERABLE, 0), (START + ROUND[:3], Status.NEEDS_REVIEW, 1)]:
+            result = self.delayed(prefix + ['loading'] * 8, [[]])
+            self.assertEqual((result.status, result.spent_rp), (status, 0))
+            self.assertEqual(self.taps.count((505, 905)), taps)
 
     def test_count(self):
         result = self.play(START + ROUND, opponent_slot=2)

@@ -15,12 +15,22 @@ def _guard(text):
         raise RedlineViolationError(verdict)
 
 
-def _popup(engine, frame):
+SEASON = ('維持', '维持', '晉級', '晋级', '降級', '降级', '結算', '结算', '結果發表', '结果发表',
+          '新賽季', '新赛季', '獲得報酬', '获得报酬', '領取完畢', '领取完毕', 'CLASS')
+ADVANCE = ('繼續', '继续', '關閉', '关闭', 'OK', '確定', '确定', 'NEXT')
+
+
+class _UnverifiedCost(Exception):
+    pass
+
+
+def _popup(engine, frame, *, entering, retry_card):
     items = engine.fullscreen_ocr_fallback(frame, reason='arena_unknown')
     text = ''.join(i.text for i in items).replace(' ', '').upper()
     _guard(text)
     if any(w in text for w in ('再次', '參賽', '参赛', '使用', '消耗', '購買', '购买', '花費',
-                               '花费', '兌換', '兑换', '消費', '消费', '抽取', '支付')):
+                               '花费', '兌換', '兑换', '消費', '消费', '抽取', '支付', '回復', '回复',
+                               '寶石', '宝石', '道具')):
         return None
 
     def region(left, top, right, bottom):
@@ -34,6 +44,21 @@ def _popup(engine, frame):
     if ('CLASS' in title and '晉級' in title.replace('首次晉級報酬', '') and '首次晉級報酬' in text
             and region(250, 1100, 470, 1240) == '繼續'):
         return 'arena.promotion', (360, 1179)
+    if not entering:
+        return None
+    buttons = [(x+w//2, y+h//2, i.score) for i in items for x, y, w, h in [i.box]
+               if i.text.strip().upper() in ADVANCE and 0 <= x+w//2 < 720 and 640 <= y+h//2 <= 1240]
+    if buttons:
+        if len(buttons) == 1 and buttons[0][2] >= .90 and any(word in text for word in SEASON):
+            return 'arena.season', buttons[0][:2]
+        return None
+    # 「降級區間內」也出现在普通入口卡片；只有同帧竞赛标题和唯一入口同时可见才可补点。
+    if retry_card and not any(w in text for w in (*ADVANCE, '取消', '確認', '确认')):
+        hit = engine.match(frame, (s.ARENA_RACE,), redline_specs=COMMON_REDLINE_SPECS)
+        if hit and hit.screen_id == s.ARENA_RACE.screen_id:
+            points = _card_points(items)
+            if len(points) == 1:
+                return hit.screen_id, points[0]
 
 
 def _tap(ctx, sid, pos):
@@ -64,7 +89,9 @@ def _settlement(ctx, page, frame, expected):
 
 
 def _wait(ctx, expected):
-    started, misses, recovered = time.monotonic(), 0, False
+    started, misses, popups = time.monotonic(), 0, 0
+    entering = expected == (s.ARENA_LOBBY,)
+    retry_card = entering
     # 扣款后可能长时间停留在旧帧，绝不重发參賽。
     grace = 25 if expected == (s.ARENA_RESULT,) else 1.5
     if s.ARENA_REWARD in expected or s.ARENA_RACE_END in expected or s.ARENA_WIN_DETAIL in expected:
@@ -72,6 +99,7 @@ def _wait(ctx, expected):
     # 实机切入大厅会先黑屏再 Connecting，过早调用一次性兜底会把加载帧判为迷路。
     if expected in ((s.ARENA_RACE,), (s.ARENA_LOBBY,), (s.ARENA_ENTRY,), (s.ARENA_ITEM_SELECT,)) or s.ARENA_SELECT in expected:
         grace = 20
+    probe_at = 3 if entering else grace
     while time.monotonic() - started < grace + 8:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='arena')
@@ -84,14 +112,30 @@ def _wait(ctx, expected):
             if ready := _settlement(ctx, page, frame, expected):
                 return ready, frame
         misses += 1
-        if not recovered and ctx.navigator.should_trigger_l3(misses, time.monotonic() - started, min_elapsed_s=grace):
-            popup = _popup(ctx.engine, frame)
-            if not popup:
+        elapsed = time.monotonic() - started
+        if popups < (3 if entering else 1) and ctx.navigator.should_trigger_l3(
+                misses, elapsed, min_elapsed_s=probe_at):
+            popup = _popup(ctx.engine, frame, entering=entering, retry_card=retry_card)
+            retry_card = False
+            if popup:
+                _tap(ctx, *popup)
+                if popup[0] != s.ARENA_RACE.screen_id:
+                    popups += 1
+                started, misses = time.monotonic(), 0
+                probe_at = 3 if entering else grace
+            elif not entering or elapsed >= grace:
                 break
-            _tap(ctx, *popup)
-            recovered = True
+            else:
+                probe_at = grace
         time.sleep(.15)
     raise TimeoutError('无法确认竞技场后继屏')
+
+
+def _card_points(items):
+    # 新赛季标签靠近卡片下边缘，向上偏移至卡面中心。
+    return [(x+w//2, y+h//2 - (70 if 900 <= y+h//2 <= 950 else 0))
+            for i in items for x, y, w, h in [i.box] if i.score >= .9
+            and i.text in ('隊伍競技場', '队伍竞技场') and 10 <= x+w//2 < 710 and 232 <= y+h//2 < 1032]
 
 
 def _entrance(ctx, frame):
@@ -101,9 +145,8 @@ def _entrance(ctx, frame):
             _, frame = _wait(ctx, (s.ARENA_RACE,))
         items = ctx.engine.ocr_roi(frame, (10, 232, 700, 800), only_rec=False)
         _guard(''.join(i.text for i in items))
-        points = [(x+w//2, y+h//2) for i in items for x, y, w, h in [i.box]
-                  if i.score >= .9 and i.text in ('隊伍競技場', '队伍竞技场')]
-        if len(points) == 1 and 232 <= points[0][1] < 1032:
+        points = _card_points(items)
+        if len(points) == 1:
             return points[0]
         if points:
             break
@@ -114,6 +157,7 @@ def run_arena(ctx):
     cfg, nav = ArenaPlugin().validate_settings(ctx.settings), ctx.navigator
     started = nav.reset_perf()
     planned = completed = spent = 0
+    spend_attempted = False
     reserve = cfg['reserve_rp']
 
     def finish(status, reason, retry=None):
@@ -154,6 +198,7 @@ def run_arena(ctx):
                 if cfg['enabled'] is not True or not (ArenaPlugin.verified is True or ctx.allow_unverified is True):
                     return finish(Status.SKIPPED, '未验收或未启用，禁止扣 RP')
                 _confirm(ctx, reserve + spent + 1, frame)
+                spend_attempted = True
             elif page == s.ARENA_RESULT:
                 spent += 1  # 结果页已经确认扣款，即使后续结算中断也要上报调度器。
             elif page in s.DONE:
@@ -161,13 +206,21 @@ def run_arena(ctx):
             _tap(ctx, page.screen_id, pos)
             page, frame = _wait(ctx, expected)
         raise TimeoutError('竞技场步骤超限')
-    except (TimeoutError, RedlineViolationError) as exc:
-        status = Status.BLOCKED_REDLINE if isinstance(exc, RedlineViolationError) else Status.NEEDS_REVIEW
-        try:
-            ctx.engine.dump_failure_frames('arena_stop', runtime_root=ctx.runtime_root)
-        except OSError as error:
-            ctx.log(f'竞技场留证失败：{error}')
+    except (TimeoutError, RedlineViolationError, _UnverifiedCost) as exc:
+        status = Status.NEEDS_REVIEW
+        if isinstance(exc, RedlineViolationError):
+            status = Status.BLOCKED_REDLINE
+        elif isinstance(exc, TimeoutError) and not spend_attempted and spent == 0:
+            status = Status.RECOVERABLE
+        _dump_stop(ctx)
         return finish(status, str(exc))
+
+
+def _dump_stop(ctx):
+    try:
+        ctx.engine.dump_failure_frames('arena_stop', runtime_root=ctx.runtime_root)
+    except OSError as error:
+        ctx.log(f'竞技场留证失败：{error}')
 
 
 def _confirm(ctx, need, frame):
@@ -176,6 +229,6 @@ def _confirm(ctx, need, frame):
     cost = ctx.engine.ocr_roi_text(frame, (448, 915, 130, 31), only_rec=True)
     _guard(text + cost)
     if text.strip() not in ('參賽！', '參賽!', '參賽') or cost.replace(' ', '') != '消耗RP1':
-        raise TimeoutError('未确认參賽按钮或消耗 RP 1')
+        raise _UnverifiedCost('未确认參賽按钮或消耗 RP 1')
     if not ctx.ledger.has_enough_rp(need, now=now_local()):
-        raise TimeoutError('未确认 RP 余额')
+        raise _UnverifiedCost('未确认 RP 余额')

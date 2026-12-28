@@ -23,7 +23,10 @@ class RaceSelectorTests(unittest.TestCase):
         self.engine = self.ctx.engine
         self.engine.match.return_value = None
         self.engine.capture.side_effect = [frame(), frame(), frame('草地'), frame('沙地', '一哩'),
-                                           frame('草地', '沙地', '一哩'), frame('草地', '一哩'), frame(), frame()]
+                                           frame('草地', '沙地', '一哩'), frame('草地', '一哩'), frame(), frame(), frame()]
+        delay = unittest.mock.patch.object(rs, 'sleep')
+        self.engine.attach_mock(delay.start(), 'delay')
+        self.addCleanup(delay.stop)
         self.text = {rs.RACE_INFO_ROI: '草地 一哩', rs.FILTER_OPEN_ROI: '評價',
                      rs.TITLE_ROI: '顯示設定', rs.RATING_ROI: '評價', rs.TAB_ROI: '篩選',
                      rs.GROUND_ROI: '場地資質', rs.FILTER_RESET_ROI: '重置篩選項目', rs.SORT_ROI: '降序',
@@ -70,6 +73,15 @@ class RaceSelectorTests(unittest.TestCase):
             call(71, 276, asserted_screen='race.filter'), call(295, 276, asserted_screen='race.filter'),
             call(518, 1182, asserted_screen='race.filter', allow_danger_band=True),
             call(641, 992, asserted_screen='race.select'), call(120, 750, asserted_screen='race.select')])
+
+        self.assertEqual(self.engine.mock_calls[-4:-1], [call.tap(120, 750, asserted_screen='race.select'),
+                         call.delay(.45), call.capture(tag='race.select')])
+
+    def test_redline_after_selection(self):
+        self.engine.match.side_effect = [None] * 8 + [COMMON_REDLINE_SPECS[1]]
+        with self.assertRaises(RedlineViolationError):
+            rs.select_best_runner(self.ctx)
+        self.assertEqual(self.engine.tap.call_count, 8)
 
     def test_empty(self):
         self.text[rs.LIST_NOTICE_ROI] = '沒有符合條件的賽馬娘'

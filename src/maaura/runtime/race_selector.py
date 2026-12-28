@@ -163,10 +163,11 @@ def select_best_runner(ctx: TaskContext, *, condition: TrackCondition | None = N
         tap((641, 992))
         if not wait(lambda: read(FILTER_OPEN_ROI) == '评价' and read(SORT_ROI) == '降序'):
             return failed('未确认评价降序')
-    return _select_card(ctx.engine, ui.frame, condition, tap)
+    return _select_card(ui, condition)
 
 
-def _select_card(engine, frame, condition, tap):
+def _select_card(ui, condition):
+    engine, frame = ui.ctx.engine, ui.frame
     if has_no_qualified_runner(engine.ocr_roi_text(frame, LIST_NOTICE_ROI)):
         return SelectionOutcome(SelectorStatus.NO_QUALIFIED_RUNNER, condition, reason='当前赛道无符合资质的候补赛马娘')
     if _norm(engine.ocr_roi_text(frame, SORT_ROI)) != '降序':
@@ -174,5 +175,8 @@ def _select_card(engine, frame, condition, tap):
     score = parse_first_card_score(engine.ocr_roi_text(frame, FIRST_CARD_SCORE_ROI))
     if score is None:
         return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='首卡评价不可读')
-    tap(FIRST_CARD_POS)
+    ui.tap(FIRST_CARD_POS)
+    # 选中动画期间决定按钮已亮，但客户端仍会吞点。
+    sleep(.45)
+    ui.capture()
     return SelectionOutcome(SelectorStatus.SELECTED, condition, score, f'已选最高评分候补({score})')

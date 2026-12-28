@@ -31,6 +31,8 @@ class DailyRaceTest(unittest.TestCase):
 
         def match(frame, candidates, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+            if frame is None or (frame == s.DAILY_SELECT and frame not in candidates):
+                return None
             if candidates == (s.ENTRY_RACE_BUTTON,):
                 self.assertIs(frame, s.DAILY_ENTRY)
                 return MatchResult(candidates[0].screen_id, 1, (468, 1163, 100, 38), 1, False) if button else None
@@ -39,12 +41,36 @@ class DailyRaceTest(unittest.TestCase):
 
         engine.match.side_effect = match
         engine.perf.fullscreen_ocr_calls = 0
-        nav = Navigator(engine, redline_specs=COMMON_REDLINE_SPECS, sleep_fn=lambda _: None)
+        engine.dump_failure_frames.return_value = ()
+        engine.fullscreen_ocr_fallback.return_value = ()
+        clock = Mock(return_value=0)
+        def advance(_):
+            clock.return_value += 1
+        nav = Navigator(engine, redline_specs=COMMON_REDLINE_SPECS, sleep_fn=advance, monotonic_fn=clock)
         ctx = TaskContext(plugin.id, plugin.default_settings() | settings, engine, nav, None, allow_unverified=manual)
         selector = patch('maaura.tasks.daily_race.runner.select_best_runner', return_value=SelectionOutcome(selected, None))
         with selector as self.select, patch.object(DailyRacePlugin, 'verified', verified), patch('maaura.tasks.daily_race.runner.now_local',
                                                              return_value=datetime(2026, 12, 26, 12)):
             return plugin.run(ctx)
+
+    def test_select_returns_to_entry(self):
+        result = self.play((*PATH[:-1], s.DAILY_ENTRY, s.DAILY_BATCH_CONFIRM), button=True)
+        self.assertIn('dry_run', result.reason)
+        self.select.assert_called_once()
+        self.assertEqual(self.clicks[-3:], [(518, 1182), (360, 1080), (518, 1182)])
+
+    def test_select_retry_once(self):
+        frames = (*PATH[:-1], *([s.DAILY_SELECT] * 4), s.DAILY_BATCH_CONFIRM)
+        self.assertIn('dry_run', self.play(frames).reason)
+        self.assertEqual(self.clicks.count((360, 1080)), 2)
+        self.select.assert_called_once()
+
+    def test_timeout_spend_boundary(self):
+        for prefix, status, taps in [((), Status.RECOVERABLE, 0), (PATH[:1], Status.RECOVERABLE, 0),
+                                     (PATH, Status.NEEDS_REVIEW, 1)]:
+            result = self.play((*prefix, *([None] * 22)), verified=True, enabled=True, dry_run=False)
+            self.assertEqual(result.status, status)
+            self.assertEqual(self.clicks.count((516, 819)), taps)
 
     def test_dry_run(self):
         result = self.play(verified=True, enabled=True)
