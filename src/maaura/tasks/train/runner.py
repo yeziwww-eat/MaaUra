@@ -245,7 +245,8 @@ def _return_home(ctx, text, items):
             break
         if not menu_seen and text:
             s.tap(ctx, 'train.auto_running', point)
-        deadline = monotonic() + 2.0
+        started = monotonic()
+        deadline = started + 5.0
         while monotonic() < deadline:
             sleep(.20)
             frame, spec = s.observe(ctx, (COMMON_HOME,))
@@ -256,7 +257,9 @@ def _return_home(ctx, text, items):
             if home:
                 break
             # 淡入时标题可能先于按钮出现，后续漏识别也不能再点三横线关闭菜单。
-            menu_seen |= any(i.score >= .90 and normalize_for_match(i.text) == '选單' for i in items)
+            if not menu_seen and any(i.score >= .90 and normalize_for_match(i.text) == '选單' for i in items):
+                menu_seen = True
+                deadline = min(started + 6.0, max(deadline, monotonic() + 3.0))
         if home or menu_seen or not text:
             break
     if not home:

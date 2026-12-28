@@ -414,13 +414,23 @@ class TestTrain(TestCase):
             self.assertEqual(r.reason, '确认后未核实进入自主训练（严禁重试扣 TP）')
             self.assertEqual(self.engine.clicks, [(510, 1180)])
 
-    def menu_clock(self):
+    def menu_clock(self, *, capture_time=0):
         clock = self.enterContext(patch('maaura.tasks.train.runner.monotonic', return_value=0))
 
         def advance(seconds):
-            clock.return_value = round(clock.return_value + seconds, 2)
+            clock.return_value = round(clock.return_value + seconds + capture_time, 2)
 
         self.enterContext(patch('maaura.tasks.train.runner.sleep', side_effect=advance))
+        return clock
+
+    def test_menu_button_after_three_seconds(self):
+        clock = self.menu_clock(capture_time=.6)
+        r = self.play(FINAL, RUNNING, MENU[:1], MENU[:1], MENU[:1], MENU, COMMON_HOME,
+                      enabled=True, dry_run=False, allow_unverified=True)
+        self.assertEqual(clock.return_value, 3.2)
+        self.assertEqual((r.status, r.payload['backgrounded']), (Status.WAITING, True))
+        self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225), (228, 557)])
+        self.assertEqual(self.engine.screen, COMMON_HOME)
 
     def test_menu_fade_in(self):
         self.menu_clock()
@@ -430,7 +440,7 @@ class TestTrain(TestCase):
         self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225), (228, 557)])
 
     def test_menu_rejects_right_home_and_remembers_title(self):
-        self.menu_clock()
+        self.menu_clock(capture_time=.3)
         fake = [MENU[0], OcrItem('前往主頁面', .99, (450, 541, 146, 32))]
         r = self.play(FINAL, RUNNING, fake, *([RUNNING] * 9),
                       enabled=True, dry_run=False, allow_unverified=True)
@@ -438,7 +448,7 @@ class TestTrain(TestCase):
         self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225)])
 
     def test_manual_background(self):
-        self.menu_clock()
+        self.menu_clock(capture_time=.3)
         now = now_local()
         for mark, points in [('！', [(638, 1225)]), ('!', [(638, 1225), (638, 1218)])]:
             with patch('maaura.tasks.train.runner.now_local', return_value=now):
@@ -465,7 +475,7 @@ class TestTrain(TestCase):
             self.assertEqual((r.status, r.spent_tp, self.engine.clicks), (Status.SKIPPED, 0, []))
 
     def test_menu_failure_keeps_spend(self):
-        self.menu_clock()
+        self.menu_clock(capture_time=.3)
         now = now_local()
         with patch('maaura.tasks.train.runner.now_local', return_value=now):
             missed = [RUNNING] * (10 * len(s.MENU_ICON_POINTS))
