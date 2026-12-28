@@ -22,6 +22,17 @@ COMMON_REFILL_CONFIRM = ScreenSpec(
     anchors=(ScreenAnchor("common/refill_confirm.png", (40, 845, 650, 110)),),
     is_redline=True,
 )
+COMMON_RACE_SKIP = ScreenSpec(
+    'common.race_skip',
+    anchors=(ScreenAnchor('common/race_skip_btn.png', (515, 1175, 95, 95), 0.90),),
+)
+
+
+def race_skip_bright(frame):
+    # 灰暗禁用态仍可匹配图案，必须同帧核验白圆。
+    return (frame[1192:1254, 532:592, :3] > 210).all(axis=2).mean() > .35
+
+
 COMMON_HOME = ScreenSpec(
     "common.home",
     # 「選擇劇本」底栏仍亮起（0.992），主页中层空载卡死也可能保留页签。

@@ -13,7 +13,7 @@ from maaura.tasks.legend_race.screens import (
     DAILY_CARD, RESUME_BTN_ROI, RESUME_RACE_ROI, RESUME_TITLE_ROI,
     DATE_CHANGED, LEGEND_CHALLENGE_HUB, LEGEND_ENTRY, LEGEND_LIST, LEGEND_RACE_HUB, LEGEND_RESULT, LEGEND_SELECT,
 )
-from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
+from maaura.vision.common_screens import COMMON_HOME, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, race_skip_bright
 from maaura.vision.matcher import MatchResult
 from maaura.vision.navigator import NavigationTimeoutError, WaitOutcome
 from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard
@@ -346,7 +346,7 @@ def _paddock(ctx, frame, playback):
     return True
 
 
-def _settlement(ctx, frame, stage, playback):
+def _settlement(ctx, frame, stage, playback, skips=None):
     def read(roi):
         text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True) or ''
         _guard(ctx, text)
@@ -362,10 +362,17 @@ def _settlement(ctx, frame, stage, playback):
         if not won and not _LOSS.search(title):
             if stage == 'summary':
                 return None
-            if ('item_confirmed' not in playback and 'resumed_race' not in playback) or (
-                    stage == 'race' and _paddock(ctx, frame, playback)):
-                return stage
-            return _return_from_opponent(ctx, read, stage, playback)
+            if 'item_confirmed' in playback or 'resumed_race' in playback:
+                if stage == 'race' and _paddock(ctx, frame, playback):
+                    return stage
+                stage = _return_from_opponent(ctx, read, stage, playback)
+            if stage == 'race' and skips is not None and len(skips) < 8 and (
+                    not skips or time.monotonic() - skips[-1] >= 1.5):
+                hit = ctx.engine.match(frame, (COMMON_RACE_SKIP,), redline_specs=COMMON_REDLINE_SPECS)
+                if hit and hit.screen_id == COMMON_RACE_SKIP.screen_id and race_skip_bright(frame):
+                    _click(ctx, (561, 1223), hit.screen_id)
+                    skips.append(time.monotonic())
+            return stage
         # 下沿的背景字会被识别成第三个按钮，且拉低「繼續」的置信度。
         buttons = ctx.engine.ocr_roi(frame, (80, 1140, 560, 70), only_rec=False)
         _guard(ctx, ' '.join(i.text for i in buttons))
@@ -427,6 +434,7 @@ def _opponent(ctx, frame):
 def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool = False, initial_stage=None):
     started = time.perf_counter()
     stage = initial_stage
+    skips = []
     last = None
     for attempt in range(1, 721):
         ctx.check_cancelled()
@@ -451,7 +459,7 @@ def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool
         if hit:
             return WaitOutcome(hit, frame, attempt, time.perf_counter() - started)
         if stage:
-            stage = _settlement(ctx, frame, stage, playback)
+            stage = _settlement(ctx, frame, stage, playback, skips)
         elif playback is not None:
             if allow_item_confirm and 'item_confirmed' not in playback and _item_confirm(ctx, frame):
                 playback.update(item_confirmed=True, lineup=True)
@@ -480,7 +488,7 @@ def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool
                     last = label
         # 实机完整赛程超过一分钟，拍摄和快进图标均不是确认按钮。
         racing = playback and 'lineup' in playback
-        if time.perf_counter() - started >= (360 if racing else 15):
+        if time.perf_counter() - started >= (360 if racing else 45 if initial_stage else 15):
             break
         time.sleep(.65 if racing else .15)
     raise NavigationTimeoutError(tuple(t.screen_id for t in targets), ())

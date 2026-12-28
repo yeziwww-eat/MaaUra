@@ -510,6 +510,8 @@ class LegendRaceTests(unittest.TestCase):
         prefix = [] if pre else ['1/1']*3
         transition = ['', '', '', '', title or '東京優駿（日本打比）HARD', 'EX'] if paddock else []
         tail = ['', '限時特賣開放', '取消', '前往限時特賣', '勝利報酬', '參賽報酬', '繼續', '0/1'] if paddock else ['每日傳奇競賽', '返回']
+        if paddock:
+            transition += ['', '', '']
         self.engine.ocr_roi_text.side_effect = prefix + ['', '選擇道具', '請選擇道具', row,
             '取消', '參賽！', '消耗1', before, '1', '0', '1', *transition, '', '', '',
             '新的獎盃已置於獎盃室', '傳奇競賽VS東海帝皇', '關閉', '恭喜獲勝！', '勝利報酬',
@@ -532,9 +534,42 @@ class LegendRaceTests(unittest.TestCase):
             (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
         with patch('maaura.tasks.legend_race.runner.time.sleep'):
             return self.play(*start, 'watch', frame, frame, *([frame, frame] if paddock else []),
-                             *(['watch']*(5 if paddock else 4)), LEGEND_CHALLENGE_HUB if paddock else LEGEND_LIST,
+                             *(['watch']*(6 if paddock else 4)), LEGEND_CHALLENGE_HUB if paddock else LEGEND_LIST,
                              enabled=True, dry_run=False,
                              mode='target_name', target_name='東海帝皇')
+
+    def test_race_skip_brightness(self):
+        match = self.match
+
+        def with_skip(frame, candidates, *, redline_specs):
+            if frame is self.watch and candidates[0].screen_id == 'common.race_skip':
+                self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+                return candidates[0]
+            return match(frame, candidates, redline_specs=redline_specs)
+
+        self.match = with_skip
+        for value, count in ((110, 0), (250, 1)):
+            with self.subTest(value=value):
+                self.engine.reset_mock()
+                self.watch[1192:1254, 532:592] = value
+                result = self.item_race(pre=True, paddock=True)
+                self.assertEqual((result.status, result.payload['outcome']), (TaskStatus.SUCCESS, 'WIN'))
+                taps = [c for c in self.engine.tap.call_args_list if c.args == (561, 1223)]
+                self.assertEqual(len(taps), count)
+                if count:
+                    self.assertEqual(taps[0].kwargs, dict(asserted_screen='common.race_skip', allow_danger_band=True))
+
+    @patch('maaura.tasks.legend_race.runner.time.sleep')
+    @patch('maaura.tasks.legend_race.runner.time.perf_counter')
+    def test_summary_loading_20s(self, clock, sleep):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        clock.side_effect = lambda: 20 if self.engine.capture.call_count >= 3 else 0
+        buttons = (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))
+        self.engine.ocr_roi.side_effect = [(), buttons, buttons]
+        self.engine.ocr_roi_text.side_effect = ['', '恭喜獲勝！'] * 2 + ['勝利報酬', '參賽報酬', '繼續', '', '']
+        result = self.play('watch', 'watch', 'watch', COMMON_HOME, enabled=True, dry_run=False)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual([c.args for c in self.engine.tap.call_args_list], [(515, 1177), (360, 1178)])
 
     def test_item_confirm_once(self):
         self.assertEqual(self.item_race().status, TaskStatus.SUCCESS)

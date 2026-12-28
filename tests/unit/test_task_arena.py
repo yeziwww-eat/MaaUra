@@ -42,6 +42,8 @@ class ArenaTests(TestCase):
         def capture(*, tag):
             self.current = next(screens)
             frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+            if self.current in ('common.race_skip', 'arena.item_select', 'arena.done'):
+                frame[1192:1254, 532:592] = 255
             if self.current == 'arena.win_detail':
                 frame[1225, 300] = (21, 195, 112)
             elif self.current == 'dual':
@@ -133,6 +135,22 @@ class ArenaTests(TestCase):
         self.assertEqual(self.taps, [(545, 1215), (150, 380), (360, 843), (135, 670), (357, 1085),
                                     (505, 905), (360, 1180), (360, 640), (359, 1173), (360, 1179),
                                     (573, 1179), (79, 1163)])
+
+    @patch('maaura.tasks.arena.runner.time.sleep')
+    def test_race_skip_only_after_result(self, sleep):
+        result = self.play(START + ROUND[:4] + ['common.race_skip'] * 2 + ROUND[4:])
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertEqual(self.taps.count((561, 1223)), 1)
+        index = self.taps.index((561, 1223))
+        self.assertEqual(self.taps[index-1:index+2], [(360, 1180), (561, 1223), (360, 640)])
+        self.assertEqual(self.engine.tap.call_args_list[index].kwargs,
+                         dict(asserted_screen='common.race_skip', allow_danger_band=True))
+        for call in self.engine.match.call_args_list:
+            ids = [s.screen_id for s in call.args[1]]
+            if 'arena.item_select' in ids:
+                self.assertNotIn('common.race_skip', ids)
+            if 'arena.done' in ids and 'common.race_skip' in ids:
+                self.assertLess(ids.index('arena.done'), ids.index('common.race_skip'))
 
     def test_drain(self):
         frames = ['arena.done_single' if p == 'arena.done' else p for p in ROUND]

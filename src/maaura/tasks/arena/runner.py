@@ -6,7 +6,7 @@ from maaura.core.clock import RP_MAX, RP_RECOVERY_SECONDS, next_game_day_reset, 
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.arena import screens as s
 from maaura.tasks.arena.plugin import ArenaPlugin
-from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.common_screens import COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, race_skip_bright
 from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
 
 
@@ -96,7 +96,13 @@ def _settlement(ctx, page, frame, expected):
     return None
 
 
-def _wait(ctx, expected):
+def _wait(ctx, expected, skips=None):
+    candidates = expected
+    if skips is not None:
+        # 再次參賽双钮页可能只有明细锚点，优先排除这两类终态。
+        terminal = (*s.DONE, s.ARENA_WIN_DETAIL)
+        candidates = (*(p for p in expected if p in terminal), COMMON_RACE_SKIP,
+                      *(p for p in expected if p not in terminal))
     started, misses, popups = time.monotonic(), 0, 0
     entering = expected == (s.ARENA_LOBBY,)
     settling = any(page in expected for page in (s.ARENA_WIN_DETAIL, s.ARENA_REWARD, *s.DONE))
@@ -113,11 +119,17 @@ def _wait(ctx, expected):
     while time.monotonic() - started < grace + 8:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='arena')
-        hit = ctx.engine.match(frame, expected, redline_specs=COMMON_REDLINE_SPECS)
+        hit = ctx.engine.match(frame, candidates, redline_specs=COMMON_REDLINE_SPECS)
         if hit is not None:
             verdict = check_redline_screen(hit.screen_id)
             if verdict.blocked:
                 raise RedlineViolationError(verdict)
+            if hit.screen_id == COMMON_RACE_SKIP.screen_id:
+                if len(skips) < 6 and (not skips or time.monotonic() - skips[-1] >= 1.5) and race_skip_bright(frame):
+                    _tap(ctx, hit.screen_id, (561, 1223))
+                    skips.append(time.monotonic())
+                time.sleep(.15)
+                continue
             page = next(p for p in expected if p.screen_id == hit.screen_id)
             if ready := _settlement(ctx, page, frame, expected):
                 return ready, frame
@@ -167,6 +179,7 @@ def run_arena(ctx):
     cfg, nav = ArenaPlugin().validate_settings(ctx.settings), ctx.navigator
     started = nav.reset_perf()
     planned = completed = spent = 0
+    skips = None
     spend_attempted = False
     reserve = cfg['reserve_rp']
 
@@ -210,11 +223,13 @@ def run_arena(ctx):
                 _confirm(ctx, reserve + spent + 1, frame)
                 spend_attempted = True
             elif page == s.ARENA_RESULT:
+                skips = []
                 spent += 1  # 结果页已经确认扣款，即使后续结算中断也要上报调度器。
             elif page in s.DONE:
+                skips = None
                 completed += 1
             _tap(ctx, page.screen_id, pos)
-            page, frame = _wait(ctx, expected)
+            page, frame = _wait(ctx, expected, skips)
         raise TimeoutError('竞技场步骤超限')
     except (TimeoutError, RedlineViolationError, _UnverifiedCost) as exc:
         status = Status.NEEDS_REVIEW
