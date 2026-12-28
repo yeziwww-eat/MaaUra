@@ -706,6 +706,20 @@ class TestTrain(TestCase):
         self.assertEqual(self.play([*ready, ready[-1]]).status, Status.NEEDS_REVIEW)
         self.assertEqual(self.engine.clicks, [])
 
+    def test_event_complete(self):
+        modal = [item('達成報酬制霸！', 240, 400), item('已獲得所有活動個人報酬！', 150, 600), OcrItem('關閉', .9895, (322, 815, 75, 37))]
+        self.assertEqual(self.play(s.TRAIN_RANK, modal, COMMON_HOME).status, Status.SUCCESS)
+        self.assertEqual(self.engine.clicks, [(362, 1175), (359, 833)])
+
+    def test_resume_event_complete(self):
+        title, body = item('達成報酬製霸！', 240, 400), item('已獲得所有活動個人報酬！', 150, 600)
+        close = OcrItem('關閉', .9895, (322, 815, 75, 37))
+        result = self.play([title, body, close], COMMON_HOME, tp=0, dry_run=False)
+        self.assertEqual((result.status, result.spent_tp, self.engine.clicks), (Status.SUCCESS, 0, [(359, 833)]))
+        for extra in ([], [body, item('消耗', 250, 700)], [body, item('取消', 250, 700)]):
+            self.play([title, *extra, close], COMMON_REFILL_PANEL, tp=0, dry_run=False)
+            self.assertEqual(self.engine.clicks, [])
+
     def test_finished_dialog_home(self):
         early = [item('再次培育', 510, 860)]
         end = [*early, item('前往主頁面', 170, 860)]

@@ -161,6 +161,11 @@ def _factor_ready(items):
             and has(('確定因子', '確定'), 417, 544, 1140, 1195))
 
 
+def _is_event_complete(text):
+    return bool(re.search(r'达成[報报]酬[制製]霸', text) and re.search(r'已获得所有活动个人[報报]酬', text)
+                and not any(t in text for t in ('消耗', '购买', '宝石', '取消', 'tp')))
+
+
 def _result_action(spec, text, items):
     # 因子左键会额外扣 TP，二次确认还可能透出底页标题。
     if _factor_ready(items) and '确定要' not in text:
@@ -188,7 +193,7 @@ def _result_action(spec, text, items):
             return None
         raise s.Review('因子确认疑似扣费')
     footer = [i for i in items if i.score >= .9 and i.box[1] >= 925]
-    if any(t in text for t in ('前往主頁面', '前往主页面', '再次培育', '开放赛馬娘故事', '培育结束')):
+    if any(t in text for t in ('前往主頁面', '前往主页面', '再次培育', '开放赛馬娘故事', '培育结束')) or _is_event_complete(text):
         home = ('前往主頁面', '前往主页面')
         labels = home if any(t in text for t in home) else ('关闭',)
         targets = [i for i in items if i.score >= .9 and i.box[1] >= 700
@@ -385,7 +390,7 @@ def _advance(ctx, frame, action, seen, carousel):
 
 
 def _resume_settlement(ctx, frame, header, text):
-    if '培育等級' in header and s.is_grade(s.settlement(ctx, frame)[1]):
+    if _is_event_complete(text) or ('培育等級' in header and s.is_grade(s.settlement(ctx, frame)[1])):
         return _settle(ctx, None, frame)
     if '确认技能進化' in header or ('技能進化' in text and any(
             i.score >= .9 and i.text == '技能進化！' and 800 <= i.box[1] <= 890
