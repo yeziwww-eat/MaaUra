@@ -205,6 +205,7 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
     start = monotonic_fn()
     deadline, fallback = start + home_timeout_s, start + 1.5
     dismissed = title_extended = False
+    last_title_tap = float('-inf')
     while monotonic_fn() < deadline:
         check()
         frame = engine.capture()
@@ -238,9 +239,12 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
             if any(w in text for w in ('中斷的培育', '中斷的競賽', '繼續進行')):
                 return HardRecoveryResult(True, '检测到中断续接框，保留交由目标任务接管')
             check()
-            if monotonic_fn() < deadline:
+            now = monotonic_fn()
+            if now < deadline:
                 if is_title_screen(items, text):
-                    engine.tap(360, 640, asserted_screen='common.title', allow_danger_band=False)
+                    if now - last_title_tap >= 8.0:
+                        engine.tap(360, 640, asserted_screen='common.title', allow_danger_band=False)
+                        last_title_tap = now
                     if not title_extended:
                         deadline = min(start + home_timeout_s + 30.0, max(deadline, monotonic_fn() + 45.0))
                         title_extended = True

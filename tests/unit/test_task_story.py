@@ -212,6 +212,24 @@ class StoryTests(unittest.TestCase):
         self.assertEqual((r.payload['required_rank'], r.payload['actual_rank']), (1, 1))
         self.assertIn((518, 834), self.taps)
 
+    @patch('maaura.tasks.story.runner.monotonic', return_value=0)
+    def test_slow_selection_refreshes_decide_budget(self, clock):
+        self.cfg.update(enabled=True, dry_run=False)
+        detail = {s.EX_TITLE: '競賽詳情', s.EX_NAME: 'EX 練習賽', s.EX_TRACK: '京都草地3200m（長距離）順·外',
+                  s.EX_REQUIREMENT: '第2話開放條件：第1名', s.EX_ENTRY: '參賽'}
+        choose = (None, {(18, 12, 152, 30): '選擇參賽賽馬娘', s.EX_DECIDE: '決定'})
+        finish = (None, {s.EX_TITLE: '競賽結果', s.EX_RESULT: '第2名', s.EX_CLOSE: '結束'})
+
+        def select(*args, **kwargs):
+            clock.return_value += 18
+            return SelectionOutcome(SelectorStatus.SELECTED, None)
+
+        with patch('maaura.tasks.story.runner.select_best_runner', select):
+            result = self.replay(LIST, (None, detail), choose, choose, finish, allow_unverified=True)
+        self.assertEqual(self.taps.count((360, 1076)), 1)
+        self.engine.capture.assert_called_with(tag='ex_result')
+        self.assertEqual(result.payload['actual_rank'], 2)
+
     def test_main_story_entry_requires_unlock_and_no_spend(self):
         self.cfg.update(enabled=True, dry_run=False)
         detail = {s.EX_TITLE: '競賽詳情', s.EX_NAME: '阪神大賞典', s.EX_TRACK: '草地長距離',

@@ -134,8 +134,12 @@ def _grace(expected):
     return 1.5
 
 
-def _wait(ctx, expected, skips=None):
-    retry_lobby = expected == (s.ARENA_SELECT, s.ARENA_ENTRY)
+def _wait(ctx, expected, skips=None, *, retry_select_pos=None):
+    retry, retry_at = None, 4.0
+    if expected == (s.ARENA_SELECT, s.ARENA_ENTRY):
+        retry = s.ARENA_LOBBY, (360, 843)
+    elif expected == (s.ARENA_ENTRY,) and retry_select_pos is not None:
+        retry = s.ARENA_SELECT, retry_select_pos
     candidates = expected
     if skips is not None:
         # 再次參賽双钮页可能只有明细锚点，优先排除这两类终态。
@@ -171,12 +175,14 @@ def _wait(ctx, expected, skips=None):
             if page := _local_page(ctx.engine, frame, expected):
                 return page, frame
             local_at = elapsed + 1
-        if retry_lobby and elapsed >= 4.0:
-            lobby = _match(ctx, frame, (s.ARENA_LOBBY,))
-            if lobby and lobby.screen_id == s.ARENA_LOBBY.screen_id:
-                _tap(ctx, lobby.screen_id, (360, 843))
-                retry_lobby = False
+        if retry and elapsed >= retry_at:
+            source, pos = retry
+            anchor = _match(ctx, frame, (source,))
+            if (anchor and anchor.screen_id == source.screen_id) or _local_page(ctx.engine, frame, (source,)) == source:
+                _tap(ctx, source.screen_id, pos)
+                retry = None
                 continue
+            retry_at = elapsed + 1
         if popups < popup_limit and ctx.navigator.should_trigger_l3(
                 misses, elapsed, min_elapsed_s=probe_at):
             popup = _popup(ctx.engine, frame, entering=entering, retry_card=retry_card)
@@ -278,7 +284,7 @@ def run_arena(ctx):
                 skips = None
                 completed += 1
             _tap(ctx, page.screen_id, pos)
-            page, frame = _wait(ctx, expected, skips)
+            page, frame = _wait(ctx, expected, skips, retry_select_pos=pos if page == s.ARENA_SELECT else None)
         raise TimeoutError('竞技场步骤超限')
     except (TimeoutError, RedlineViolationError, _UnverifiedCost) as exc:
         return finish(_stop(ctx, exc, spend_attempted or spent > 0), str(exc))

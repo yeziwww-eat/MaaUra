@@ -138,7 +138,7 @@ class Tour:
     def read_slots(self):
         done, empty, timers = [], [], []
         for banner, blank, clock in s.SLOTS:
-            complete = self.read(banner, detect=True).rstrip('!/') == '巡演完成'
+            complete = self.read(banner).rstrip('!！') == '巡演完成'
             vacant = self.read(blank) == '請選擇巡演'
             seconds = parse_remaining_seconds(self.read(clock))
             if seconds is None and not vacant and not complete:

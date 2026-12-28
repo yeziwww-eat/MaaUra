@@ -57,7 +57,7 @@ class ArenaTests(TestCase):
             if self.current == 'loading':
                 return None
             sid = 'arena.win_detail' if self.current in ('early', 'dual') else self.current
-            if sid in ('arena.race', 'arena.lobby', 'arena.item_select') and all(p.screen_id != sid for p in expected):
+            if sid in ('arena.race', 'arena.lobby', 'arena.select', 'arena.item_select') and all(p.screen_id != sid for p in expected):
                 return None
             return next(p for p in (*redline_specs, *expected) if p.screen_id == sid)
 
@@ -76,6 +76,20 @@ class ArenaTests(TestCase):
         with patch('maaura.tasks.arena.runner.time.monotonic', clock), \
                 patch('maaura.tasks.arena.runner.time.sleep', advance):
             return self.play(frames, fallback_calls=len(popups))
+
+    def test_swallowed_opponent_tap_retries_once(self):
+        self.ctx.settings.update(opponent_slot=3)
+        attempts = []
+        def record(x, y, **kwargs):
+            if (x, y) == (135, 980):
+                self.assertEqual(kwargs, dict(asserted_screen='arena.select', allow_danger_band=False))
+                attempts.append(self.engine.capture.call_count)
+        self.engine.tap.side_effect = record
+        frames = START + ['arena.select'] * 5 + ROUND[1:2] + ['arena.item_select'] * 4 + ROUND[3:]
+        result = self.delayed(frames, [])
+        self.assertEqual(attempts, [4, 6])
+        self.assertEqual(self.taps.count((505, 905)), 1)
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
 
     def test_weekly_rewards(self):
         first = [OcrItem('CLASS 維持', .99, (150, 200, 220, 40)), OcrItem('獲得報酬', .99, (180, 450, 200, 40)),

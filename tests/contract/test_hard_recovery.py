@@ -108,6 +108,17 @@ class RecoveryContract(TestCase):
         self.recover.assert_called_once()
         self.engine.tap.assert_not_called()
 
+    def test_title_loading_cooldown(self):
+        taps = []
+        self.engine.capture.side_effect = lambda: sum(self.waits)
+        self.engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame >= 11 else None
+        self.engine.fullscreen_ocr_fallback.return_value = [Mock(text='TAP TO START', score=.99)]
+        self.engine.tap.side_effect = lambda *a, **kw: taps.append(sum(self.waits))
+        result = self.recover_now(self.engine, self.ledger, restart_pause_s=0)
+        self.assertTrue(result.ok)
+        self.assertEqual(taps, [1.5, 10.5])
+        self.engine.tap.assert_called_with(360, 640, asserted_screen='common.title', allow_danger_band=False)
+
     def test_slow_title_and_bounded_timeout(self):
         title = Mock(text='TAP TO START', score=.99)
         for title_at, home_at, end in ((50, 65, 65), (50, None, 96), (88, None, 120)):

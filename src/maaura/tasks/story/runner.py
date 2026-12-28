@@ -323,9 +323,9 @@ def run_story(ctx):
             # 首次练习赛没有观看结果按钮，3200 米全程播放超过三分钟。
             budget = {'play': 25, 'playing': 20, 'ex_live': 330, 'ex_start': 35}
             phase, deadline = target, monotonic() + budget.get(target, 15)
-        elif target == 'ex_decide':
-            phase = target
-        sleep(.5 if phase == 'ex_live' else .12)
+        elif target == 'ex_decide' and phase != target:
+            phase, deadline = target, monotonic() + 15
+        sleep(.08 if phase == 'ex_live' else .12)
     else:
         navigation = phase in ('start', 'category', 'parts', 'chapters', 'character', 'list')
         status = Status.RECOVERABLE if navigation else Status.NEEDS_REVIEW

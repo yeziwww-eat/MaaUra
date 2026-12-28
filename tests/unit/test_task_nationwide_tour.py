@@ -116,7 +116,17 @@ class TourTests(TestCase):
         self.assertFalse(self.taps)
         reward = {s.RESULT:'巡演完成', s.CLOSE:'關閉'}
         self.assertEqual(self.play(hub, reward, BUSY, manual=True, dry_run=False).status, S.WAITING)
-        self.assertEqual(self.taps, [(142,612), (360,1170)])
+        self.assertEqual(self.taps, [(132, 609), (360, 1170)])
+
+    def test_three_finished_slots_claim_first(self):
+        hub = {s.HEADER: s.HUB}
+        for d in (0, 144, 288):
+            hub[60, 588+d, 145, 42] = '巡演完成'
+            hub[418, 600+d, 166, 36] = '0:00:00'
+        reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}
+        result = self.play(hub, reward, BUSY, manual=True, dry_run=False)
+        self.assertEqual((result.status, result.perf.fullscreen_ocr_calls), (S.WAITING, 0))
+        self.assertEqual(self.taps, [(132, 609), (360, 1170)])
 
     def test_live_a2(self):
         hub = {s.HEADER: s.HUB, banner: '巡演完成！', blank: '剩餘時間', clock: '①還有0：00:00',
@@ -126,7 +136,7 @@ class TourTests(TestCase):
             self.assertFalse(self.taps)
         reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}
         self.assertEqual(self.play(hub, reward, BUSY, manual=True, dry_run=False).status, S.WAITING)
-        self.assertEqual(self.taps, [(142, 612), (360, 1170)])
+        self.assertEqual(self.taps, [(132, 609), (360, 1170)])
 
     def test_story_notice(self):
         notice = {s.STORY_TITLE: '開放賽馬娘故事', s.STORY_BODY: '已可開放賽馬娘故事',
@@ -135,13 +145,13 @@ class TourTests(TestCase):
         back = reward | {s.RETURN: '全國巡演首頁'}
         result = self.play(DUE, reward, notice, notice, back, BUSY, manual=True, dry_run=False)
         self.assertEqual(result.status, S.WAITING)
-        self.assertEqual(self.taps, [(142, 612), (360, 835), (192, 1170)])
+        self.assertEqual(self.taps, [(132, 609), (360, 835), (192, 1170)])
         for change in ({s.STORY_BODY: ''}, {s.STORY_CLOSE: '前往'}, {(830, 260): (0,)*3}):
             self.assertEqual(self.play(notice | change, manual=True, dry_run=False).status, S.NEEDS_REVIEW)
             self.assertFalse(self.taps)
         result = self.play(DUE, reward, {s.POPUP[0]: '使用寶石'}, manual=True, dry_run=False)
         self.assertEqual(result.status, S.BLOCKED_REDLINE)
-        self.assertEqual(self.taps, [(142, 612)])
+        self.assertEqual(self.taps, [(132, 609)])
 
     def test_map_info_icon(self):
         frames = [EMPTY, {s.MAP_HEADER: s.MAP, s.CARDS[0]: '函館賽場', (675, 305): (165,)*3,
@@ -171,7 +181,7 @@ class TourTests(TestCase):
         back = {s.RESULT: '巡演完成', s.RETURN: '全國巡演首頁'}
         result = self.play(DUE, reward, back, *PATH, TEAM, CONFIRM, BUSY, dry_run=False)
         self.assertEqual((result.status, result.spent_tp, result.perf.fullscreen_ocr_calls), (S.WAITING, 0, 0))
-        self.assertEqual(self.taps, [(142, 612), (360, 1170), (192, 1170), (360, 644), (250, 693),
+        self.assertEqual(self.taps, [(132, 609), (360, 1170), (192, 1170), (360, 644), (250, 693),
                                     (365, 1080), (370, 1080), (365, 1080), (350, 1080)])
 
     def test_settings(self):
