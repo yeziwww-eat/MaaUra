@@ -96,7 +96,15 @@ def _settlement(ctx, page, frame, expected):
     return None
 
 
+def _match(ctx, frame, candidates):
+    hit = ctx.engine.match(frame, candidates, redline_specs=COMMON_REDLINE_SPECS)
+    if hit is not None and (verdict := check_redline_screen(hit.screen_id)).blocked:
+        raise RedlineViolationError(verdict)
+    return hit
+
+
 def _wait(ctx, expected, skips=None):
+    retry_lobby = expected == (s.ARENA_SELECT, s.ARENA_ENTRY)
     candidates = expected
     if skips is not None:
         # 再次參賽双钮页可能只有明细锚点，优先排除这两类终态。
@@ -119,11 +127,8 @@ def _wait(ctx, expected, skips=None):
     while time.monotonic() - started < grace + 8:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='arena')
-        hit = ctx.engine.match(frame, candidates, redline_specs=COMMON_REDLINE_SPECS)
+        hit = _match(ctx, frame, candidates)
         if hit is not None:
-            verdict = check_redline_screen(hit.screen_id)
-            if verdict.blocked:
-                raise RedlineViolationError(verdict)
             if hit.screen_id == COMMON_RACE_SKIP.screen_id:
                 if len(skips) < 6 and (not skips or time.monotonic() - skips[-1] >= 1.5) and race_skip_bright(frame):
                     _tap(ctx, hit.screen_id, (561, 1223))
@@ -135,6 +140,12 @@ def _wait(ctx, expected, skips=None):
                 return ready, frame
         misses += 1
         elapsed = time.monotonic() - started
+        if retry_lobby and elapsed >= 4.0:
+            lobby = _match(ctx, frame, (s.ARENA_LOBBY,))
+            if lobby and lobby.screen_id == s.ARENA_LOBBY.screen_id:
+                _tap(ctx, lobby.screen_id, (360, 843))
+                retry_lobby = False
+                continue
         if popups < popup_limit and ctx.navigator.should_trigger_l3(
                 misses, elapsed, min_elapsed_s=probe_at):
             popup = _popup(ctx.engine, frame, entering=entering, retry_card=retry_card)

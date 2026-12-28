@@ -57,7 +57,7 @@ class ArenaTests(TestCase):
             if self.current == 'loading':
                 return None
             sid = 'arena.win_detail' if self.current in ('early', 'dual') else self.current
-            if sid == 'arena.race' and all(p.screen_id != sid for p in expected):
+            if sid in ('arena.race', 'arena.lobby', 'arena.item_select') and all(p.screen_id != sid for p in expected):
                 return None
             return next(p for p in (*redline_specs, *expected) if p.screen_id == sid)
 
@@ -122,6 +122,15 @@ class ArenaTests(TestCase):
         result = self.delayed(START[:2] + ['arena.race'] * 3 + START[2:] + ROUND, [card])
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual(self.taps.count((211, 852)), 2)
+
+    def test_lobby_retry_once_before_spend(self):
+        frames = START + ['arena.lobby'] * 4 + ROUND[:3] + ['arena.item_select'] * 3 + ROUND[3:]
+        result = self.delayed(frames, [])
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertEqual(self.taps.count((360, 843)), 2)
+        self.assertEqual(self.engine.tap.call_args_list[3].kwargs,
+                         dict(asserted_screen='arena.lobby', allow_danger_band=False))
+        self.assertEqual(self.taps.count((505, 905)), 1)
 
     def test_timeout_spend_boundary(self):
         for prefix, status, taps in [([], Status.RECOVERABLE, 0), (START + ROUND[:3], Status.NEEDS_REVIEW, 1)]:

@@ -108,6 +108,23 @@ class RecoveryContract(TestCase):
         self.recover.assert_called_once()
         self.engine.tap.assert_not_called()
 
+    def test_slow_title_and_bounded_timeout(self):
+        title = Mock(text='TAP TO START', score=.99)
+        for title_at, home_at, end in ((50, 65, 65), (50, None, 96), (88, None, 120)):
+            with self.subTest(title_at=title_at, home_at=home_at):
+                self.waits.clear()
+                self.engine.reset_mock()
+                self.engine.capture.side_effect = lambda: sum(self.waits)
+                self.engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame == home_at else None
+                self.engine.fullscreen_ocr_fallback.side_effect = lambda frame, **kw: (
+                    [title] if frame >= title_at and (not home_at or not self.engine.tap.called) else [])
+                result = self.recover_now(self.engine, self.ledger, restart_pause_s=0)
+                self.assertEqual(result.ok, home_at is not None)
+                self.assertEqual(sum(self.waits), end)
+                self.engine.tap.assert_called_with(360, 640, asserted_screen='common.title', allow_danger_band=False)
+                if not result.ok:
+                    self.assertIn('超时', result.reason)
+
     def test_reentry(self):
         self.recover.side_effect = self.recover_now
         self.engine.stop_app.side_effect = lambda: self.assertFalse(self.waits)

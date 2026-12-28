@@ -182,13 +182,7 @@ def _dismiss_login(engine, items, text):
                 engine.tap(x+w//2, y+h//2, asserted_screen='common.login_dismiss', allow_danger_band=False)
 
 
-def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS, home_spec=COMMON_HOME,
-                          stop_wait_s=0.5, restart_pause_s=2.0, home_timeout_s=45.0, poll_s=0.25,
-                          sleep_fn=time.sleep, monotonic_fn=time.monotonic, cancel_event=None) -> HardRecoveryResult:
-    def check():
-        if cancel_event is not None and cancel_event.is_set():
-            raise TaskCancelledError('大回退已取消')
-
+def _restart(engine, check, restart_pause_s, stop_wait_s, sleep_fn):
     check()
     engine.stop_app()
     while restart_pause_s > 0:
@@ -198,9 +192,19 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
         restart_pause_s -= step
     check()
     engine.start_app()
+
+
+def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS, home_spec=COMMON_HOME,
+                          stop_wait_s=0.5, restart_pause_s=2.0, home_timeout_s=90.0, poll_s=0.25,
+                          sleep_fn=time.sleep, monotonic_fn=time.monotonic, cancel_event=None) -> HardRecoveryResult:
+    def check():
+        if cancel_event is not None and cancel_event.is_set():
+            raise TaskCancelledError('大回退已取消')
+
+    _restart(engine, check, restart_pause_s, stop_wait_s, sleep_fn)
     start = monotonic_fn()
     deadline, fallback = start + home_timeout_s, start + 1.5
-    dismissed = False
+    dismissed = title_extended = False
     while monotonic_fn() < deadline:
         check()
         frame = engine.capture()
@@ -237,6 +241,9 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
             if monotonic_fn() < deadline:
                 if is_title_screen(items, text):
                     engine.tap(360, 640, asserted_screen='common.title', allow_danger_band=False)
+                    if not title_extended:
+                        deadline = min(start + home_timeout_s + 30.0, max(deadline, monotonic_fn() + 45.0))
+                        title_extended = True
                 else:
                     _dismiss_login(engine, items, text)
             fallback = monotonic_fn() + 1.5
