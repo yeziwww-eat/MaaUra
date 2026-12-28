@@ -40,9 +40,10 @@ class StoryTests(unittest.TestCase):
             frame = np.full((1280, 720, 3), 150 if '灰' in self.text else 255, np.uint8)
             if '拍摄' in self.text:
                 frame[1208:1241:15, 622:682] = (30, 75, 140)
-            return frame
+            return frame.transpose(1, 0, 2) if self.text == '横屏' else frame
 
         def match(frame, candidates, *, redline_specs):
+            self.assertEqual(frame.shape, (1280, 720, 3))
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
             return self.page if self.page in (*redline_specs, *candidates) else None
 
@@ -68,6 +69,13 @@ class StoryTests(unittest.TestCase):
         ctx = TaskContext('story', self.cfg, self.engine, Navigator(self.engine), None, allow_unverified=allow_unverified)
         with patch('maaura.tasks.story.runner.sleep'):
             return self.plugin.run(ctx)
+
+    def test_landscape(self):
+        self.cfg.update(enabled=True, dry_run=False)
+        frames = ((None, '拍摄'), MENU, (None, '横屏'), REWARD, (s.EPISODES_LIST, '已讀'))
+        self.assertEqual(self.replay(*frames).status, Status.SUCCESS)
+        with patch('maaura.tasks.story.runner.monotonic', side_effect=[0, 0, 10, 24, 25]):
+            self.assertEqual(self.replay(*[(None, '横屏')] * 2).status, Status.RECOVERABLE)
 
     def test_cutscene_skip_after_first_skip(self):
         self.cfg.update(enabled=True, dry_run=False, mute_voice=False)

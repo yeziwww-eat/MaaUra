@@ -1,5 +1,7 @@
 import unittest
-from unittest.mock import ANY, Mock, call
+from unittest.mock import ANY, Mock, call, patch
+
+import numpy as np
 
 from maaura.core.device import DEFAULT_PACKAGE_NAME
 from maaura.runtime import AwakeGuard, launch_game_app
@@ -84,6 +86,12 @@ class HomeTests(unittest.TestCase):
         nav = Navigator(engine, sleep_fn=sleep, monotonic_fn=lambda: self.ms / 1000)
         ctx = TaskContext('home', plugin.default_settings() | settings, engine, nav, self.ledger)
         return run_home(ctx, sleep_fn=sleep, monotonic_fn=lambda: self.ms / 1000)
+
+    @patch('maaura.tasks.home.runner.restart_game_app')
+    def test_landscape(self, restart):
+        frames = [np.zeros((720, 1280, 3), np.uint8)] * 3 + [HOME]
+        self.assertEqual(self.simulate(frames, auto_restart_on_stuck=True).status, TaskStatus.SUCCESS)
+        restart.assert_called_once_with(self.engine, sleep_fn=ANY)
 
     def test_date_changed(self):
         for frame in ('date', 'unknown'):

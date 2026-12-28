@@ -323,13 +323,26 @@ def _service_notice(ctx, notice, frame, action, tried, sleep_fn, monotonic_fn):
 def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monotonic) -> TaskResult:
     engine, nav = ctx.engine, ctx.navigator
     started, expected = nav.reset_perf(), _expected(ctx)
-    unknown = stagnant = 0
+    unknown = stagnant = landscape = 0
     action = None
     inspected = loading = escaping = launched = restarted = apk_update_tried = False
     for _ in range(ctx.settings['max_steps']):
         ctx.check_cancelled()
         nav.record_step()
         frame = engine.capture(tag='home')
+        if isinstance(frame, np.ndarray) and frame.shape[1] > frame.shape[0]:
+            landscape += 1
+            inspected, stagnant, unknown = False, 0, 0
+            if landscape < 3:
+                sleep_fn(.8)
+                continue
+            if restarted or not ctx.settings['auto_restart_on_stuck']:
+                return _finish(ctx, started, TaskStatus.FAILED, '持续横屏，无法识别竖屏主页')
+            restart_game_app(engine, sleep_fn=sleep_fn)
+            restarted = launched = loading = True
+            landscape, action = 0, None
+            continue
+        landscape = 0
         hit = engine.match(frame, expected, redline_specs=REDLINES)
         ctx.check_cancelled()
         if hit is None:

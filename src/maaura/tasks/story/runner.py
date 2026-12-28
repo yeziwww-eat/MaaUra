@@ -300,11 +300,17 @@ def run_story(ctx):
               'parts': (s.MAIN_PARTS,), 'chapters': (s.MAIN_CHAPTERS,), 'character': pages,
               'list': pages, 'continue': pages, 'return': pages}
     phase, dispatched, skips = 'start', [], []
-    race, payload = {}, {}
-    deadline = monotonic()+15
+    race, payload, landscape, deadline = {}, {}, False, monotonic() + 15
     while monotonic() < deadline:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag=phase)
+        if frame.shape[1] > frame.shape[0]:
+            if not landscape:
+                landscape, deadline = True, monotonic() + 15
+            sleep(.5)
+            continue
+        if landscape:
+            landscape, deadline = False, monotonic() + 25
         hit = _match(ctx, frame, phase, scopes)
         sid = hit.screen_id if hit else None
         if hit and hit.is_redline:
@@ -346,8 +352,8 @@ def run_story(ctx):
         sleep(.08 if phase == 'ex_live' else .12)
     else:
         navigation = phase in ('start', 'category', 'parts', 'chapters', 'character', 'list')
-        status = Status.RECOVERABLE if navigation else Status.NEEDS_REVIEW
-        reason = f'等待剧情 {phase} 超时'
+        status = Status.RECOVERABLE if landscape or navigation else Status.NEEDS_REVIEW
+        reason = '剧情切入横屏过场未切回竖屏' if landscape else f'等待剧情 {phase} 超时'
     if status in (Status.NEEDS_REVIEW, Status.RECOVERABLE):
         ctx.engine.dump_failure_frames('story_'+phase, runtime_root=ctx.runtime_root)
     perf = ctx.navigator.snapshot_perf(started)
