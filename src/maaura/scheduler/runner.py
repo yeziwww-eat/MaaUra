@@ -47,6 +47,10 @@ def _maintenance_snapshot(cfg):
                 maintenance_since=cfg.maintenance_since.isoformat() if cfg.maintenance_since else None)
 
 
+def _is_baseline(plugin):
+    return plugin.risk_level == RiskLevel.READ_ONLY and get_plugin_tier(plugin) == TaskTier.CORE_SAFE
+
+
 class SchedulerRunner:
     def __init__(self, store: SchedulerStore, context_factory, ledger, runs_store, *, on_event=None,
                  notifier=None, hard_recovery_fn=None, stats_store=None,
@@ -61,6 +65,7 @@ class SchedulerRunner:
         self._serial, self._control, self._stop = Lock(), Lock(), Event()
         self._thread, self._delay = None, 1
         self._needs_home_reset: bool = False
+        self._last_business_id: str | None = None
         self._daily_restart_retries: dict[str, int] = {}
         self._recover, self._current, self._cancel = hard_recovery_fn, None, None
 
@@ -295,14 +300,12 @@ class SchedulerRunner:
         return False
 
     def _isolate(self, plugin, ctx, now, cancel):
-        if plugin.risk_level == RiskLevel.READ_ONLY and get_plugin_tier(plugin) == TaskTier.CORE_SAFE:
-            return None
         terminal = (TaskStatus.BLOCKED_REDLINE, TaskStatus.MAINTENANCE, TaskStatus.APP_UPDATE_REQUIRED)
         try:
             if self._at_home(ctx.engine):
                 return None
             baseline = next((p for p in self.store.plugins.values() if p.id != plugin.id
-                             and p.risk_level == RiskLevel.READ_ONLY and get_plugin_tier(p) == TaskTier.CORE_SAFE), None)
+                             and _is_baseline(p)), None)
             if baseline:
                 settings = baseline.default_settings() | {'enabled': True}
                 probe = self.context_factory(baseline.id, settings, TaskRuntimeState())
@@ -327,7 +330,11 @@ class SchedulerRunner:
                           (now or now_local()) + timedelta(seconds=30))
 
     def _execute(self, plugin, ctx, cfg, now, cancel):
-        if self._needs_home_reset and hasattr(ctx.engine, 'capture') and hasattr(ctx.engine, 'match'):
+        baseline = _is_baseline(plugin)
+        # 业务成功也可能停留在子页，同一任务续跑则保留现场。
+        switching = self._last_business_id is not None and self._last_business_id != plugin.id
+        if (not baseline and (self._needs_home_reset or switching)
+                and hasattr(ctx.engine, 'capture') and hasattr(ctx.engine, 'match')):
             if cancel.is_set():
                 raise TaskCancelledError(plugin.id)
             if stop := self._isolate(plugin, ctx, now, cancel):
@@ -340,6 +347,7 @@ class SchedulerRunner:
             try:
                 if ready:
                     result = plugin.run(ctx)
+                    self._last_business_id = None if baseline else plugin.id
                     if result.status != TaskStatus.RECOVERABLE:
                         break
             except (DeviceConnectionError, JobTimeoutError) as exc:
@@ -366,8 +374,8 @@ class SchedulerRunner:
             self.store.save(cfg)
         if (cfg.degraded and result.status == TaskStatus.SUCCESS and not cancel.is_set()
                 and get_plugin_tier(plugin) == TaskTier.CORE_SAFE):
-            baseline = probe_baseline(ctx.engine, self.ledger, ctx.engine.capture())
-            if baseline and baseline.tp is not None and baseline.rp is not None:
+            probe = probe_baseline(ctx.engine, self.ledger, ctx.engine.capture())
+            if probe and probe.tp is not None and probe.rp is not None:
                 self._clear(cfg)
         return result
 

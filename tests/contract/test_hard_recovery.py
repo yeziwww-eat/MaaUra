@@ -41,6 +41,42 @@ class RecoveryContract(TestCase):
     def recover_now(self, *args, **kwargs):
         return perform_hard_recovery(*args, **kwargs, sleep_fn=self.waits.append, monotonic_fn=lambda: sum(self.waits))
 
+    def test_cross_task_success_resets_to_home_before_next_plugin(self):
+        target = DummyPlugin()
+        target.id, target.tier = 'target', TaskTier.STANDARD
+        target.recovery_mode = RecoveryMode.TRANSACTION_VERIFY
+        self.p.recovery_mode = RecoveryMode.SESSION_REENTER
+        store = SchedulerStore([self.p, target, self.safe], runtime_root=self.store.runtime_root)
+        order = []
+
+        def run(ctx):
+            order.append(ctx.task_id)
+            if ctx.task_id == self.safe.id:
+                self.engine.match.return_value = COMMON_HOME
+            return TaskResult(S.SUCCESS)
+
+        self.p.run = target.run = self.safe.run = run
+        for initial in (None, COMMON_HOME):
+            with self.subTest(at_home=initial is not None):
+                order.clear()
+                self.engine.reset_mock()
+                self.engine.match.return_value = initial
+                runner = SchedulerRunner(store, self.runner.context_factory, self.ledger, [],
+                                         hard_recovery_fn=self.recover)
+                self.assertEqual(runner.run_task_now(self.p.id).status, S.SUCCESS)
+                self.engine.capture.assert_not_called()
+                self.assertEqual(runner.run_task_now(target.id).status, S.SUCCESS)
+                expected = [self.p.id, self.safe.id, target.id] if initial is None else [self.p.id, target.id]
+                self.assertEqual(order, expected)
+                checks = 2 if initial is None else 1
+                self.assertEqual(self.engine.capture.call_count, checks)
+                self.assertEqual(self.engine.match.call_count, checks)
+                for match in self.engine.match.call_args_list:
+                    self.assertEqual(match.args[1], (COMMON_HOME,))
+                self.engine.fullscreen_ocr_fallback.assert_not_called()
+                self.recover.assert_not_called()
+                self.assertFalse(store.load().recovery_timestamps)
+
     def test_isolation_restarts_before_next_task(self):
         self.safe.tier = TaskTier.STANDARD
         self.p.run.return_value = TaskResult(S.NEEDS_REVIEW)
