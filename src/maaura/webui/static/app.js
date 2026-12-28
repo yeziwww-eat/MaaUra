@@ -357,7 +357,7 @@ Vue.createApp({
     async submit(action, message = '已更新') {
       if (this.busy) return;
       this.busy = true;
-      try { await action(); ElMessage.success(message); }
+      try { if ((await action())?.stopping) ElMessage.warning('正在停止，请稍后重试关闭'); else ElMessage.success(message); }
       catch (error) { ElMessage.error(error.message); }
       finally { await this.refresh(); this.busy = false; }
     },
@@ -373,7 +373,7 @@ Vue.createApp({
     dismiss(id) { this.submit(() => MaaApi.dismiss(id)); },
     schedule(patch) {
       if ('poll_interval_s' in patch && !Number.isInteger(patch.poll_interval_s)) return ElMessage.error('请输入整数秒');
-      this.submit(() => MaaApi.updateScheduler(patch));
+      this.submit(() => MaaApi.updateScheduler(patch), patch.enabled === false ? '已停止调度' : '已更新');
     },
     openCalibrate() { this.values = {}; this.dialog = true; },
     calibrate() {

@@ -2,6 +2,7 @@ import logging
 from dataclasses import replace
 from datetime import timedelta
 from threading import Event, Lock, Thread, current_thread
+from time import monotonic
 from uuid import uuid4
 from maaura.core.clock import game_day_key, now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
@@ -151,6 +152,8 @@ class SchedulerRunner:
         with DeviceLease('scheduler', runtime_root=self.store.runtime_root, task_id='maintenance'):
             cancel = Event()
             with self._control:
+                if current_thread() is self._thread and self._stop.is_set():
+                    return
                 self._current, self._cancel = 'maintenance', cancel
             try:
                 ctx = self.context_factory('maintenance', {}, TaskRuntimeState())
@@ -209,6 +212,8 @@ class SchedulerRunner:
         with DeviceLease('scheduler', runtime_root=self.store.runtime_root, task_id='daily_reset'):
             cancel = Event()
             with self._control:
+                if current_thread() is self._thread and self._stop.is_set():
+                    return
                 self._current, self._cancel = 'daily_reset', cancel
             try:
                 ctx = self.context_factory('daily_reset', {}, TaskRuntimeState())
@@ -390,6 +395,8 @@ class SchedulerRunner:
         with DeviceLease('scheduler', runtime_root=self.store.runtime_root, task_id=key):
             cancel = Event()
             with self._control:
+                if current_thread() is self._thread and self._stop.is_set():
+                    return
                 self._current, self._cancel = key, cancel
             self._emit('started', {'task_id': key, 'run_id': run_id})
             try:
@@ -474,10 +481,31 @@ class SchedulerRunner:
                 self._thread = Thread(target=self._loop, daemon=True)
                 self._thread.start()
 
-    def stop(self):
+    def request_stop(self):
+        self._stop.set()
+        self._wake.set()
+        self.cancel_current()
+
+    def stop_and_disable(self, *, timeout_s: float = 15.0, **fields) -> bool:
+        deadline = monotonic() + timeout_s
+        self.request_stop()
+        if not self._serial.acquire(timeout=max(0, deadline - monotonic())):
+            return False
+        try:
+            # 必须等旧任务用旧快照完成结算，再从最新状态合并关闭请求。
+            fields['enabled'] = False
+            self.store.save(replace(self.store.load(), **fields))
+        finally:
+            self._serial.release()
+        # 后台线程可能还在排队进入 tick_once，持锁 join 会互等。
+        self.stop(timeout_s=max(0, deadline - monotonic()))
+        self._emit('scheduler', fields)
+        return not self.is_running
+
+    def stop(self, *, timeout_s: float = 15.0):
         with self._control:
             self._stop.set()
             self._wake.set()
             thread = self._thread
         if thread and thread is not current_thread():
-            thread.join(timeout=15)
+            thread.join(timeout=timeout_s)

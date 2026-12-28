@@ -1,6 +1,7 @@
 import re
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import date
 from threading import Lock, Thread
 from urllib.parse import parse_qsl
 from maaura import __version__
@@ -140,13 +141,7 @@ class WebApi:
                     result = self.stats.reveal(fallback_ledger=self.ledger.load())
                 return self.changed(result)
             if path == '/api/scheduler':
-                check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int,
-                      daily_reset_restart=bool, last_daily_restart_day=str, close_action=str, confirm_on_exit=bool)
-                if 'close_action' in body and body['close_action'] not in ('exit', 'tray'):
-                    raise ValueError(f"close_action={body['close_action']!r} 应为 exit 或 tray")
-                if 'poll_interval_s' in body and not 1 <= body['poll_interval_s'] <= 86400:
-                    raise ValueError(f"poll_interval_s={body['poll_interval_s']} 应在 1..86400")
-                return self.update(None, body)
+                return self.update_scheduler(body)
             if path == '/api/scheduler/cancel':
                 check(body)
                 return self.changed(dict(cancelled=self.runner.cancel_current()))
@@ -264,6 +259,32 @@ class WebApi:
             if 'rp' in body:
                 snapshot = self.ledger.observe_rp(body['rp'], now=now)
         return self.changed(snapshot)
+
+    def update_scheduler(self, body):
+        check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int,
+              daily_reset_restart=bool, last_daily_restart_day=str, close_action=str, confirm_on_exit=bool)
+        if 'close_action' in body and body['close_action'] not in ('exit', 'tray'):
+            raise ValueError(f"close_action={body['close_action']!r} 应为 exit 或 tray")
+        if 'poll_interval_s' in body and not 1 <= body['poll_interval_s'] <= 86400:
+            raise ValueError(f"poll_interval_s={body['poll_interval_s']} 应在 1..86400")
+        if day := body.get('last_daily_restart_day'):
+            try:
+                if date.fromisoformat(day).isoformat() != day:
+                    raise ValueError(day)
+            except ValueError as exc:
+                raise ValueError(f'last_daily_restart_day={day!r} 应为空串或合法 YYYY-MM-DD') from exc
+        if body.get('enabled') is not False:
+            return self.update(None, body)
+        # 普通更新可能持有 control 等待任务结算，不能让它挡住急停。
+        self.runner.request_stop()
+        if not self.control.acquire(timeout=2):
+            return 202, dict(stopping=True)
+        try:
+            if not self.runner.stop_and_disable(**body):
+                return 202, dict(stopping=True)
+            return self.changed(body)
+        finally:
+            self.control.release()
 
     def update(self, key, values):
         with self.control:

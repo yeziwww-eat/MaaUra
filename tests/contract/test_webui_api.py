@@ -8,13 +8,14 @@ from unittest.mock import Mock, patch
 from maaura import __version__
 from maaura.core.device_config import load_device_config
 from maaura.runtime import updater
+from maaura.runtime.recovery import TaskCancelledError
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from maaura.core.clock import now_local
 from maaura.core.device_lease import DeviceLease
 from maaura.core.paths import device_lock_path, webui_pid_path
 from maaura.scheduler import SchedulerRunner
-from maaura.tasks._base import RiskLevel, TaskResult, TaskStatus
+from maaura.tasks._base import RiskLevel, ScheduleDecision, TaskResult, TaskStatus
 from maaura.webui import EventHub, WebApi, WebUIServer, format_sse
 from maaura.webui.launcher import claim_pid
 
@@ -22,6 +23,7 @@ class DummyPlugin:
     id, label, help_text, verified, risk_level = 'dummy', '测试', '说明', True, RiskLevel.READ_ONLY
     def default_settings(self): return dict(enabled=False)
     def settings_schema(self): return [dict(key='enabled')]
+    def can_schedule(self, state, settings, now): return ScheduleDecision(True)
     def run(self, ctx): return TaskResult(TaskStatus.SUCCESS)
     def validate_settings(self, raw):
         if set(raw) != {'enabled'} or type(raw['enabled']) is not bool:
@@ -311,6 +313,65 @@ class Contract(unittest.TestCase):
         self.assertTrue(data.startswith(b'data: '))
         self.assertEqual(stream.readline(), b'\n')
         return json.loads(data[6:])
+
+    def test_disable_during_task(self):
+        started, cancelled, release = Event(), Event(), Event()
+
+        def run(ctx):
+            started.set()
+            try:
+                for _ in range(500):
+                    ctx.check_cancelled()
+                    if release.wait(timeout=0.01):
+                        break
+            except TaskCancelledError:
+                cancelled.set()
+                raise
+            return TaskResult(TaskStatus.SUCCESS)
+
+        self.plugin.run = run
+        self.addCleanup(self.api.runner.stop)
+        self.addCleanup(release.set)
+        path = '/api/scheduler'
+        self.request('/api/tasks/dummy/settings', dict(enabled=True))
+        self.request(path, dict(enabled=True, daily_reset_restart=False))
+        self.assertTrue(started.wait(timeout=2))
+        for invalid in (dict(poll_interval_s=0), dict(last_daily_restart_day='2025-02-29'), dict(close_action='bad')):
+            self.request(path, dict(enabled=False, **invalid), 400)
+        self.assertFalse(cancelled.wait(timeout=0.05))
+        before = self.request('/api/state')['scheduler']
+        self.assertEqual((before['running'], before['enabled'], before['current_task_id']), (True, True, 'dummy'))
+        fields = dict(enabled=False, poll_interval_s=37, close_action='tray')
+        self.assertEqual(self.request(path, fields, 200), fields)
+        self.assertTrue(cancelled.is_set())
+        after = self.request('/api/state')['scheduler']
+        self.assertEqual((after['running'], after['enabled'], after['current_task_id']), (False, False, None))
+        saved = self.api.store.load()
+        self.assertEqual(saved.task_states['dummy'].last_reason, '任务已取消')
+        self.assertEqual((saved.enabled, saved.poll_interval_s, saved.close_action), (False, 37, 'tray'))
+        self.api.runner.tick_once()
+        self.assertFalse(self.api.store.load().enabled)
+
+    def test_disable_timeout_then_retry(self):
+        entered, release = Event(), Event()
+
+        def blocked(ctx):
+            entered.set()
+            release.wait(timeout=5)
+            ctx.check_cancelled()
+            return TaskResult(TaskStatus.SUCCESS)
+
+        self.plugin.run = blocked
+        self.request('/api/scheduler', dict(enabled=True, daily_reset_restart=False))
+        self.request('/api/tasks/dummy/run', {}, 202)
+        try:
+            self.assertTrue(entered.wait(timeout=2))
+            self.assertFalse(self.api.runner.stop_and_disable(timeout_s=0.01))
+            self.assertTrue(self.api.store.load().enabled)
+        finally:
+            release.set()
+        self.assertEqual(self.request('/api/scheduler', dict(enabled=False)), dict(enabled=False))
+        self.assertFalse(self.api.store.load().enabled)
 
     def test_cancel_and_log_stream(self):
         path = '/api/scheduler/cancel'
