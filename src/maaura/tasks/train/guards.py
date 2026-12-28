@@ -50,6 +50,11 @@ def _green(frame, roi):
     return float(((g > 140) & (g-r > 35)).mean())
 
 
+def is_support_start_disabled(frame) -> bool:
+    patch = frame[1045:1110, 270:500]
+    return float(patch.std()) > 10.0 and _green(frame, (270, 1045, 230, 65)) < .15
+
+
 def is_rental_checkbox_checked(frame) -> bool | None:
     if _green(frame, s.RENTAL_BOX) > .25:
         return True

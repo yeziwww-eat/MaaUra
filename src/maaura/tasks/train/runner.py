@@ -368,6 +368,8 @@ class _Carousel:
 
 
 def _setup(header, text, footer, seen):
+    if '培育剧本一览' in header.replace('劇', '剧').replace('覽', '览'):
+        return 'scenario_list', '關閉', (200, 1130, 320, 100)
     scenario = '选择剧本' in header.replace('劇', '剧')
     if not scenario and ('', '培育') not in seen and ('scenario', '繼續') not in seen:
         return None
@@ -565,6 +567,8 @@ def _advance(ctx, frame, action, seen, carousel, opening):
         return False
     if (changed := opening.prepare(page, frame)) is not None:
         return changed
+    if page == 'support' and g.is_support_start_disabled(frame):
+        raise s.Review('当前支援牌组未编组完整，開始培育按钮不可用')
     if page == 'scenario':
         turns = carousel.turns
         if not carousel.select(ctx, frame):
@@ -626,6 +630,7 @@ def _start(ctx, payload):
     settlement = (s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_AWAKEN, s.TRAIN_EVO, s.TRAIN_RANK)
     expected = (s.TRAIN_PANEL, *settlement, s.TRAIN_MODE, COMMON_HOME)
     seen = set()
+    seen_retry_home = False
     carousel = _Carousel()
     confirm_ready_at = None
     prev_frame, last_action = None, float('-inf')
@@ -672,8 +677,16 @@ def _start(ctx, payload):
         confirm_ready_at = None
         if spec != COMMON_HOME and (result := _balance(ctx)):
             return result
-        if opening.advance(frame, spec, header, text, items, footer, buttons, seen, carousel):
-            if ('', '培育') in seen or ('', '一般模式') in seen or any(label == '下一步' for _, label in seen):
+        # 连接常需 4～6 秒，过早补点会在切页瞬间打开劇本一覽。
+        retry_home = (not seen_retry_home and spec == COMMON_HOME and seen == {('', '培育')}
+                      and monotonic() - last_action >= 8.0)
+        if retry_home:
+            s.tap(ctx, COMMON_HOME, _button((*items, *buttons), '培育'))
+            seen_retry_home = True
+        if retry_home or opening.advance(frame, spec, header, text, items, footer, buttons, seen, carousel):
+            if not retry_home and seen == {('', '培育')}:
+                expected = (s.TRAIN_PANEL, s.TRAIN_MODE, COMMON_HOME)
+            elif ('', '培育') in seen or ('', '一般模式') in seen or any(label == '下一步' for _, label in seen):
                 expected = (s.TRAIN_PANEL, s.TRAIN_MODE)
             last_action = monotonic()
             deadline = last_action + 20

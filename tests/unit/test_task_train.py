@@ -39,8 +39,7 @@ class Replay:
     def __init__(self, frames):
         self.frames, self.perf = iter(frames), PerfCounter()
         self.clicks, self.dumps, self.swipes = [], [], []
-        self.matcher = TemplateMatcher()
-        self.icon = np.random.default_rng(7).integers(0, 255, (30, 30, 3), np.uint8)
+        self.matcher, self.icon = TemplateMatcher(), np.random.default_rng(7).integers(0, 255, (30, 30, 3), np.uint8)
         for name in ('evo_check', 'evo_radio', 'awaken_radio'):
             self.matcher.register_template_array(f'train/{name}.png', self.icon)
 
@@ -56,7 +55,8 @@ class Replay:
         if self.screen == s.TRAIN_END:
             frame[1056:1076, 95:320] = (224, 207, 57)
         if isinstance(self.screen, list):
-            colors = {'持有SP': (110, 130, 55, 115, (40, 90, 255)), '粉徽': (122, 142, 300, 320, (120, 40, 245)),
+            colors = {'灰钮': (1050, 1105, 280, 490, 195), '持有SP': (110, 130, 55, 115, (40, 90, 255)),
+                      '粉徽': (122, 142, 300, 320, (120, 40, 245)),
                       '亮绿': (1064, 1092, 324, 344, (135, 233, 197)), 'OK': (1165, 1195, 400, 450, (10, 210, 150)),
                       '確認自動選擇': (805, 860, 410, 625, (0, 210, 80)), '勾': (695, 735, 250, 292, (0, 210, 80)),
                       '灰': (695, 735, 250, 292, 236), '可载入': (520, 560, 530, 670, (0, 210, 80))}
@@ -128,8 +128,7 @@ class Replay:
 
 class TestTrain(TestCase):
     def play(self, *frames, tp=50, allow_unverified=False, **options):
-        root = Path(self.enterContext(TemporaryDirectory()))
-        ledger = ResourceLedger(runtime_root=root)
+        ledger = ResourceLedger(runtime_root=(root := Path(self.enterContext(TemporaryDirectory()))))
         if tp is not None:
             ledger.observe_tp(tp, now=now_local())
         self.engine, plugin = Replay(frames), TrainPlugin()
@@ -138,8 +137,7 @@ class TestTrain(TestCase):
         return plugin.run(ctx)
 
     def test_settings_schema(self):
-        plugin = TrainPlugin()
-        schema = plugin.settings_schema()
+        schema = (plugin := TrainPlugin()).settings_schema()
         self.assertCountEqual([f['key'] for f in schema], plugin.default_settings().keys())
         legacy = plugin.default_settings()
         choices = {'inherit_mode': ['keep', 'auto', 'auto_with_rental', 'clear'], 'support_deck': list(range(11)),
@@ -295,8 +293,7 @@ class TestTrain(TestCase):
     def test_dry_run(self):
         r = self.play(FINAL)
         self.assertEqual((r.status, r.reason, r.spent_tp), (Status.SKIPPED, 'dry_run 拦截：到达扣 TP 确认前已停手', 0))
-        self.assertEqual(r.payload['tp_after'], 35)
-        self.assertFalse(self.engine.clicks)
+        self.assertEqual((r.payload['tp_after'], self.engine.clicks), (35, []))
 
     def test_regular_cost(self):
         result = self.play(FINAL, tp_cost=30, enabled=True, dry_run=False, allow_unverified=True)
@@ -313,18 +310,19 @@ class TestTrain(TestCase):
         self.assertEqual(self.engine.clicks, [(360, 300), (360, 300), (360, 955), (26, 584), (360, 955)])
 
     def test_resume_scenario(self):
-        character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
-        result = self.play(URA, ISLAND, character, FINAL)
+        result = self.play(URA, ISLAND, {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}, FINAL)
         self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 35))
         self.assertEqual(self.engine.clicks, [(26, 584), (360, 955), (360, 955)])
 
-    def test_right_turn_refreshes_deadline(self):
-        with patch('maaura.tasks.train.runner.monotonic', return_value=0) as now:
-            def advance(_):
-                now.return_value += 11
+    def test_home_retry_once(self):
+        for frames, taps in ((4, 1), (5, 2), (9, 2)):
+            self.menu_clock(capture_time=1.85)
+            r = self.play(*([COMMON_HOME] * frames), ISLAND, FINAL)
+            self.assertEqual((r.status, self.engine.clicks), (Status.SKIPPED, [(360, 300)] * taps + [(360, 955)]))
 
-            with patch('maaura.tasks.train.runner.sleep', side_effect=advance):
-                result = self.play(COMMON_HOME, {**URA, 999: '10/11'}, ISLAND, FINAL)
+    def test_right_turn_refreshes_deadline(self):
+        self.menu_clock(capture_time=10.85)
+        result = self.play(COMMON_HOME, {**URA, 999: '10/11'}, ISLAND, FINAL)
         self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 35))
         self.assertEqual(self.engine.clicks, [(360, 300), (694, 584), (360, 955)])
 
@@ -340,11 +338,8 @@ class TestTrain(TestCase):
         self.assertEqual(self.engine.clicks, [(360, 300), (694, 584), (694, 584), (360, 955)])
 
     def test_scenario_waits_for_continue(self):
-        early = {**ISLAND, 925: ['劇本一覽']}
-        ready = {**early, 925: ['劇本一覽', '繼續']}
-        result = self.play(COMMON_HOME, early, ready, FINAL)
-        self.assertEqual(result.status, Status.SKIPPED)
-        self.assertEqual(self.engine.clicks, [(360, 300), (360, 955)])
+        result = self.play(COMMON_HOME, {**ISLAND, 925: ['劇本一覽']}, ISLAND, FINAL)
+        self.assertEqual((result.status, self.engine.clicks), (Status.SKIPPED, [(360, 300), (360, 955)]))
 
     def test_character_inherit_continue_fade_and_ambiguity(self):
         def page(title, *buttons):
@@ -353,8 +348,7 @@ class TestTrain(TestCase):
         early = OcrItem('繼續', .82, (300, 1050, 20, 20))
         ready = OcrItem('繼續', .95, (350, 1060, 20, 20))
         other = OcrItem('繼續', .90, (400, 1060, 20, 20))
-        frames = [COMMON_HOME, ISLAND]
-        clicks = [(360, 300), (360, 955)]
+        frames, clicks = [COMMON_HOME, ISLAND], [(360, 300), (360, 955)]
         for title in ('選擇培育賽馬娘', '選擇繼承賽馬娘'):
             with self.subTest(title=title):
                 result = self.play(*frames, page(title, ready, other))
@@ -365,6 +359,12 @@ class TestTrain(TestCase):
         result = self.play(*frames, FINAL)
         self.assertEqual((result.status, result.spent_tp), (Status.SKIPPED, 0))
         self.assertEqual(self.engine.clicks, clicks)
+
+    def test_disabled_support_start(self):
+        deck = [item('編組支援', 20, 160), item('開始培育！', 350, 1060), item('灰钮')]
+        r = self.play(ISLAND, *({0: ['選擇' + name + '賽馬娘'], 270: [], 925: ['繼續']} for name in ('培育', '繼承')), deck)
+        self.assertEqual((r.status, r.reason), (Status.NEEDS_REVIEW, '当前支援牌组未编组完整，開始培育按钮不可用'))
+        self.assertEqual(self.engine.clicks, [(360, 955)] * 3)
 
     def test_opening_options(self):
         self.menu_clock(capture_time=.95)
