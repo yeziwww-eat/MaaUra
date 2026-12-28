@@ -26,14 +26,19 @@ CONFIRM = {s.HEADER: s.CONFIRM, s.NAME: NAME, s.QUESTION: '要以此內容開始
 class TourTests(TestCase):
     def play(self, *frames, hit=None, icon=None, manual=False, **settings):
         plugin = Plugin()
-        engine = Mock(spec=['capture', 'match', 'tap', 'ocr_roi'], perf=PerfCounter())
+        engine = Mock(spec=['capture', 'match', 'tap', 'ocr_roi', 'dump_failure_frames'], perf=PerfCounter())
         engine.capture.side_effect = frames
         engine.match.return_value = hit
         if hit == COMMON_HOME:
             engine.match.side_effect = [hit, icon] + [None]*(len(frames)-1)
         engine.ocr_roi.side_effect = lambda f, r, only_rec: (OcrItem(f[r], .99, r),) if r in f else ()
         cfg = plugin.default_settings() | {'enabled': True} | settings
-        result = plugin.run(TaskContext(plugin.id, cfg, engine, Navigator(engine), None, allow_unverified=manual))
+        ctx = TaskContext(plugin.id, cfg, engine, Navigator(engine), None, allow_unverified=manual)
+        result = plugin.run(ctx)
+        if result.status in (S.NEEDS_REVIEW, S.RECOVERABLE, S.BLOCKED_REDLINE):
+            engine.dump_failure_frames.assert_called_once_with('tour_stop', runtime_root=ctx.runtime_root)
+        else:
+            engine.dump_failure_frames.assert_not_called()
         self.assertEqual(len(frames) + int(hit == COMMON_HOME), engine.match.call_count)
         if hit == COMMON_HOME:
             self.assertEqual(engine.match.call_args_list[1].args[1], (s.TOUR_HOME_ENTRY,))
@@ -62,6 +67,26 @@ class TourTests(TestCase):
         self.assertEqual((result.status, timer.monotonic()), (S.WAITING, 9))
         timer.sleep.assert_called_with(.15)
         self.assertEqual(self.taps, [(331, 1091)])
+
+    @patch('maaura.tasks.nationwide_tour.runner.time')
+    def test_hub_fade(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .2
+        icon = MatchResult(s.TOUR_HOME_ENTRY.screen_id, 1, (312, 1067, 39, 49), 1, False)
+        result = self.play({}, {s.HEADER: s.HUB}, BUSY | {clock: ''}, BUSY, hit=COMMON_HOME, icon=icon)
+        self.assertEqual((result.status, timer.monotonic()), (S.WAITING, .4))
+        self.assertEqual([c.args for c in timer.sleep.call_args_list], [(.2,), (.2,)])
+        self.assertEqual(self.taps, [(331, 1091)])
+
+    @patch('maaura.tasks.nationwide_tour.runner.time')
+    def test_hub_fade_timeout(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .2
+        result = self.play(*([{s.HEADER: s.HUB}] * 25))
+        self.assertEqual((result.status, result.reason, timer.monotonic()), (S.NEEDS_REVIEW, '槽位或倒计时无法核实', 5))
+        self.assertFalse(self.taps)
+
+    def test_success_without_dump(self):
+        reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}
+        self.assertEqual(self.play(DUE, reward, EMPTY, auto_start=False, dry_run=False).status, S.SUCCESS)
 
     def test_wait(self):
         now = datetime.now().astimezone()

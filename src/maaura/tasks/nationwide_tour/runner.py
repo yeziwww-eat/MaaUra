@@ -120,7 +120,22 @@ class Tour:
         if not self.cfg['enabled'] or not (NationwideTourPlugin.verified is True or self.ctx.allow_unverified is True):
             raise Stop('巡演未验证或未启用', Status.SKIPPED)
 
-    def slots(self, *, settling=False):
+    def slots(self):
+        deadline = time.monotonic() + 5.0
+        while True:
+            self.ctx.check_cancelled()
+            if self.page == s.HUB and (slots := self.read_slots()) is not None:
+                return slots
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Stop('槽位或倒计时无法核实')
+            time.sleep(min(.2, remaining))
+            if time.monotonic() >= deadline:
+                raise Stop('槽位或倒计时无法核实')
+            self.capture()
+            self.page = self.read(s.HEADER)
+
+    def read_slots(self):
         done, empty, timers = [], [], []
         for banner, blank, clock in s.SLOTS:
             complete = self.read(banner, detect=True).rstrip('!/') == '巡演完成'
@@ -136,10 +151,11 @@ class Tour:
                 empty.append(blank)
             elif not complete and not vacant and seconds:
                 timers.append(seconds)
-            else:
-                if settling:
-                    return None
+            elif complete or vacant or seconds is not None:
                 raise Stop('槽位或倒计时无法核实')
+        # 只对缺失信号重采；即使前槽未淡入，后槽矛盾也必须当帧停手。
+        if len(done) + len(empty) + len(timers) != len(s.SLOTS):
+            return None
         if not done and not empty:
             raise Stop('巡演进行中', Status.WAITING, now_local() + timedelta(seconds=min(timers)+30))
         return done, empty
@@ -198,11 +214,7 @@ class Tour:
         claimed, started = set(), set()
         while True:
             # 开始后标题先出现，槽位仍在淡入；始终整帧重读，不能拼接多帧结果。
-            slots = self.slots(settling=bool(started))
-            if slots is None:
-                self.observe(s.HUB, timeout_s=3)
-                slots = self.slots()
-            done, empty = slots
+            done, empty = self.slots()
             if done and self.cfg['auto_claim']:
                 self.commit_guard()
                 if done[0] in claimed:
@@ -225,6 +237,11 @@ def run_nationwide_tour(ctx):
         Tour(ctx).run()
     except Stop as stop:
         status, reason, next_run = stop.result
+        if status in (Status.NEEDS_REVIEW, Status.RECOVERABLE, Status.BLOCKED_REDLINE):
+            try:
+                ctx.engine.dump_failure_frames('tour_stop', runtime_root=ctx.runtime_root)
+            except OSError as error:
+                ctx.log(f'巡演留证失败：{error}')
         perf = ctx.navigator.snapshot_perf(started)
         ctx.log(perf.format_line(ctx.task_id))
         return ctx.make_result(status, reason, next_run=next_run, perf=perf)

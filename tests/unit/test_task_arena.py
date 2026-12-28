@@ -161,6 +161,42 @@ class ArenaTests(TestCase):
             if 'arena.done' in ids and 'common.race_skip' in ids:
                 self.assertLess(ids.index('arena.done'), ids.index('common.race_skip'))
 
+    def test_cloud_and_glitter(self):
+        title, venue, result = (260, 185, 200, 50), (10, 155, 220, 55), (265, 1140, 225, 76)
+        labels = {title: '選擇對戰對手', venue: '隊伍競技場', result: '觀看所有競賽結果'}
+
+        def read(frame, roi, *, only_rec):
+            if roi == (10, 232, 700, 800):
+                return self.engine.ocr_roi.return_value
+            self.assertEqual(only_rec, roi != venue)
+            return [OcrItem(labels[roi], .90, roi)] if roi != missing else []
+
+        self.engine.ocr_roi.side_effect = read
+        for missing in (title, venue, None):
+            frames = START + ['loading'] * 2 + (ROUND[1:] if missing else ROUND[1:3] + ['loading'] * 2 + ROUND[4:])
+            outcome = self.delayed(frames, [], step=1.5)
+            self.assertEqual((outcome.status, outcome.perf.fullscreen_ocr_calls), (Status.SUCCESS, 0))
+            self.assertEqual(self.taps[3], (357, 1085) if missing else (135, 980))
+            self.assertEqual(self.taps.count((360, 1180)), 1)
+        labels[result] = '消耗寶石觀看所有競賽結果'
+        outcome = self.delayed(START + ROUND[:3] + ['loading'] * 2, [], step=1.5)
+        self.assertEqual(outcome.status, Status.BLOCKED_REDLINE)
+        self.assertNotIn((360, 1180), self.taps)
+
+    @patch('maaura.tasks.arena.runner.time')
+    def test_skip_cooldown_and_limit(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .06
+        times = []
+        def tap(x, y, **kw):
+            if (x, y) == (561, 1223):
+                times.append(timer.monotonic())
+        self.engine.tap.side_effect = tap
+        result = self.play(START + ROUND[:4] + ['common.race_skip'] * 120 + ROUND[4:])
+        self.assertEqual(result.status, Status.SUCCESS)
+        self.assertEqual([c.args for c in timer.sleep.call_args_list], [(.06,)] * 120)
+        self.assertEqual((times[:2], len(times)), ([0, .6], 10))
+        self.assertTrue(all(b - a >= .6 for a, b in zip(times, times[1:])))
+
     def test_drain(self):
         frames = ['arena.done_single' if p == 'arena.done' else p for p in ROUND]
         result = self.play(START + frames * 3, mode='drain', reserve_rp=1)
@@ -203,7 +239,9 @@ class ArenaTests(TestCase):
     @patch('maaura.tasks.arena.runner.time.sleep')
     def test_delayed_result_and_lose_dual(self, sleep):
         self.ctx = replace(self.ctx, allow_unverified=True)
-        self.engine.ocr_roi.side_effect = [self.engine.ocr_roi.return_value, [OcrItem('繼續', .98, (322, 1093, 76, 35))]]
+        self.engine.ocr_roi.side_effect = lambda frame, roi, **kw: (
+            [OcrItem('繼續', .98, (322, 1093, 76, 35))] if roi == (210, 1060, 300, 100)
+            else self.engine.ocr_roi.return_value)
         self.engine.ocr_roi_text.side_effect = ['參賽！', '消耗RP1', '再次参賽']
         frames = START + ROUND[1:3] + ['loading'] * 10 + ['arena.result', 'arena.summary', 'early',
                   'arena.win_detail', 'arena.reward', 'dual', 'arena.lobby']

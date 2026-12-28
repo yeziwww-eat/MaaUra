@@ -103,6 +103,37 @@ def _match(ctx, frame, candidates):
     return hit
 
 
+def _local_page(engine, frame, expected):
+    def anchor(roi, label, *, detect=False):
+        items = engine.ocr_roi(frame, roi, only_rec=not detect)
+        _guard(''.join(i.text for i in items))
+        if detect:
+            return any(i.score >= .90 and label in i.text for i in items)
+        return len(items) == 1 and items[0].score >= .90 and items[0].text == label
+
+    # 飘云会遮住标题背景，必须同时核实左上角场名；结果按钮避开左侧闪光奖台。
+    if (s.ARENA_SELECT in expected and anchor((260, 185, 200, 50), '選擇對戰對手')
+            and anchor((10, 155, 220, 55), '隊伍競技場', detect=True)):
+        return s.ARENA_SELECT
+    if s.ARENA_RESULT in expected and anchor((265, 1140, 225, 76), '觀看所有競賽結果'):
+        return s.ARENA_RESULT
+    return None
+
+
+def _grace(expected):
+    # 扣款后可能长时间停留在旧帧，绝不重发參賽。
+    if expected == (s.ARENA_RESULT,):
+        return 25
+    if s.ARENA_SUMMARY in expected or s.ARENA_WIN in expected:
+        return 35  # 五场滚动和礼盒动画实测超过 20 秒，须等「繼續」淡入。
+    # 实机切入大厅会先黑屏再 Connecting，过早调用一次性兜底会把加载帧判为迷路。
+    if expected in ((s.ARENA_RACE,), (s.ARENA_LOBBY,), (s.ARENA_ENTRY,), (s.ARENA_ITEM_SELECT,)):
+        return 20
+    if any(p in expected for p in (s.ARENA_SELECT, s.ARENA_REWARD, s.ARENA_RACE_END, s.ARENA_WIN_DETAIL)):
+        return 20
+    return 1.5
+
+
 def _wait(ctx, expected, skips=None):
     retry_lobby = expected == (s.ARENA_SELECT, s.ARENA_ENTRY)
     candidates = expected
@@ -116,32 +147,30 @@ def _wait(ctx, expected, skips=None):
     settling = any(page in expected for page in (s.ARENA_WIN_DETAIL, s.ARENA_REWARD, *s.DONE))
     popup_limit = 3 if entering else 2 if settling else 1
     retry_card = entering
-    # 扣款后可能长时间停留在旧帧，绝不重发參賽。
-    grace = 25 if expected == (s.ARENA_RESULT,) else 1.5
-    if s.ARENA_REWARD in expected or s.ARENA_RACE_END in expected or s.ARENA_WIN_DETAIL in expected:
-        grace = 20
-    # 实机切入大厅会先黑屏再 Connecting，过早调用一次性兜底会把加载帧判为迷路。
-    if expected in ((s.ARENA_RACE,), (s.ARENA_LOBBY,), (s.ARENA_ENTRY,), (s.ARENA_ITEM_SELECT,)) or s.ARENA_SELECT in expected:
-        grace = 20
-    if s.ARENA_SUMMARY in expected or s.ARENA_WIN in expected:
-        grace = 35  # 五场滚动和礼盒动画实测超过 20 秒，须等「繼續」淡入。
+    grace = _grace(expected)
     probe_at = 3 if entering else grace
+    local_at = 1.5
+    interval = .06 if skips is not None else .15
     while time.monotonic() - started < grace + 8:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='arena')
         hit = _match(ctx, frame, candidates)
         if hit is not None:
             if hit.screen_id == COMMON_RACE_SKIP.screen_id:
-                if len(skips) < 6 and (not skips or time.monotonic() - skips[-1] >= 1.5) and race_skip_bright(frame):
+                if len(skips) < 10 and (not skips or time.monotonic() - skips[-1] >= .6) and race_skip_bright(frame):
                     _tap(ctx, hit.screen_id, (561, 1223))
                     skips.append(time.monotonic())
-                time.sleep(.15)
+                time.sleep(interval)
                 continue
             page = next(p for p in expected if p.screen_id == hit.screen_id)
             if ready := _settlement(ctx, page, frame, expected):
                 return ready, frame
         misses += 1
         elapsed = time.monotonic() - started
+        if hit is None and elapsed >= local_at:
+            if page := _local_page(ctx.engine, frame, expected):
+                return page, frame
+            local_at = elapsed + 1
         if retry_lobby and elapsed >= 4.0:
             lobby = _match(ctx, frame, (s.ARENA_LOBBY,))
             if lobby and lobby.screen_id == s.ARENA_LOBBY.screen_id:
@@ -162,7 +191,7 @@ def _wait(ctx, expected, skips=None):
                 break
             else:
                 probe_at = grace
-        time.sleep(.15)
+        time.sleep(interval)
     raise TimeoutError('无法确认竞技场后继屏')
 
 
