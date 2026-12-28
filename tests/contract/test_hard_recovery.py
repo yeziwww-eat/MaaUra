@@ -41,6 +41,58 @@ class RecoveryContract(TestCase):
     def recover_now(self, *args, **kwargs):
         return perform_hard_recovery(*args, **kwargs, sleep_fn=self.waits.append, monotonic_fn=lambda: sum(self.waits))
 
+    def test_isolation_restarts_before_next_task(self):
+        self.p.run.return_value = TaskResult(S.NEEDS_REVIEW)
+        self.engine.match.return_value = None
+
+        def reset(engine, ledger, *, cancel_event):
+            engine.match.return_value = COMMON_HOME
+            return HardRecoveryResult(True, 'ok')
+
+        self.recover.side_effect = reset
+        self.safe.run.side_effect = lambda ctx: TaskResult(
+            S.SUCCESS if ctx.engine.match.return_value == COMMON_HOME else S.NEEDS_REVIEW)
+        self.assertEqual(self.runner.tick_once().status, S.NEEDS_REVIEW)
+        self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
+        self.recover.assert_called_once()
+        self.safe.run.assert_called_once()
+        self.assertEqual(self.engine.capture.call_count, 2)
+        cfg = self.store.load()
+        self.assertFalse(cfg.recovery_timestamps)
+        self.assertEqual(cfg.task_states[self.safe.id].consecutive_failures, 0)
+
+    def test_isolation_already_at_home(self):
+        self.p.run.return_value = TaskResult(S.NEEDS_REVIEW)
+        self.assertEqual(self.runner.tick_once().status, S.NEEDS_REVIEW)
+        self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
+        self.engine.capture.assert_called_once_with(tag='scheduler.isolation')
+        self.safe.run.assert_called_once()
+        self.recover.assert_not_called()
+
+    def test_isolation_baseline(self):
+        self.safe.run.return_value = TaskResult(S.NEEDS_REVIEW)
+        self.runner.run_task_now(self.safe.id)
+        self.safe.run.reset_mock()
+        self.safe.run.return_value = TaskResult(S.SUCCESS)
+        self.engine.match.side_effect = [None, COMMON_HOME]
+        self.p.run.return_value = TaskResult(S.SUCCESS)
+        self.assertEqual(self.runner.run_task_now(self.p.id).status, S.SUCCESS)
+        self.safe.run.assert_called_once()
+        self.assertEqual(self.safe.run.call_args.args[0].task_id, self.safe.id)
+        self.recover.assert_not_called()
+
+    def test_isolation_unconfirmed_then_redline(self):
+        self.p.run.return_value = TaskResult(S.NEEDS_REVIEW)
+        self.runner.run_task_now(self.p.id)
+        self.engine.match.return_value = None
+        self.recover.return_value = HardRecoveryResult(False, 'timeout')
+        self.assertEqual(self.runner.run_task_now(self.safe.id).status, S.SKIPPED)
+        self.engine.match.return_value = COMMON_REFILL_PANEL
+        self.assertEqual(self.runner.run_task_now(self.safe.id).status, S.BLOCKED_REDLINE)
+        self.safe.run.assert_not_called()
+        self.recover.assert_called_once()
+        self.engine.tap.assert_not_called()
+
     def test_reentry(self):
         self.recover.side_effect = self.recover_now
         self.engine.stop_app.side_effect = lambda: self.assertFalse(self.waits)

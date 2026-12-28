@@ -21,6 +21,7 @@ class _Shop:
         self.cfg = MonthlyShopPlugin().validate_settings(ctx.settings)
         self.key = self.cfg['shop']
         self.currency, self.entry = s.SHOPS[self.key]
+        self.committed = False
         self.now = now_local()
         self.data = dict(month=game_month_key(self.now), shop=self.key, available=[])
 
@@ -38,7 +39,7 @@ class _Shop:
             raise _Stop(hit.screen_id, Status.BLOCKED_REDLINE)
         return hit
 
-    def wait(self, ready, specs=()):
+    def wait(self, ready, specs=(), *, pre_commit=None):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             self.ctx.check_cancelled()
@@ -47,6 +48,8 @@ class _Shop:
             if (not specs or hit) and (result := ready()):
                 return result
             time.sleep(.12)
+        if not self.committed and pre_commit is not False:
+            raise _Stop('未核实预期商店页面，可自愈重入', Status.RECOVERABLE)
         raise _Stop('未核实预期商店页面，禁止重试扣款')
 
     def tap(self, roi, page):
@@ -98,6 +101,7 @@ class _Shop:
             self.data.update(before=before, after=after)
             reason = 'dry_run 拦截：已核验商品与代用币余额，取消未扣款' if self.cfg['dry_run'] else '未验收或未启用，取消未扣款'
             return TaskResult(Status.SKIPPED, reason, payload=self.data)
+        self.committed = True
         self.tap(s.CONFIRM, 'monthly_shop.preview')
         self.wait(lambda: norm(self.read(s.RECEIPT)) == '兑换完畢' and self.number(s.PAID) == after
                   and self.number((279,710,125,35)) == before)

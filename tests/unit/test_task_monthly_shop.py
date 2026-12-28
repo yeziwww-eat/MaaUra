@@ -37,6 +37,23 @@ class MonthlyShopTest(unittest.TestCase):
         page = self.pages[self.engine.tap.call_count]
         return [Obj(text=page[roi], score=.99)] if roi in page else []
 
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_unknown_entry(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * 6
+        self.engine.match.side_effect = [None]
+        result = self.plugin.run(self.ctx)
+        self.assertEqual((result.status, result.reason), (S.RECOVERABLE, '未核实预期商店页面，可自愈重入'))
+        self.engine.tap.assert_not_called()
+
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_receipt_timeout(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * 6
+        self.ctx.settings['dry_run'] = False
+        result = self.plugin.run(self.ctx)
+        self.assertEqual((result.status, result.reason), (S.NEEDS_REVIEW, '未核实预期商店页面，禁止重试扣款'))
+        self.assertEqual(self.engine.tap.call_count, 4)
+        self.assertEqual(self.engine.tap.call_args.args, (517, 919))
+
     def test_scroll_waits_for_list_change(self):
         first = self.engine.capture.return_value
         stale = first.copy()

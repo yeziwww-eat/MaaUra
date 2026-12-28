@@ -131,9 +131,15 @@ class StoryTests(unittest.TestCase):
                 result = self.replay(LIST, (s.PLAY_DIALOG, '故事播放確認 取消 '+text), allow_unverified=manual)
                 self.assertEqual(result.status, Status.BLOCKED_REDLINE)
         self.assertEqual(self.replay((COMMON_GACHA, '')).status, Status.BLOCKED_REDLINE)
-        self.assertEqual(self.replay((s.CONNECTION_LOST, '')).status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.replay((s.CONNECTION_LOST, '')).status, Status.RECOVERABLE)
         self.engine.dump_failure_frames.assert_called_once()
         self.assertEqual(self.taps, [(360, 436)]*6)
+
+    def test_start_timeout(self):
+        with patch('maaura.tasks.story.runner.monotonic', side_effect=[0, 0, 16]):
+            result = self.replay((None, ''))
+        self.assertEqual((result.status, result.reason), (Status.RECOVERABLE, '等待剧情 start 超时'))
+        self.assertFalse(self.taps)
 
     @patch('maaura.tasks.story.runner.select_best_runner')
     def test_ex(self, select):

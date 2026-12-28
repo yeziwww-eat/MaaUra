@@ -46,7 +46,12 @@ class TourTests(TestCase):
         icon = MatchResult(s.TOUR_HOME_ENTRY.screen_id, 1, (312, 1067, 39, 49), 1, False)
         self.assertEqual(self.play({}, BUSY, hit=COMMON_HOME, icon=icon).status, S.WAITING)
         self.assertEqual(self.taps, [(331, 1091)])
-        self.assertEqual(self.play({}, hit=COMMON_HOME).status, S.NEEDS_REVIEW)
+        self.assertEqual(self.play({}, hit=COMMON_HOME).status, S.RECOVERABLE)
+        self.assertFalse(self.taps)
+
+    def test_unknown_entry(self):
+        result = self.play({})
+        self.assertEqual((result.status, result.reason), (S.RECOVERABLE, '缺少巡演目录上下文'))
         self.assertFalse(self.taps)
 
     @patch('maaura.tasks.nationwide_tour.runner.time')

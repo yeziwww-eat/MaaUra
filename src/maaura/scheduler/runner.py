@@ -1,5 +1,6 @@
 import logging
 from dataclasses import replace
+from datetime import timedelta
 from threading import Event, Lock, Thread, current_thread
 from uuid import uuid4
 from maaura.core.clock import game_day_key, now_local
@@ -17,8 +18,9 @@ from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_HOME, COMMON_
 from maaura.vision.frame_buffer import FrameRingBuffer
 from maaura.vision.maintenance import detect_maintenance_or_update
 from maaura.scheduler.store import SchedulerStore
-from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus, TaskTier, get_plugin_tier, get_recovery_mode
-from maaura.vision.redline import RedlineViolationError
+from maaura.tasks._base import (RecoveryMode, RiskLevel, TaskResult, TaskStatus, TaskTier,
+                                get_plugin_tier, get_recovery_mode)
+from maaura.vision.redline import RedlineViolationError, check_redline_screen
 
 
 def _default_maintenance_probe(engine, ledger, cancel):
@@ -57,6 +59,7 @@ class SchedulerRunner:
         self.on_event, self.notifier = on_event, notifier
         self._serial, self._control, self._stop = Lock(), Lock(), Event()
         self._thread, self._delay = None, 1
+        self._needs_home_reset: bool = False
         self._daily_restart_retries: dict[str, int] = {}
         self._recover, self._current, self._cancel = hard_recovery_fn, None, None
 
@@ -276,7 +279,52 @@ class SchedulerRunner:
             if pick.wake_at:
                 self._delay = min(self._delay, (pick.wake_at - at).total_seconds())
 
+    def _at_home(self, engine):
+        frame = engine.capture(tag='scheduler.isolation')
+        hit = engine.match(frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS)
+        if hit and hit.is_redline:
+            raise RedlineViolationError(check_redline_screen(hit.screen_id))
+        if hit and hit.screen_id == COMMON_HOME.screen_id:
+            self._needs_home_reset = False
+            return True
+        return False
+
+    def _isolate(self, plugin, ctx, now, cancel):
+        terminal = (TaskStatus.BLOCKED_REDLINE, TaskStatus.MAINTENANCE, TaskStatus.APP_UPDATE_REQUIRED)
+        try:
+            if self._at_home(ctx.engine):
+                return None
+            baseline = next((p for p in self.store.plugins.values() if p.id != plugin.id
+                             and p.risk_level == RiskLevel.READ_ONLY and get_plugin_tier(p) == TaskTier.CORE_SAFE), None)
+            if baseline:
+                settings = baseline.default_settings() | {'enabled': True}
+                probe = self.context_factory(baseline.id, settings, TaskRuntimeState())
+                if isinstance(probe, TaskContext):
+                    probe = replace(probe, cancel_event=cancel)
+                result = baseline.run(probe)
+                if result.status in terminal:
+                    return TaskResult(result.status, result.reason)
+                if self._at_home(ctx.engine):
+                    return None
+            # 隔离恢复不占用尚未启动的任务的重试和熔断额度。
+            recover = self._recover or perform_hard_recovery
+            outcome = recover(ctx.engine, self.ledger, cancel_event=cancel)
+            if outcome.status in terminal:
+                return TaskResult(outcome.status, outcome.reason)
+            if self._at_home(ctx.engine):
+                return None
+            reason = outcome.reason
+        except (DeviceConnectionError, JobTimeoutError) as exc:
+            reason = str(exc)
+        return TaskResult(TaskStatus.SKIPPED, f'隔离未确认主页，暂缓启动：{reason}',
+                          (now or now_local()) + timedelta(seconds=30))
+
     def _execute(self, plugin, ctx, cfg, now, cancel):
+        if self._needs_home_reset and hasattr(ctx.engine, 'capture') and hasattr(ctx.engine, 'match'):
+            if cancel.is_set():
+                raise TaskCancelledError(plugin.id)
+            if stop := self._isolate(plugin, ctx, now, cancel):
+                return stop
         recover = self._recover or perform_hard_recovery
         ready = True
         for attempt in range(HARD_RECOVERY_MAX_PER_TASK + 1):
@@ -358,6 +406,10 @@ class SchedulerRunner:
             finally:
                 with self._control:
                     self._current = self._cancel = None
+            if result.status in (TaskStatus.SUCCESS, TaskStatus.WAITING):
+                self._needs_home_reset = False
+            elif result.status in (TaskStatus.FAILED, TaskStatus.NEEDS_REVIEW, TaskStatus.RECOVERABLE):
+                self._needs_home_reset = True
             end = now or now_local()
             updated = cfg.task_states[key] = compute_next_state(state, result, end)
             cfg.wake_at = cfg.maintenance_next_probe

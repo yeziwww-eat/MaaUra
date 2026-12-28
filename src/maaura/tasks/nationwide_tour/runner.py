@@ -17,6 +17,7 @@ class Stop(Exception):
 
 class Tour:
     def __init__(self, ctx):
+        self.started = False
         self.ctx, self.engine, self.cfg = ctx, ctx.engine, ctx.settings
 
     def read(self, roi, *, detect=False):
@@ -52,7 +53,7 @@ class Tour:
             if not expected and hit and hit.screen_id == COMMON_HOME.screen_id:
                 icon = self.engine.match(self.frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
                 if not icon:
-                    raise Stop('未核实主页巡演入口')
+                    raise Stop('未核实主页巡演入口', Status.RECOVERABLE)
                 if icon.is_redline:
                     raise Stop(icon.screen_id, Status.BLOCKED_REDLINE)
                 self.page, self.entry = 'home', icon.matched_roi
@@ -63,7 +64,8 @@ class Tour:
             if not expected or (self.page == expected and (not detail or self.read(s.DETAIL) == detail)):
                 return
             time.sleep(.15)
-        raise Stop(f'等待 {expected} 超时，不重放输入')
+        status = Status.NEEDS_REVIEW if expected == s.HUB and self.started else Status.RECOVERABLE
+        raise Stop(f'等待 {expected} 超时，不重放输入', status)
 
     def tap(self, roi):
         self.ctx.check_cancelled()
@@ -179,6 +181,7 @@ class Tour:
         if question != '要以此內容開始巡演嗎?' or selected != name or button not in ('開始', '開始!'):
             raise Stop(f'确认页与所选巡演不符：{question!r} {selected!r} {button!r}')
         self.commit_guard()
+        self.started = True
         self.advance(s.START, s.HUB)
 
     def run(self):
@@ -189,7 +192,7 @@ class Tour:
             self.commit_guard()
         if self.page != s.HUB:
             if not self.cfg['auto_claim'] or not self.reward_action():
-                raise Stop('缺少巡演目录上下文')
+                raise Stop('缺少巡演目录上下文', Status.RECOVERABLE)
             self.commit_guard()
             self.rewards(resume=True)
         claimed, started = set(), set()

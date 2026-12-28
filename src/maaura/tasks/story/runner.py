@@ -258,7 +258,7 @@ def run_story(ctx):
             status, reason = Status.BLOCKED_REDLINE, sid
             break
         if sid == s.CONNECTION_LOST.screen_id:
-            status, reason = Status.NEEDS_REVIEW, '剧情通信断连'
+            status, reason = Status.RECOVERABLE, '剧情通信断连'
             break
         try:
             pos, target = _action(ctx, frame, sid, phase, cfg, dispatched, race, payload)
@@ -289,8 +289,10 @@ def run_story(ctx):
             phase = target
         sleep(.5 if phase == 'ex_live' else .12)
     else:
-        status, reason = Status.NEEDS_REVIEW, f'等待剧情 {phase} 超时'
-    if status == Status.NEEDS_REVIEW:
+        navigation = phase in ('start', 'category', 'parts', 'chapters', 'character', 'list')
+        status = Status.RECOVERABLE if navigation else Status.NEEDS_REVIEW
+        reason = f'等待剧情 {phase} 超时'
+    if status in (Status.NEEDS_REVIEW, Status.RECOVERABLE):
         ctx.engine.dump_failure_frames('story_'+phase, runtime_root=ctx.runtime_root)
     perf = ctx.navigator.snapshot_perf(started)
     ctx.log(perf.format_line('story'))
