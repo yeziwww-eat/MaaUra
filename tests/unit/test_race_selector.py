@@ -22,8 +22,9 @@ class RaceSelectorTests(unittest.TestCase):
         self.ctx = Mock()
         self.engine = self.ctx.engine
         self.engine.match.return_value = None
+        self.cards = frame()
         self.engine.capture.side_effect = [frame(), frame(), frame('草地'), frame('沙地', '一哩'),
-                                           frame('草地', '沙地', '一哩'), frame('草地', '一哩'), frame(), frame(), frame()]
+                                           frame('草地', '沙地', '一哩'), frame('草地', '一哩'), frame(), self.cards, frame()]
         delay = unittest.mock.patch.object(rs, 'sleep')
         self.engine.attach_mock(delay.start(), 'delay')
         self.addCleanup(delay.stop)
@@ -76,6 +77,50 @@ class RaceSelectorTests(unittest.TestCase):
 
         self.assertEqual(self.engine.mock_calls[-4:-1], [call.tap(120, 750, asserted_screen='race.select'),
                          call.delay(.45), call.capture(tag='race.select')])
+
+    def select_after_gray(self, count, expected_reads):
+        for i, x in enumerate((30, 166, 302, 438, 574)):
+            self.cards[788:812, x:x+115] = 174 if i < count else 255
+        result = rs.select_best_runner(self.ctx)
+        reads = [c.args[1] for c in self.engine.ocr_roi_text.call_args_list if c.args[1][1] == 788]
+        self.assertEqual(reads, expected_reads)
+        return result
+
+    def test_skip_gray_first_card(self):
+        second = (166, 788, 115, 24)
+        self.text[second] = '50,526'
+        result = self.select_after_gray(1, [second])
+        self.assertEqual((result.status, result.first_card_score), (rs.SelectorStatus.SELECTED, 50526))
+        self.assertEqual(self.engine.tap.call_args_list[7:], [call(224, 750, asserted_screen='race.select')])
+
+    def test_skip_two_gray_cards(self):
+        third = (302, 788, 115, 24)
+        self.text[third] = '49,123'
+        result = self.select_after_gray(2, [third])
+        self.assertEqual((result.status, result.first_card_score), (rs.SelectorStatus.SELECTED, 49123))
+        self.assertEqual(self.engine.tap.call_args_list[7:], [call(360, 750, asserted_screen='race.select')])
+
+    def test_all_gray(self):
+        result = self.select_after_gray(5, [])
+        self.assertEqual(result.status, rs.SelectorStatus.NO_QUALIFIED_RUNNER)
+        self.assertEqual(result.reason, '首行候选赛马娘均不可出赛（灰卡禁用）')
+        self.assertEqual(self.engine.tap.call_count, 7)
+
+    def test_empty_slot_after_gray(self):
+        second = (166, 788, 115, 24)
+        self.text[second] = ''
+        result = self.select_after_gray(1, [second])
+        self.assertEqual(result.status, rs.SelectorStatus.NO_QUALIFIED_RUNNER)
+        self.assertEqual(self.engine.tap.call_count, 7)
+
+    def test_gray_requires_neutral_wings_and_low_white_ratio(self):
+        pill = self.cards[788:812, 30:145]
+        for color in (0, 255, (150, 180, 174)):
+            pill[:] = color
+            self.assertFalse(rs.is_card_grayed(self.cards, rs.FIRST_CARD_SCORE_ROI))
+        pill[:] = 174
+        pill[:, 30:53] = 255
+        self.assertFalse(rs.is_card_grayed(self.cards, rs.FIRST_CARD_SCORE_ROI))
 
     def test_redline_after_selection(self):
         self.engine.match.side_effect = [None] * 8 + [COMMON_REDLINE_SPECS[1]]

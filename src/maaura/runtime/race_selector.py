@@ -15,8 +15,9 @@ GROUNDS = ('草地', '沙地')
 DISTANCES = ('短距離', '一哩', '中距離', '長距離')
 FILTER_CHECKBOXES = {'草地': (71, 276), '沙地': (295, 276), '短距離': (71, 416),
                      '一哩': (295, 416), '中距離': (521, 416), '長距離': (71, 492)}
-FIRST_CARD_SCORE_ROI = (30, 788, 115, 24)
-FIRST_CARD_POS = (120, 750)
+FIRST_ROW_CARDS = tuple(((x, 788, 115, 24), (120 if i == 0 else x + 58, 750))
+                        for i, x in enumerate((30, 166, 302, 438, 574)))
+FIRST_CARD_SCORE_ROI, FIRST_CARD_POS = FIRST_ROW_CARDS[0]
 FILTER_OPEN_ROI = (411, 973, 99, 37)
 FILTER_RESET_ROI = (453, 1047, 164, 35)
 FILTER_OK_ROI = (472, 1158, 96, 45)
@@ -84,6 +85,16 @@ def has_no_qualified_runner(text: str) -> bool:
 def parse_first_card_score(text: str) -> int | None:
     score = parse_int(text)
     return score if score is not None and 1000 <= score <= 999999 else None
+
+
+def is_card_grayed(frame: np.ndarray, score_roi: tuple[int, int, int, int]) -> bool:
+    x, y, w, h = score_roi
+    pill = frame[y:y+h, x:x+w]
+    # 两翼避开评分数字，限定中性灰遮罩以排除黑帧和空白卡位。
+    wings = np.concatenate((pill[2:20, 5:18], pill[2:20, 97:110]), axis=1)
+    channels = wings.mean(axis=(0, 1))
+    return bool(80 <= channels.mean() <= 215 and np.ptp(channels) < 25
+                and (pill > 235).all(axis=2).mean() < .20)
 
 
 class _Selection:
@@ -172,11 +183,20 @@ def _select_card(ui, condition):
         return SelectionOutcome(SelectorStatus.NO_QUALIFIED_RUNNER, condition, reason='当前赛道无符合资质的候补赛马娘')
     if _norm(engine.ocr_roi_text(frame, SORT_ROI)) != '降序':
         return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='未确认评价降序')
-    score = parse_first_card_score(engine.ocr_roi_text(frame, FIRST_CARD_SCORE_ROI))
-    if score is None:
+    saw_gray = saw_unreadable = False
+    for score_roi, pos in FIRST_ROW_CARDS:
+        if is_card_grayed(frame, score_roi):
+            saw_gray = True
+            continue
+        score = parse_first_card_score(engine.ocr_roi_text(frame, score_roi))
+        if score is None:
+            saw_unreadable = True
+            break
+        ui.tap(pos)
+        # 选中动画期间决定按钮已亮，但客户端仍会吞点。
+        sleep(.45)
+        ui.capture()
+        return SelectionOutcome(SelectorStatus.SELECTED, condition, score, f'已选最高评分候补({score})')
+    if saw_unreadable and not saw_gray:
         return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='首卡评价不可读')
-    ui.tap(FIRST_CARD_POS)
-    # 选中动画期间决定按钮已亮，但客户端仍会吞点。
-    sleep(.45)
-    ui.capture()
-    return SelectionOutcome(SelectorStatus.SELECTED, condition, score, f'已选最高评分候补({score})')
+    return SelectionOutcome(SelectorStatus.NO_QUALIFIED_RUNNER, condition, reason='首行候选赛马娘均不可出赛（灰卡禁用）')
