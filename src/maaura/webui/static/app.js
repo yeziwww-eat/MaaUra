@@ -1,24 +1,16 @@
 const {ElMessage, ElMessageBox} = ElementPlus;
 const blocked = p => p.risk_level === 'forbidden';
-const abnormal = s => ['needs_review', 'blocked_redline', 'failed'].includes(s);
+const abnormal = s => ['needs_review', 'blocked_redline', 'failed', 'app_update_required'].includes(s);
 const confirmAction = text => ElMessageBox.confirm(text, '操作确认', {
   type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消'
 }).then(() => true, () => false);
 
 const STATUS_MAP = {
   success: '已完成', waiting: '等待中', skipped: '已跳过',
+  app_update_required: '需要更新', maintenance: '维护中',
   recoverable: '重试中', needs_review: '待核对', blocked_redline: '红线拦停', failed: '执行失败'
 };
-const RISK_MAP = {
-  read_only: '零消耗', free_energy: '常规体力/票', ask_before_spend: '需确认', forbidden: '禁止消耗'
-};
-const RECOVERY_MAP = {
-  session_reenter: '重启续跑', transaction_verify: '重入核账', no_retry: '不自动重试'
-};
-const TIER_INFO = {
-  core_safe: {title: '基础安全基线', desc: '零消耗幂等任务，系统进入降级模式后仍保持运行'},
-  standard: {title: '挂机玩法编排', desc: '按资源与排期串行调度，崩溃后自动重启并接管实态'}
-};
+const CATEGORIES = {base: '基础任务', idle: '挂机任务', daily: '每日任务', monthly: '每月任务'};
 const ICONS = {
   ledger: ['M6 3h13v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z', 'M4 19q0-2 2-2h13M8 3v14M11 8h5m-5 4h3'],
   overview: ['M4 5h7v6H4z', 'M13 5h7v4h-7z', 'M13 11h7v8h-7z', 'M4 13h7v6H4z'],
@@ -37,17 +29,9 @@ function valid(f, value) {
   }
 }
 
-function parsePerf(line) {
-  if (!line) return {total: null, tpl: 0, roi: 0, full: 0};
-  const pick = key => {
-    const m = line.match(new RegExp(`\\b${key}=([0-9.]+)`));
-    return m ? Number(m[1]) : 0;
-  };
-  const totalMatch = line.match(/\btotal=([0-9.]+)s/);
-  return {
-    total: totalMatch ? Number(totalMatch[1]) : null,
-    tpl: pick('tpl_hits'), roi: pick('roi_ocr'), full: pick('full_ocr')
-  };
+function elapsed(line) {
+  const match = line?.match(/\btotal=(\d+(?:\.\d+)?)s/);
+  return match ? `${Number(match[1]).toFixed(1)}s` : '—';
 }
 
 function formatDuration(ms) {
@@ -65,7 +49,6 @@ Vue.createApp({
       {key: 'history', label: '执行记录'}, {key: 'settings', label: '系统设置'}
     ],
     icons: ICONS, statusMap: STATUS_MAP, page: 'overview',
-    railOpen: localStorage.getItem('rail') !== '0',
     dark: localStorage.getItem('theme') === 'dark',
     devMode: localStorage.getItem('dev_mode') === '1',
     reduceMotion: localStorage.getItem('reduce_motion') === '1',
@@ -76,7 +59,7 @@ Vue.createApp({
     device: null, direct: false, version: null, checking: false,
     regions: {tw:'TW · 繁中服', cn:'CN · 国服', jp:'JP · 日服'},
     notify: null, hookUrl: '', hookKey: '', clearUrl: false, clearKey: false,
-    notifyLabels: {redline:'红线拦停', degraded:'降级熔断', app_update:'客户端强更',
+    notifyLabels: {redline:'红线拦停', app_update:'客户端强更',
       maintenance:'维护与开服', race_degrade:'赛事与告警', key_finished:'关键任务完成'},
     online: false, busy: false, revision: 0, data: null, nowTick: Date.now(),
     drawer: false, selected: null, draft: {}, dialog: false, values: {}, limits: {tp: 200, rp: 20},
@@ -87,26 +70,18 @@ Vue.createApp({
     current() { return this.scheduler?.current_task_id; },
     occupied() { return !!(this.data?.lease || this.current); },
     currentNavLabel() { return this.navItems.find(x => x.key === this.page)?.label ?? ''; },
-    enabledCount() { return this.data ? this.data.plugins.filter(p => p.settings.enabled !== false).length : 0; },
-    verifiedCount() { return this.data ? this.data.plugins.filter(p => p.verified).length : 0; },
-    abnormalCount() { return this.data ? this.data.plugins.filter(p => abnormal(p.state.last_status)).length : 0; },
+    visibleSchema() {
+      return this.selected.settings_schema.filter(f => this.devMode || (!f.advanced && f.key !== 'dry_run'));
+    },
     statusDot() {
       if (!this.data) return 'muted';
-      if (this.scheduler.degraded) return 'danger';
       if (this.current) return 'run';
       return this.scheduler.running ? 'ok' : 'muted';
     },
     runSummary() {
       if (!this.data) return '等待连接';
-      if (this.scheduler.degraded) return '安全降级中';
-      if (this.current) return '任务执行中';
-      if (this.scheduler.running) return '自动挂机中';
-      return this.scheduler.enabled ? '已开启 · 待唤醒' : '调度已暂停';
-    },
-    topMeta() {
-      if (!this.data) return 'CONNECTING';
-      const tp = this.data.ledger.tp ?? '--', rp = this.data.ledger.rp ?? '--';
-      return `TP ${tp}/${this.data.ledger.tp_max} · RP ${rp}/${this.data.ledger.rp_max}`;
+      if (this.current) return `正在执行 ${this.label(this.current)}`;
+      return this.scheduler.running ? '运行中' : '已暂停';
     },
     meters() {
       if (!this.data) return [];
@@ -125,51 +100,35 @@ Vue.createApp({
           eta: fullEta(l.rp, l.rp_max, 120)}
       ];
     },
+    pending() {
+      return this.data.plugins.filter(p => p.id !== this.current && p.settings.enabled && !blocked(p) &&
+        !abnormal(p.state.last_status));
+    },
     queue() {
-      if (!this.data) return [];
-      return this.data.plugins.filter(p => p.settings.enabled !== false && p.verified && !blocked(p) &&
-        (!this.scheduler.degraded || p.tier === 'core_safe') && p.state.next_run)
+      return this.pending.filter(p => p.verified && (!p.state.next_run || Date.parse(p.state.next_run) <= this.nowTick));
+    },
+    waiting() {
+      return this.pending.filter(p => Date.parse(p.state.next_run) > this.nowTick)
         .sort((a, b) => Date.parse(a.state.next_run) - Date.parse(b.state.next_run));
     },
     taskGroups() {
-      if (!this.data) return [];
-      return ['core_safe', 'standard'].map(tier => ({
-        tier, ...TIER_INFO[tier], items: this.data.plugins.filter(p => p.tier === tier)
+      return Object.entries(CATEGORIES).map(([category, title]) => ({
+        category, title, items: this.data.plugins.filter(p => p.category === category)
       })).filter(g => g.items.length);
     },
-    parsedRuns() {
-      return (this.data?.recent_runs || []).map(r => ({...r, perf: parsePerf(r.perf_line)}));
-    },
-    recentFive() { return this.parsedRuns.slice(0, 5); },
     filteredRuns() {
-      return this.parsedRuns.filter(r =>
+      return this.data.recent_runs.filter(r =>
         (!this.historyTask || r.task_id === this.historyTask) &&
         (!this.historyStatus || r.status === this.historyStatus)
       );
     },
-    runStats() {
-      const today = new Date(this.nowTick);
-      if (today.getHours() < 5) today.setDate(today.getDate() - 1);
-      today.setHours(5, 0, 0, 0);
-      const withPerf = this.parsedRuns.filter(r => r.perf.total != null &&
-        (this.devMode || Date.parse(r.started_at) >= today.getTime())).slice(0, 12);
-      if (!withPerf.length) return {count: 0, avgLabel: '—', zeroFullRate: '—', bars: []};
-      const avg = withPerf.reduce((s, r) => s + r.perf.total, 0) / withPerf.length;
-      const zeroFull = withPerf.filter(r => r.perf.full === 0).length;
-      const maxT = Math.max(...withPerf.map(r => r.perf.total), 1);
-      const bars = [...withPerf].reverse().map(r => ({
-        h: Math.max(14, Math.round(r.perf.total / maxT * 100)),
-        tone: this.devMode && r.perf.full > 0 ? 'warn' : (abnormal(r.status) ? 'danger' : 'ok'),
-        tip: `${this.label(r.task_id)} · ${r.perf.total}s` + (this.devMode ? ` · 全屏OCR ${r.perf.full}` : '')
-      }));
-      return {
-        count: withPerf.length, avgLabel: `${avg.toFixed(1)}s`,
-        zeroFullRate: `${Math.round(zeroFull / withPerf.length * 100)}%`, bars
-      };
+    visibleLogs() {
+      return this.logs.filter(l => this.devMode || (l.kind !== 'dev' && l.level !== 'DEBUG' &&
+        !/\[perf\]|full_ocr=|tpl_hits=|roi_ocr=/.test(l.message)));
     },
-    logLevels() { return [...new Set(this.logs.map(x => x.level).filter(Boolean))]; },
+    logLevels() { return [...new Set(this.visibleLogs.map(x => x.level).filter(Boolean))]; },
     filteredLogs() {
-      return this.logs.filter(l => (this.devMode || !/\[perf\]|full_ocr=|tpl_hits=|roi_ocr=/.test(l.message)) &&
+      return this.visibleLogs.filter(l =>
         (!this.level || l.level === this.level) && (!this.task || l.task_id === this.task));
     }
   },
@@ -177,6 +136,7 @@ Vue.createApp({
     devMode(v) { localStorage.setItem('dev_mode', v ? '1' : '0'); },
     reduceMotion(v) { localStorage.setItem('reduce_motion', v ? '1' : '0'); },
     page(v) {
+      if (v === 'overview') this.scroll();
       if (v === 'ledger') this.loadStats(); else this.leaveLedger();
       if (v === 'settings' && !this.device) this.loadSystem();
     },
@@ -184,7 +144,6 @@ Vue.createApp({
       document.documentElement.dataset.theme = v ? 'dark' : 'light';
       localStorage.setItem('theme', v ? 'dark' : 'light');
     }},
-    railOpen(v) { localStorage.setItem('rail', v ? '1' : '0'); if (v) this.scroll(); },
     filteredLogs: 'scroll', follow: 'scroll'
   },
   mounted() {
@@ -202,7 +161,7 @@ Vue.createApp({
     this._events = MaaApi.connectEvents(this.refresh, this.connect, entry => {
       this.logs.push(entry);
       if (this.logs.length > 200) this.logs.shift();
-    }, message => ElMessage.error(message));
+    });
   },
   beforeUnmount() {
     this.leaveLedger();
@@ -308,14 +267,9 @@ Vue.createApp({
         this.banner = this._celebration.banner;
       }, {duration: 1250 + 180 * i, reduced}));
     },
-    blocked, abnormal,
+    blocked, elapsed,
     label(id) { return this.data?.plugins.find(p => p.id === id)?.label ?? id; },
-    tierName(t) { return TIER_INFO[t]?.title ?? t; },
     statusLabel(s) { return STATUS_MAP[s] ?? (s || '待运行'); },
-    riskLabel(r) { return RISK_MAP[r] ?? r; },
-    recoveryLabel(m) { return RECOVERY_MAP[m] ?? m; },
-    alertLabel(lv) { return {error: '异常告警', warning: '运行提醒', info: '状态通知'}[String(lv).toLowerCase()] ?? '提醒'; },
-    alertTone(lv) { return String(lv).toLowerCase() === 'error' ? 'danger' : 'warn'; },
     statusTone(s) {
       if (abnormal(s)) return 'danger';
       if (s === 'success') return 'ok';
@@ -366,11 +320,6 @@ Vue.createApp({
       catch (error) { ElMessage.error(error.message); }
       await this.refresh();
     },
-    async reset(p) {
-      if (await confirmAction(`确认已核查「${p.label}」异常并恢复自动排期？`)) this.submit(() => MaaApi.reset(p.id));
-    },
-    clearDegraded() { this.submit(MaaApi.clearDegraded); },
-    dismiss(id) { this.submit(() => MaaApi.dismiss(id)); },
     schedule(patch) {
       if ('poll_interval_s' in patch && !Number.isInteger(patch.poll_interval_s)) return ElMessage.error('请输入整数秒');
       this.submit(() => MaaApi.updateScheduler(patch), patch.enabled === false ? '已停止调度' : '已更新');

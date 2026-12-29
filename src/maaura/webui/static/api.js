@@ -31,16 +31,19 @@ window.MaaApi = (() => {
     reset: id => request(`${task(id)}/reset`, {}),
     cancel: () => request('/api/scheduler/cancel', {}),
     probeMaintenance: (asyncRun = true) => request('/api/scheduler/maintenance/probe', {async: asyncRun}),
-    clearDegraded: () => request('/api/scheduler/degraded/clear', {}),
     calibrate: values => request('/api/ledger/calibrate', values),
     dismiss: alert_id => request('/api/alerts/dismiss', {alert_id}),
     logs: () => request('/api/logs'),
-    connectEvents(refresh, connected, log, error) {
+    connectEvents(refresh, connected, log) {
       const source = new EventSource('/api/events');
       source.onopen = () => connected(true);
-      source.onerror = event => event.data ? error(JSON.parse(event.data).error) : connected(false);
+      source.onerror = event => {
+        if (!event.data) return connected(false);
+        const {task_id, error} = JSON.parse(event.data);
+        if (error) log({task_id, ts: new Date().toISOString(), level: 'ERROR', kind: 'user', message: error});
+      };
       source.addEventListener('log', event => log(JSON.parse(event.data)));
-      for (const name of ['snapshot', 'started', 'finished', 'state_changed', 'degraded', 'degraded_cleared',
+      for (const name of ['snapshot', 'started', 'finished', 'state_changed',
                           'maintenance', 'maintenance_cleared', 'daily_reset_completed']) {
         source.addEventListener(name, () => refresh());
       }

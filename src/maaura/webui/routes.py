@@ -16,8 +16,15 @@ from maaura.scheduler.notify import NotificationDispatcher, NotifyConfigStore
 from maaura.scheduler.policy import refusal
 from maaura.scheduler.runner import SchedulerRunner
 from maaura.scheduler.store import SchedulerStore
-from maaura.tasks._base import get_plugin_tier, get_recovery_mode
+from maaura.tasks._base import RiskLevel, get_plugin_tier, get_recovery_mode
 from maaura.webui.sse import EventHub
+
+
+def plugin_category(plugin):
+    category = getattr(plugin, 'category', None)
+    if category is None:
+        return 'base' if plugin.risk_level == RiskLevel.READ_ONLY else 'idle'
+    return getattr(category, 'value', category)
 
 class _Snapshot(SchedulerStore):
     # 读取备份或孤儿配置时，禁止 GET 触发自动修复。
@@ -66,8 +73,13 @@ class WebApi:
             if not isinstance(ctx, TaskContext):
                 return ctx
             def log(message):
-                self.hub.publish('log', dict(ts=now_local().isoformat(), level='INFO', task_id=key, message=message))
+                dev = message.startswith('[perf]')
+                self.hub.publish('log', dict(ts=now_local().isoformat(), level='DEBUG' if dev else 'INFO',
+                                             kind='dev' if dev else 'user', task_id=key, message=message))
                 ctx.log(message)
+            # 调度器在绑定上下文时已把 event_sink 接入下方 on_event；重复绑定会发两次。
+            if 'event_sink' in ctx.__dataclass_fields__:
+                return ctx
             return replace(ctx, log_sink=log)
         self.runner = SchedulerRunner(self.store, context, self.ledger, self.runs,
                                       on_event=self.hub.publish, stats_store=self.stats, notifier=self.notifier.notify)
@@ -81,9 +93,10 @@ class WebApi:
                          maintenance_mode=cfg.maintenance_mode, maintenance_reason=cfg.maintenance_reason,
                          maintenance_attempts=cfg.maintenance_attempts, maintenance_backoff_s=cfg.maintenance_backoff_s,
                          maintenance_next_probe=cfg.maintenance_next_probe, maintenance_since=cfg.maintenance_since,
-                         degraded=cfg.degraded, degraded_reason=cfg.degraded_reason, alerts=cfg.alerts,
-                         recovery_count=len(cfg.recovery_timestamps), current_task_id=self.runner.current_task_id)
+                         idle_action=getattr(cfg, 'idle_action', 'stay_home'), alerts=cfg.alerts,
+                         current_task_id=self.runner.current_task_id)
         plugins = [dict(id=k, label=p.label, help_text=p.help_text, verified=p.verified, risk_level=p.risk_level,
+                        category=plugin_category(p),
                         tier=get_plugin_tier(p).value, recovery_mode=get_recovery_mode(p).value,
                         settings_schema=p.settings_schema(), settings=cfg.tasks[k], state=cfg.task_states[k])
                    for k, p in self.store.plugins.items()]
@@ -147,10 +160,6 @@ class WebApi:
                 return self.changed(dict(cancelled=self.runner.cancel_current()))
             if path == '/api/scheduler/maintenance/probe':
                 return self.probe_maintenance(body)
-            if path == '/api/scheduler/degraded/clear':
-                check(body)
-                self.runner.clear_degraded()
-                return self.changed(dict(degraded=False))
             if path == '/api/ledger/calibrate':
                 return self.calibrate(body)
             if path == '/api/alerts/dismiss':
@@ -261,8 +270,10 @@ class WebApi:
         return self.changed(snapshot)
 
     def update_scheduler(self, body):
-        check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int,
+        check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int, idle_action=str,
               daily_reset_restart=bool, last_daily_restart_day=str, close_action=str, confirm_on_exit=bool)
+        if 'idle_action' in body and body['idle_action'] not in ('stay_home', 'close_game'):
+            raise ValueError(f"idle_action={body['idle_action']!r} 应为 stay_home 或 close_game")
         if 'close_action' in body and body['close_action'] not in ('exit', 'tray'):
             raise ValueError(f"close_action={body['close_action']!r} 应为 exit 或 tray")
         if 'poll_interval_s' in body and not 1 <= body['poll_interval_s'] <= 86400:
@@ -292,6 +303,13 @@ class WebApi:
                 cfg = self.store.load()
                 if key:
                     cfg.tasks[key] = values
+                    state = cfg.task_states[key]
+                    if values.get('enabled') is True and state.last_status in (
+                            'needs_review', 'failed', 'blocked_redline', 'app_update_required'):
+                        state.last_status = state.next_run = None
+                        state.last_reason = ''
+                        state.consecutive_failures = 0
+                        cfg.alerts = [a for a in cfg.alerts if a['task_id'] != key]
                 else:
                     for field, value in values.items(): setattr(cfg, field, value)
                 self.store.save(cfg)

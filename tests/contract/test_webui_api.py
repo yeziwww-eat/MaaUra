@@ -169,8 +169,10 @@ class Contract(unittest.TestCase):
         p, = state['plugins']
         self.assertEqual((p['tier'], p['recovery_mode']), ('core_safe', 'session_reenter'))
         scheduler = state['scheduler']
-        self.assertEqual((scheduler['degraded'], scheduler['degraded_reason'], scheduler['recovery_count'],
-                          scheduler['current_task_id'], scheduler['alerts']), (False, '', 0, None, []))
+        self.assertFalse({'degraded', 'degraded_reason', 'recovery_count'} & scheduler.keys())
+        self.assertEqual((scheduler['idle_action'], scheduler['current_task_id'], scheduler['alerts']),
+                         ('stay_home', None, []))
+        self.assertEqual(p['category'], 'base')
         self.assertEqual((p['settings_schema'], p['settings']), ([{'key': 'enabled'}], {'enabled': False}))
         self.assertEqual((p['state']['daily_runs'], state['ledger']['tp']), (0, None))
         self.assertIsNone(state['lease'])
@@ -268,6 +270,7 @@ class Contract(unittest.TestCase):
         with urlopen(self.server.url + '/api/events', timeout=5) as stream:
             self.event(stream, 'snapshot')
             snap = self.request(path, {})
+            self.assertEqual(self.event(stream, 'log')['level'], 'WARNING')
             self.assertEqual(self.event(stream, 'maintenance'), snap)
             self.event(stream, 'state_changed')
             self.assertEqual((snap['maintenance_attempts'], snap['maintenance_backoff_s']), (2, 600))
@@ -277,22 +280,57 @@ class Contract(unittest.TestCase):
             self.assertEqual({k: scheduler[k] for k in keys}, snap)
             self.assertFalse(self.engine.mock_calls)
             self.assertEqual(self.request(path, {'async': True}, 202), {'probing': True})
+            self.assertEqual(self.event(stream, 'log')['level'], 'INFO')
             self.assertFalse(self.event(stream, 'maintenance_cleared')['maintenance_mode'])
             self.event(stream, 'state_changed')
             self.assertFalse(self.request('/api/state')['scheduler']['maintenance_mode'])
             self.assertFalse(self.request(path, {'async': False})['maintenance_mode'])
 
-    def test_clear_degraded(self):
-        path = '/api/scheduler/degraded/clear'
-        cfg = self.api.store.load()
-        cfg.degraded, cfg.degraded_reason, cfg.recovery_timestamps = True, 'test', [now_local()]
-        self.api.store.save(cfg)
-        self.request(path, {'extra': False}, 400)
-        scheduler = self.request('/api/state')['scheduler']
-        self.assertEqual((scheduler['degraded'], scheduler['recovery_count']), (True, 1))
-        self.assertEqual(self.request(path, {}), {'degraded': False})
-        cfg = self.api.store.load()
-        self.assertEqual((cfg.degraded, cfg.degraded_reason, cfg.recovery_timestamps), (False, '', []))
+    def test_idle_action_and_removed_route(self):
+        self.request('/api/scheduler/degraded/clear', {}, 404)
+        for value in ('close_game', 'stay_home'):
+            self.request('/api/scheduler', dict(idle_action=value))
+            for bad in ('', 'exit', 1, None):
+                self.assertIn('idle_action', self.request('/api/scheduler', dict(idle_action=bad), 400)['error'])
+            self.assertEqual(self.request('/api/state')['scheduler']['idle_action'], value)
+
+    def test_categories(self):
+        self.plugin.risk_level = RiskLevel.FREE_ENERGY
+        self.assertEqual(self.request('/api/state')['plugins'][0]['category'], 'idle')
+        for value in ('base', 'idle', 'daily', 'monthly'):
+            for category in (value, Mock(value=value)):
+                self.plugin.category = category
+                self.assertEqual(self.request('/api/state')['plugins'][0]['category'], value)
+
+    def test_reenable(self):
+        path = '/api/tasks/dummy/settings'
+        for status in (TaskStatus.NEEDS_REVIEW, TaskStatus.FAILED, TaskStatus.BLOCKED_REDLINE,
+                       TaskStatus.APP_UPDATE_REQUIRED):
+            cfg = self.api.store.load()
+            state = cfg.task_states['dummy']
+            state.last_status, state.last_reason = status, '错误'
+            state.consecutive_failures, state.next_run = 3, now_local()
+            self.api.store.save(cfg)
+            self.api.runner.push_alert('dummy', 'warning', '错误')
+            self.request(path, dict(enabled=False))
+            self.assertEqual(self.api.store.load().task_states['dummy'].last_status, status)
+            self.request(path, dict(enabled=True))
+            cfg = self.api.store.load()
+            state = cfg.task_states['dummy']
+            self.assertEqual((state.last_status, state.last_reason, state.consecutive_failures,
+                              state.next_run, cfg.alerts), (None, '', 0, None, []))
+
+    def test_context_logs(self):
+        def run(ctx):
+            ctx.log('开始')
+            ctx.log('[perf] total=1s')
+            return TaskResult(TaskStatus.SUCCESS)
+        self.plugin.run = run
+        self.request('/api/tasks/dummy/run', {'async': False})
+        logs = self.request('/api/logs')
+        self.assertEqual([e['level'] for e in logs], ['INFO', 'INFO', 'DEBUG', 'INFO'])
+        self.assertEqual([(e['level'], e['kind'], e['message']) for e in logs[1:-1]],
+                         [('INFO', 'user', '开始'), ('DEBUG', 'dev', '[perf] total=1s')])
 
     def test_calibrate(self):
         path = '/api/ledger/calibrate'
@@ -389,17 +427,22 @@ class Contract(unittest.TestCase):
             self.event(stream, 'snapshot')
             self.request('/api/tasks/dummy/run', {}, 202)
             self.event(stream, 'started')
+            start = self.event(stream, 'log')
+            self.assertEqual(start['message'], '开始执行：测试')
             entry = self.event(stream, 'log')
             self.assertEqual(entry, dict(ts=datetime.fromisoformat(entry['ts']).isoformat(), level='INFO',
-                                         task_id='dummy', message='等待取消'))
+                                         kind='user', task_id='dummy', message='等待取消'))
             self.assertEqual(self.request('/api/state')['scheduler']['current_task_id'], 'dummy')
             self.assertEqual(self.request('/api/scheduler/maintenance/probe', {'async': True}, 409),
                              {'error': '当前有任务运行中，暂不可立即重探'})
             self.assertEqual(self.request(path, {}), dict(cancelled=True))
             release.set()
             self.assertEqual(self.event(stream, 'state_changed'), dict(task_id=None))
+            end = self.event(stream, 'log')
+            self.assertEqual(end['level'], 'ERROR')
+            self.assertEqual(self.event(stream, 'error')['message'], end['message'])
             self.assertEqual(self.event(stream, 'finished')['status'], 'needs_review')
-        self.assertEqual(self.request('/api/logs'), [entry])
+        self.assertEqual(self.request('/api/logs'), [start, entry, end])
         for i in range(201):
             self.api.hub.publish('log', dict(entry, message=str(i)))
         self.assertEqual([l['message'] for l in self.request('/api/logs')], list(map(str, range(1, 201))))
@@ -416,7 +459,7 @@ class Contract(unittest.TestCase):
             self.assertEqual(stream.headers['Content-Type'], 'text/event-stream')
             self.request('/api/tasks/dummy/settings', dict(enabled=False))
             self.request('/api/tasks/dummy/run', {}, 202)
-            for event in (b'snapshot', b'state_changed', b'started', b'finished'):
+            for event in (b'snapshot', b'state_changed', b'started', b'log', b'log', b'finished'):
                 self.assertEqual(stream.readline(), b'event: ' + event + b'\n')
                 self.assertTrue(stream.readline().startswith(b'data: '))
                 self.assertEqual(stream.readline(), b'\n')

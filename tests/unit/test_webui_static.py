@@ -24,6 +24,7 @@ class WebUIStaticTests(unittest.TestCase):
         self.assertEqual(pages, [STATIC / 'index.html'])
         parser = Assets()
         parser.feed(pages[0].read_text(encoding='utf-8'))
+        self.assertEqual(parser.refs.pop(0), 'data:,')
         self.assertEqual(parser.refs, [
             './vendor/index.css', './style.css', './vendor/vue.global.prod.js',
             './vendor/index.full.min.js', './api.js', './ledger_fx.js', './app.js',
@@ -39,13 +40,27 @@ class WebUIStaticTests(unittest.TestCase):
                 self.assertNotRegex(text, r'daily_gifts|nationwide_tour|monthly_shop|legend_race')
                 self.assertNotRegex(text, r'\b(train|arena|story)\b')
                 self.assertLessEqual(len(text.splitlines()), 220 if name == 'ledger_fx.js' else 420)
-        self.assertIn('settings_schema', (STATIC / 'index.html').read_text(encoding='utf-8'))
+        html = (STATIC / 'index.html').read_text(encoding='utf-8')
+        app = (STATIC / 'app.js').read_text(encoding='utf-8')
+        self.assertIn('f in visibleSchema', html)
+        for token in ('selected.settings_schema.filter', 'this.devMode || (!f.advanced', "f.key !== 'dry_run'",
+                      'const settings = {...this.draft}', 'saveTaskSettings(p.id, settings)',
+                      "l.kind !== 'dev'", "l.level !== 'DEBUG'", 'p.category === category'):
+            self.assertIn(token, app)
+        self.assertIn("base: '基础任务', idle: '挂机任务', daily: '每日任务', monthly: '每月任务'", app)
+        self.assertEqual([s.split('"')[0] for s in html.split('<el-table-column label="')[1:]],
+                         ['时间', '任务', '终态', '耗时'])
+        self.assertEqual(html.count('<el-table-column'), 4)
+        for token in ('scheduler.alerts', 'degraded', '今日运行概览', '最近执行', '复位', 'railOpen',
+                      'drawer-head-info', 'card-desc', 'field-help', '详情说明', '已知晓', '解除降级'):
+            self.assertNotIn(token, html)
 
     def test_api_and_events(self):
         api = (STATIC / 'api.js').read_text(encoding='utf-8')
         for path in ('/api/state', '/api/scheduler', '/api/tasks/', '/settings', '/run', '/api/runs', '/api/events'):
             self.assertIn(path, api)
-        for path in ('/reset', '/api/scheduler/cancel', '/api/scheduler/degraded/clear', '/api/ledger/calibrate',
+        self.assertNotIn('degraded', api)
+        for path in ('/reset', '/api/scheduler/cancel', '/api/ledger/calibrate',
                      '/api/alerts/dismiss', '/api/logs', '/api/ledger/stats?period=', '/api/ledger/reveal'):
             self.assertIn(path, api)
         for event in ('snapshot', 'started', 'finished', 'state_changed', 'daily_reset_completed', "'log'"):
@@ -64,8 +79,10 @@ class WebUIStaticTests(unittest.TestCase):
             self.assertIn(f"localStorage.setItem('{key}'", app)
         self.assertIn('[data-theme="dark"]', (STATIC / 'style.css').read_text(encoding='utf-8'))
         html = (STATIC / 'index.html').read_text(encoding='utf-8')
-        for token in ('el-drawer', 'el-table', '保存并运行', '紧急停止', '校准 TP/RP', '解除降级', '已知晓',
-                      '看看现在', '开发者视图', '简化账本开箱动效', '今日运行概览'):
+        for token in ('el-drawer', 'el-table', '保存并运行', '紧急停止', '校准 TP/RP', '自动滚动', '清空',
+                      '看看现在', '开发者视图', '简化账本开箱动效', '队列中', '等待中', '运行中',
+                      '队列空闲时', 'schedule({idle_action: $event})', 'stay_home', 'close_game',
+                      '''class="log-rail" v-if="page==='overview'"'''):
             self.assertIn(token, html)
 
     def test_desktop_breakpoints(self):
@@ -73,13 +90,14 @@ class WebUIStaticTests(unittest.TestCase):
         self.assertIn('html, body { overflow-x: hidden;', css)
         for width in (1280, 1080, 820):
             self.assertIn(f'@media (max-width: {width}px)', css)
-        rail, compact = css.split('@media (max-width: 1280px)')[1].split('@media (max-width: 1080px)')
-        self.assertIn('.log-rail { position: static;', rail)
-        compact = compact.split('@media (max-width: 820px)')[0]
-        for rule in ('#app { grid-template-columns: 176px minmax(0, 1fr)',
-                     '.grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr))',
-                     '.task-row { grid-template-columns: 40px minmax(0, 1fr) auto'):
-            self.assertIn(rule, compact)
+        desktop, narrow = css.split('@media (max-width: 1280px)')
+        for rule in ('height: 100vh; overflow: hidden;', '.workspace { height: 100vh; overflow: hidden;',
+                     '.body-split { flex: 1; min-height: 0; overflow: hidden;', '.body-split.has-log',
+                     '.main-col { height: 100%; overflow-y: auto;', '.log-rail { min-height: 0; overflow: hidden;',
+                     '.rail-stream { flex: 1; min-height: 0; overflow-y: auto;', 'repeat(4, minmax(0, 1fr))'):
+            self.assertIn(rule, desktop)
+        self.assertIn('repeat(2, minmax(0, 1fr))', narrow)
+        self.assertIn('#app { grid-template-columns: 176px minmax(0, 1fr)', narrow)
 
     def test_wake_sync_lifecycle(self):
         app = (STATIC / 'app.js').read_text(encoding='utf-8')
