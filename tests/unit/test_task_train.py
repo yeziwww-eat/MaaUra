@@ -559,14 +559,15 @@ class TestTrain(TestCase):
     def test_settlement(self):
         p = (s.SKILL_PAGE, 20, 600, (615,), '升序', '省略說明OFF')
         reward = [item('新增粉絲', 200, 400), item('+12,345', 450, 400), item('玩家經驗值＋1,234', 200, 600)]
-        r = self.play((s.TRAIN_PANEL, '0:00:00'), s.TRAIN_HISTORY, (s.TRAIN_END,), s.TRAIN_END, p, p, p, p, p,
-                      '確定', '關閉', (s.SKILL_PAGE, 40, 107, (615,), '', ''), '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
+        low = (s.SKILL_PAGE, 40, 50, (615,), '', '')
+        r = self.play((s.TRAIN_PANEL, '0:00:00'), s.TRAIN_HISTORY, (s.TRAIN_END,), s.TRAIN_END, p, p, p, p, low,
+                      '確定', '關閉', low, '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
                       (s.TRAIN_EVO, 300, 600), (s.TRAIN_EVO, 600), s.TRAIN_EVO, [item('確認', 517, 773)],
                       (s.TRAIN_AWAKEN, 400, 700), (s.TRAIN_AWAKEN, 400), (s.TRAIN_AWAKEN, 400),
                       (s.TRAIN_AWAKEN, 500), s.TRAIN_AWAKEN, (s.TRAIN_EVO, 600), s.TRAIN_EVO,
                       (COMMON_HOME, s.TRAIN_RANK), reward, COMMON_HOME)
         self.assertEqual((r.status, r.payload['score'], r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 12345, 0))
-        self.assertEqual(r.payload, dict(score=12345, fans=12345, exp=1234, remaining_skill_pt=107))
+        self.assertEqual(r.payload, dict(score=12345, fans=12345, exp=1234, remaining_skill_pt=50))
         self.assertEqual(self.engine.swipes[0], ((360, 580, 360, 920, 400), s.SKILL_PAGE.screen_id))
         self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (207, 1063),
                          (644, 996), (100, 989), (652, 615), (378, 1078), (516, 1180), (359, 833), (80, 1169),
@@ -576,36 +577,33 @@ class TestTrain(TestCase):
 
     def test_skill_entry_retry_after_animation(self):
         self.menu_clock()
-        plus = (s.SKILL_PAGE, 20, 600, (615,), '降序', '')
-        with patch('maaura.tasks.train.skill_buy.sleep'):
-            r = self.play(s.TRAIN_END, *([s.TRAIN_END] * 18), plus, plus, plus, '確定', '關閉',
-                          (s.SKILL_PAGE, 40, 107, (), '', ''), s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
-        self.assertEqual((r.status, r.spent_tp, r.payload['remaining_skill_pt']), (Status.SUCCESS, 0, 107))
+        plus, low = (s.SKILL_PAGE, 20, 60, (615,), '降序', ''), (s.SKILL_PAGE, 40, 50, (815,), '', '')
+        self.enterContext(patch('maaura.tasks.train.skill_buy.sleep'))
+        r = self.play(*([s.TRAIN_END] * 19), plus, plus, low, '確定', '關閉', low, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+        self.assertEqual((r.status, r.spent_tp, r.payload['remaining_skill_pt']), (Status.SUCCESS, 0, 50))
         self.assertEqual(self.engine.clicks, [(207, 1063), (207, 1063), (652, 615), s.DECIDE, s.OK,
                                               s.CLOSE, s.BACK, (510, 1100), (527, 783), (362, 1175)])
 
     def test_scroll_warning_direct_return(self):
         p = s.SKILL_PAGE
-        first = (p, 0, 500, (), '降序', '')
+        first, low = (p, 0, 600, (715,), '降序', ''), (p, 130, 50, (915,), '', '')
         empty = [(p, shade, 500, (), '', '') for shade in range(20, 120, 20) for _ in range(2)]
         plus = (p, 120, 500, (615, 815), '', '')
         with patch('maaura.tasks.train.skill_buy.sleep'):
-            r = self.play(s.TRAIN_END, first, first, *empty, plus, plus, plus, plus,
-                          '確定獲得', '不會發動', '獲得完畢關閉', (p, 130, 159, (615,), '', ''),
-                          s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
-        self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 159))
+            r = self.play(s.TRAIN_END, first, first, first, *empty, plus, plus, plus, low,
+                          '確定獲得', '不會發動', '獲得完畢關閉', low, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+        self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 50))
         self.assertEqual(self.engine.swipes, [((360, 580, 360, 920, 400), p.screen_id)] +
                          [((360, 900, 360, 620, 750), p.screen_id)] * 6)
-        self.assertEqual(self.engine.clicks, [(207, 1063), (652, 615), (652, 815), s.DECIDE, s.OK, s.OK,
+        self.assertEqual(self.engine.clicks, [(207, 1063), (652, 715), (652, 615), (652, 815), s.DECIDE, s.OK, s.OK,
                                               s.CLOSE, s.BACK, (510, 1100), (527, 783), (362, 1175)])
 
     def test_skill_two_pass_limit(self):
-        plus = (s.SKILL_PAGE, 0, 500, (615,), '', '')
-        end = (s.SKILL_PAGE, 0, 160, (), '', '')
-        batch = [plus, plus, '確定', '關閉', end, end, end]
+        plus, end = (s.SKILL_PAGE, 0, 80, (615,), '', ''), (s.SKILL_PAGE, 0, 80, (), '', '')
+        batch = [plus, end, end, end, '確定', '關閉', end]
         with patch('maaura.tasks.train.skill_buy.sleep'):
             r = self.play(s.TRAIN_END, plus, *batch, *batch, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
-        self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 160))
+        self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 80))
         self.assertEqual([args[-1] for args, _ in self.engine.swipes], [400, 750, 750] * 2)
         self.assertNotIn((496, 996), self.engine.clicks)
         self.assertNotIn(s.DESC, self.engine.clicks)
@@ -732,27 +730,28 @@ class TestTrain(TestCase):
         self.assertEqual(self.play([*event, item('TP 消耗0', 454, 1185)]).status, Status.NEEDS_REVIEW)
         self.assertEqual(self.engine.clicks, [])
 
+    factor_body = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050), item('確定後將無法再次獲得因子', 236, 1095)]
     def test_island_factor_full_height_confirmation(self):
-        dialog = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050),
-                  item('確定後將無法再次獲得因子', 236, 1095), item('確定', 478, 1160)]
+        self.menu_clock()
+        dialog = [*self.factor_body, item('確定', 478, 1160)]
         stale = [item('再次獲得因子', 118, 1145), item('TP 消耗30', 145, 1183), item('確定因子', 452, 1160)]
-        self.assertEqual(self.play(s.TRAIN_RANK, dialog, dialog, stale, COMMON_HOME).status, Status.SUCCESS)
+        self.assertEqual(self.play(s.TRAIN_RANK, dialog, dialog, stale, stale[1:2], COMMON_HOME).status, Status.SUCCESS)
+        self.assertEqual(self.engine.clicks, [(362, 1175), (488, 1170)])
+        r = self.play(s.TRAIN_RANK, dialog, *([[item('因子獲得', 180, 10), *stale]] * 17))
+        self.assertEqual((r.status, r.reason), (Status.NEEDS_REVIEW, '疑似再次获得因子，停止结算'))
         self.assertEqual(self.engine.clicks, [(362, 1175), (488, 1170)])
 
     def test_factor_warning_ocr_omission(self):
-        body = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050)]
         for warning in ('確定後将無法再次得因子', '确定后将无法再次获得因子'):
-            live = [*body, item(warning, 236, 1095), OcrItem('確定', .985, (478, 1161, 78, 40))]
+            live = [*self.factor_body[:2], item(warning, 236, 1095), OcrItem('確定', .985, (478, 1161, 78, 40))]
             self.assertEqual((self.play(live, COMMON_HOME).status, self.engine.clicks), (Status.SUCCESS, [(517, 1181)]))
             for risk in ('再次獲得此因子', '消耗', 'TP'):
                 self.assertEqual(self.play([*live, item(risk)]).status, Status.NEEDS_REVIEW)
                 self.assertEqual(self.engine.clicks, [])
 
     def test_resume_factor_fade_and_duplicate(self):
-        body = [item('確認獲得因子', 262, 50), item('確定要獲得此因子嗎？', 242, 1050),
-                item('確定後將無法再次獲得因子', 236, 1095)]
-        dim = [*body, OcrItem('確定', .899, (470, 1150, 78, 41))]
-        ready = [*body, OcrItem('確定', .994, (478, 1160, 78, 41))]
+        dim = [*self.factor_body, OcrItem('確定', .899, (470, 1150, 78, 41))]
+        ready = [*self.factor_body, OcrItem('確定', .994, (478, 1160, 78, 41))]
         self.assertEqual(self.play(dim, ready, COMMON_HOME).status, Status.SUCCESS)
         self.assertEqual(self.engine.clicks, [(517, 1180)])
         self.assertEqual(self.play([*ready, ready[-1]]).status, Status.NEEDS_REVIEW)

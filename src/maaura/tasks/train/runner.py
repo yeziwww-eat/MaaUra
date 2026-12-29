@@ -119,6 +119,7 @@ def _settle(ctx, spec, frame=None):
         frame, spec = resolve_evolutions(ctx)
     score = None
     sent = set()
+    factor_confirm_at = None
     # 无人岛评价、因子和分段报酬实测合计超过 40 帧；仅明确推进后重置空转预算。
     idle = 0
     for step in range(60):
@@ -139,11 +140,17 @@ def _settle(ctx, spec, frame=None):
                 score = parse_int(values[0].replace(',', ''))
         if spec == s.TRAIN_RANK and score is None:
             score = parse_int(ctx.engine.ocr_roi_text(frame, (300, 525, 390, 110)))
-        # 确定后 Connecting 会短暂透出带 TP 的旧因子页，只等待，不重复确认。
-        stale = ('train.factor_confirm' in sent and '再次获得因子' in text and '确定因子' in text
-                 and '确定要' not in text)
-        if not stale and (action := _result_action(spec, text, items)) and action[0] not in sent:
+        # 确认淡出时可能只剩左键费用，不能依赖两个按钮文字都被识别。
+        if factor_confirm_at is not None and _factor_afterimage(text, items):
+            if monotonic() - factor_confirm_at >= 4.0:
+                raise s.Review('疑似再次获得因子，停止结算')
+            sleep(.25)
+            frame, spec = s.observe(ctx, (s.TRAIN_RANK, COMMON_HOME))
+            continue
+        if (action := _result_action(spec, text, items)) and action[0] not in sent:
             s.tap(ctx, *action)
+            if action[0] == 'train.factor_confirm':
+                factor_confirm_at = monotonic()
             idle = 0
             if action[0] in ('train.factor', 'train.factor_confirm'):
                 sent.add(action[0])
@@ -166,15 +173,28 @@ def _is_event_complete(text):
                 and not any(t in text for t in ('消耗', '购买', '宝石', '取消', 'tp')))
 
 
+def _left_fee(i):
+    return (70 <= i.box[0] and i.box[0]+i.box[2] <= 342 and 1178 <= i.box[1] < 1215
+            and normalize_for_match(i.text) in ('tp消耗30', 'tp消耗0'))
+
+
+def _factor_afterimage(text, items):
+    if '确定要' in text:
+        return False
+    if '因子' not in text and '再次获得' not in text and not any(map(_left_fee, items)):
+        return False
+    return not _other_cost(items)
+
+
+def _other_cost(items):
+    other = normalize_for_match(''.join(i.text for i in items if not _left_fee(i)))
+    return any(t in other for t in ('tp', '消耗', '使用', '花费'))
+
+
 def _result_action(spec, text, items):
     # 因子左键会额外扣 TP，二次确认还可能透出底页标题。
-    if _factor_ready(items) and '确定要' not in text:
-        # 只排除完全落在左键内的费用行，其他区域出现消耗仍拦截。
-        other = ''.join(i.text for i in items if not (
-            70 <= i.box[0] and i.box[0]+i.box[2] <= 342 and 1178 <= i.box[1] < 1215
-            and normalize_for_match(i.text) in ('tp消耗30', 'tp消耗0')))
-        if not any(t in normalize_for_match(other) for t in ('tp', '消耗', '使用', '花费')):
-            return 'train.factor', (512, 1178)
+    if _factor_ready(items) and '确定要' not in text and not _other_cost(items):
+        return 'train.factor', (512, 1178)
     if '确定要再次获得' in text or ('tp' in text and any(t in text for t in ('消耗', '使用', '花费'))):
         raise s.Review('疑似再次获得因子，停止结算')
     if '确定要获得此因子' in text:

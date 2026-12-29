@@ -62,36 +62,37 @@ def _balance(ctx, frame) -> int | None:
     return None
 
 
+MIN_SKILL_PT = 60
+
+
 def _scan(ctx, frame):
-    bought, stuck = False, 0
+    picked, stuck = False, 0
     for page in range(25):
         rows = []
         pt = _balance(ctx, frame)
-        while pt is None or pt >= 160:
+        while pt is None or pt >= MIN_SKILL_PT:
             y = next((y for y in _plus_rows(frame) if all(abs(y-p) > 35 for p in rows)), None)
             if y is None:
                 break
             s.tap(ctx, s.SKILL_PAGE, (652, y))
             rows.append(y)
+            picked = True
             sleep(.15)
             frame, _ = s.wait(ctx, (s.SKILL_PAGE,))
             pt = _balance(ctx, frame)
-        if rows:
-            s.tap(ctx, s.SKILL_PAGE, s.DECIDE)
-            frame, _ = _purchase(ctx)
-            bought = True
-            remaining = _balance(ctx, frame)
-            if pt is not None and pt < 160:
-                return frame, pt if remaining is None else remaining, False
-            pt = remaining
-        if (pt is not None and pt < 160) or page == 24:
+        if (pt is not None and pt < MIN_SKILL_PT) or page == 24:
             break
         frame, static = _drag(ctx, frame)
         stuck = stuck + 1 if static else 0
         if stuck == 2:
             pt = _balance(ctx, frame)
             break
-    return frame, pt, bought
+    if not picked:
+        return frame, pt, False
+    s.tap(ctx, s.SKILL_PAGE, s.DECIDE)
+    frame, _ = _purchase(ctx)
+    remaining = _balance(ctx, frame)
+    return frame, pt if remaining is None else remaining, True
 
 
 def _purchase(ctx):
@@ -140,7 +141,7 @@ def buy_skills(ctx, frame=None) -> int | None:
             break
     for _ in range(2):
         frame, pt, rescan = _scan(ctx, _scroll_to_top(ctx, frame))
-        if not rescan or (pt is not None and pt < 160):
+        if not rescan or (pt is not None and pt < MIN_SKILL_PT):
             break
     _leave(ctx)
     return pt
