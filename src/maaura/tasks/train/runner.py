@@ -400,6 +400,7 @@ class _Opening:
         self.inherit = ctx.settings['inherit_mode']
         self.deck = ctx.settings['support_deck']
         self.schedule = ctx.settings['schedule_mode']
+        self.policy_clicked = False
         self.requested = self.accepted = self.switched = False
         self.toggles = self.turns = 0
         self.last_deck = None
@@ -492,6 +493,29 @@ class _Opening:
             raise s.Review('开局页面未收敛')
         return True
 
+    def policy_ready(self, frame, items):
+        policy = self.ctx.settings['auto_policy']
+        if policy == 'keep':
+            return True
+        labels = {'balance': '平衡', 'stamina': '持久力', 'sprint': '短距離'}
+        visible = [i for i in items if i.score >= .90]
+        if not any('方針' in i.text or '方针' in i.text for i in visible):
+            raise s.Review('未核实自主训练方针')
+        points = {k: _button(visible, label) for k, label in labels.items()}
+        if not all(70 <= x <= 650 and 270 <= y <= 920 for x, y in points.values()):
+            raise s.Review('方针按钮位置异常')
+        # 只认唯一亮绿选中态，切换后必须在新帧重新核实，避免动画残影导致重复点击。
+        active = [k for k, (x, y) in points.items() if color_ratio_in_roi(
+            frame, (max(0, x-95), max(0, y-40), 60, 60),
+            lambda b, g, r: (g > 140) & (g > r+20) & (g > b+35)) > .12]
+        if active == [policy]:
+            self.payload['auto_policy_applied'] = policy
+            return True
+        if len(active) == 1 and not self.policy_clicked:
+            s.tap(self.ctx, 'train.auto_confirm', points[policy])
+            self.policy_clicked = True
+        return False
+
     def final(self, frame, text, items, footer, buttons, seen):
         if '开始自主训练培育' not in footer:
             if not self.switched and '开始培育' in footer and _at(
@@ -509,7 +533,8 @@ class _Opening:
             raise s.Review('开局配置未完成，拒绝确认')
         if ('schedule', '決定') in seen and self.schedule == 'auto_load':
             self.payload['schedule_applied'] = 'auto_load'
-        return _confirm(self.ctx, frame, buttons, self.payload)
+        if self.policy_ready(frame, items):
+            return _confirm(self.ctx, frame, buttons, self.payload)
 
 
 def _load_slot(ctx, slot):

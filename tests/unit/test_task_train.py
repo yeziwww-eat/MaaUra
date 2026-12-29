@@ -3,9 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
-
 import numpy as np
-
 from maaura.core.clock import now_local
 from maaura.runtime.context import TaskContext
 from maaura.runtime.ledger import ResourceLedger
@@ -19,8 +17,7 @@ from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 
-def item(t, x=240, y=1093):
-    return OcrItem(t, 1., (x, y, 20, 20))
+def item(t, x=240, y=1093): return OcrItem(t, 1., (x, y, 20, 20))
 
 LINE = (item('ＴＰ'), item('35', 460), item('50', 320), item('999', 559, 1070))
 FIXED_IDS = ['ura_1', 'aoharu_2', 'mant_3', 'grand_live_4', 'grand_masters_5', 'larc_6',
@@ -40,8 +37,7 @@ class Replay:
         for name in ('evo_check', 'evo_radio', 'awaken_radio'):
             self.matcher.register_template_array(f'train/{name}.png', self.icon)
 
-    def swipe(self, *args, asserted_screen):
-        self.swipes.append((args, asserted_screen))
+    def swipe(self, *args, asserted_screen): self.swipes.append((args, asserted_screen))
 
     def capture(self, *, tag):
         self.perf.captures += 1
@@ -58,6 +54,7 @@ class Replay:
                       '確認自動選擇': (805, 860, 410, 625, (0, 210, 80)), '勾': (695, 735, 250, 292, (0, 210, 80)),
                       '灰': (695, 735, 250, 292, 236), '可载入': (520, 560, 530, 670, (0, 210, 80))}
             for i in self.screen:
+                if i.text == '选中': frame[470:502, i.box[0]-64:i.box[0]-32] = (0, 210, 80)
                 if i.text.startswith('页'):
                     frame[978:986, 276:444] = 0
                     for n in range(11):
@@ -116,11 +113,8 @@ class Replay:
             return self.screen[999 if roi == s.SCENARIO_PAGE_ROI else roi]
         return self.screen[1] if roi == s.REMAINING else '12345'
 
-    def tap(self, x, y, *, asserted_screen, allow_danger_band):
-        self.clicks.append((x, y))
-
-    def dump_failure_frames(self, reason, *, runtime_root):
-        self.dumps.append(reason)
+    def tap(self, x, y, *, asserted_screen, allow_danger_band): self.clicks.append((x, y))
+    def dump_failure_frames(self, reason, *, runtime_root): self.dumps.append(reason)
 
 class TestTrain(TestCase):
     def play(self, *frames, tp=50, allow_unverified=False, **options):
@@ -137,11 +131,12 @@ class TestTrain(TestCase):
         self.assertCountEqual([f['key'] for f in schema], plugin.default_settings().keys())
         legacy = plugin.default_settings()
         choices = {'inherit_mode': ['keep', 'auto', 'auto_with_rental', 'clear'], 'support_deck': list(range(11)),
+                   'auto_policy': ['keep', 'balance', 'stamina', 'sprint'],
                    'schedule_mode': ['auto_load', 'skip', *(f'slot_{n}' for n in range(1, 6))]}
         for key, values in choices.items():
             self.assertEqual(legacy.pop(key), values[0])
         self.assertEqual(plugin.validate_settings(legacy), plugin.default_settings())
-        for key, value in [('inherit_mode', 'bad'), ('inherit_mode', 0), ('schedule_mode', 'slot_6'),
+        for key, value in [('auto_policy', 'bad'), ('inherit_mode', 'bad'), ('inherit_mode', 0), ('schedule_mode', 'slot_6'),
                            ('daily_limit', 21), ('tp_cost', 20), ('tp_cost', True), ('tp_cost', 15.0),
                            ('scenario', 'unknown'), ('unknown', 1), ('confirm_grace_s', 0.5), ('confirm_grace_s', 121),
                            *(('support_deck', v) for v in (True, -1, 11, 2.0, '2'))]:
@@ -291,6 +286,11 @@ class TestTrain(TestCase):
                 self.assertEqual(len(self.engine.clicks), stage)
 
     def test_dry_run(self):
+        page = [item('最後確認', 300, 50), item('自主訓練方針', 300, 400), item(FINAL[4:]),
+                item('平衡', 150, 490), item('持久力', 350, 490), item('短距離', 550, 490)]
+        for policy, x in zip(('balance', 'stamina', 'sprint'), (150, 350, 550)):
+            result = self.play(page+[item('选中', 350 if x != 350 else 150)], page+[item('选中', x)], auto_policy=policy)
+            self.assertEqual((result.payload['auto_policy_applied'], self.engine.clicks), (policy, [(x+10, 500)]))
         r = self.play(FINAL, enabled=True, dry_run=True)
         self.assertEqual((r.status, r.reason, r.spent_tp), (Status.SKIPPED, 'dry_run 拦截：到达扣 TP 确认前已停手', 0))
         self.assertEqual((r.payload['tp_after'], self.engine.clicks), (35, []))

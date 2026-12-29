@@ -32,6 +32,12 @@ class WebUIStaticTests(unittest.TestCase):
         for ref in parser.refs:
             self.assertTrue((STATIC / ref).is_file(), ref)
 
+    def test_drawer_multi_select(self):
+        html = (STATIC / 'index.html').read_text(encoding='utf-8')
+        group = '''<el-checkbox-group v-else-if="f.type==='multi_select'" v-model="draft[f.key]"'''
+        self.assertLess(html.index(group), html.index('<el-select v-else-if='))
+        self.assertIn('<el-checkbox v-for="o in f.options" :key="o.value" :value="o.value" :label="o.value"', html)
+
     def test_offline_and_plugin_independent(self):
         for name in ('index.html', 'api.js', 'ledger_fx.js', 'app.js', 'style.css'):
             with self.subTest(name=name):

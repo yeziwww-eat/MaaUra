@@ -79,7 +79,8 @@ class HygieneGateTests(unittest.TestCase):
         }
         extra = {
             'home': {'max_steps', 'auto_launch', 'auto_restart_on_stuck', 'sync_resources'},
-            'train': {'confirm_grace_s'}, 'legend_race': {'failed_skip'},
+            'train': {'confirm_grace_s'}, 'legend_race': {'failed_skip', 'sequence_cursor'},
+            'nationwide_tour': {'venue_seq_index'},
         }
         for task_id in plugin_ids():
             with self.subTest(task_id=task_id):

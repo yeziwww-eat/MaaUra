@@ -108,6 +108,17 @@ class StoryTests(unittest.TestCase):
         self.assertIn('dry_run', result.reason)
         self.assertEqual(self.taps, [(280, 445), (175, 834)])
 
+    def test_all_shared_limit(self):
+        self.cfg.update(category='all', enabled=True, max_episodes=2, mute_voice=False)
+        result = self.replay(LIST, PLAY, PLAYER, MENU, REWARD, (s.EPISODES_LIST, '已讀'),
+                             (s.MAIN_CHAPTERS, ''), (s.MAIN_PARTS, ''), (s.STORY_CATEGORIES, ''),
+                             (s.CHARACTER_LIST, 'NEW'), PLAY, PLAYER, MENU, REWARD, (s.CHARACTER_LIST, 'NEW'))
+        self.assertEqual((result.status, result.reason), (Status.SUCCESS, '已领取 2 话'))
+        self.assertEqual(self.engine.press_key.call_count, 3)
+        self.assertEqual(self.taps.count((508, 923)), 1)
+        self.assertEqual(self.taps.count((518, 834)), 2)
+        self.assertEqual(self.cfg['category'], 'all')
+
     def test_character(self):
         self.cfg.update(category='character', dry_run=True)
         self.engine.ocr_roi_text.return_value = '賽馬娘故事'
@@ -289,7 +300,7 @@ class StoryTests(unittest.TestCase):
         fields = {f['key']: f for f in self.plugin.settings_schema()}
         self.assertEqual(fields.keys(), self.cfg.keys())
         self.assertEqual([f['type'] for f in fields.values()], ['bool', 'bool', 'select', 'int', 'bool'])
-        self.assertEqual([o['value'] for o in fields['category']['options']], ['main', 'character'])
+        self.assertEqual([o['value'] for o in fields['category']['options']], ['main', 'character', 'all'])
         self.assertEqual((fields['max_episodes']['min'], fields['max_episodes']['max']), (1, 10))
         self.assertEqual(self.cfg, dict(enabled=False, dry_run=False, category='main', max_episodes=3, mute_voice=True))
         self.assertEqual(self.plugin.validate_settings(self.cfg), self.cfg)

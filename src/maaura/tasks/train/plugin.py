@@ -4,6 +4,7 @@ from maaura.tasks.train.screens import SCREENS
 
 
 OPENING = {
+    'auto_policy': ('自主训练方针', {'keep': '保持当前', 'balance': '平衡', 'stamina': '持久力', 'sprint': '短距离'}),
     'inherit_mode': ('继承选择', {'keep': '保持当前', 'auto': '自动选择（不租借）',
                                'auto_with_rental': '自动选择（包含好友租借，会消耗金币）', 'clear': '重置'}),
     'support_deck': ('支援牌组', {0: '保持当前', **{n: f'牌组 {n}' for n in range(1, 11)}}),
@@ -23,7 +24,7 @@ class TrainPlugin:
 
     def default_settings(self):
         return dict(enabled=False, dry_run=False, daily_limit=3, scenario='island_11', tp_cost=15,
-                    inherit_mode='keep', support_deck=0, schedule_mode='auto_load',
+                    inherit_mode='keep', support_deck=0, schedule_mode='auto_load', auto_policy='keep',
                     buy_skills=True, hall_limit_policy='stop', confirm_grace_s=25)
 
     def validate_settings(self, raw):

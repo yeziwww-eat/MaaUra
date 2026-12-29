@@ -173,6 +173,9 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -.2px; }
 .el-table .el-table__inner-wrapper::before { display: none; }
 .el-select__wrapper, .el-input__wrapper { background: var(--surface-soft) !important; box-shadow: none !important; border-radius: 9px !important; }
 .el-drawer { border-radius: 18px 0 0 18px; }
+.check-grid { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+.check-grid .el-checkbox { margin: 0; height: auto; min-height: 32px; white-space: normal; }
+.check-grid .el-checkbox__label { line-height: 1.5; overflow-wrap: anywhere; }
 .el-dialog { border-radius: 18px !important; }
 .book { container-type: inline-size; }
 .book .card-head { flex-wrap: wrap; }

@@ -135,8 +135,32 @@ class MonthlyShopTest(unittest.TestCase):
         self.assertEqual(self.engine.tap.call_args.args,(517,919))
         self.engine.fullscreen_ocr_fallback.assert_not_called()
 
+    def test_multi_purchase(self):
+        settings = dict(enabled=True, dry_run=False, shops=['clover', 'gold_hoof'], whitelist_items=['彩虹結晶片'])
+        receipt = {s.RECEIPT:'兌換完畢', s.PAID:'100', (279,710,125,35):'300'}
+        self.pages[-1] = receipt
+        self.pages.extend([{s.HEADER:'商店', s.SHOPS['gold_hoof'][1]:'黃金蹄鐵'}, self.row,
+                           {**self.dialog, s.COST:'確定要使用黃金蹄鐵兌換選擇的道具嗎？'}, receipt])
+        self.engine.press_key.side_effect = lambda key: self.pages.__setitem__(4,
+            {**self.row, s.BALANCE:'100'} if self.engine.press_key.call_count == 1 else
+            {s.HEADER:'商店', (135,670,150,55):'蹄鐵兌換'})
+        result = self.plugin.run(replace(self.ctx, settings=settings))
+        self.assertEqual(result.status, S.SUCCESS)
+        self.assertEqual([d['purchased'] for d in result.payload['shops'].values()], ['彩虹結晶片']*2)
+        self.assertEqual(self.engine.press_key.call_count, 2)
+
     def test_settings(self):
-        self.assertEqual([f['type'] for f in self.plugin.settings_schema()],['bool','bool','select','str'])
+        self.assertEqual([f['type'] for f in self.plugin.settings_schema()],['bool','bool','multi_select','multi_select'])
+        legacy = dict(enabled=True, dry_run=False, shop='clover', whitelist='彩虹結晶片， 支援卡片轉蛋券')
+        self.assertEqual(self.plugin.validate_settings(legacy), dict(enabled=True, dry_run=False, shops=['clover'],
+                         whitelist_items=['彩虹結晶片', '支援卡片轉蛋券']))
+        aliases = legacy | {'whitelist': '彩虹結晶碎片，黃金結晶碎片，女神像'}
+        self.assertEqual(self.plugin.validate_settings(aliases)['whitelist_items'], ['彩虹結晶片', '金結晶片', '女神像'])
+        with self.assertRaisesRegex(ValueError, 'whitelist_items'):
+            self.plugin.validate_settings(legacy | {'whitelist': '金結晶片,黃金結晶碎片'})
+        for key, value in [('shops', ['clover']*2), ('shops', 'clover'), ('whitelist_items', ['寶石'])]:
+            with self.assertRaisesRegex(ValueError, key):
+                self.plugin.validate_settings({**self.plugin.default_settings(), key:value})
         for key,value in [('enabled',1),('shop','gem'),('dry_run','true'),('whitelist',[]),('extra',True)]:
             with self.assertRaisesRegex(ValueError,key):
                 self.plugin.validate_settings({**self.ctx.settings,key:value})

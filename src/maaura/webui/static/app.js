@@ -24,6 +24,8 @@ function valid(f, value) {
     case 'bool': return typeof value === 'boolean';
     case 'int': return Number.isSafeInteger(value) && !(value < f.min || value > f.max);
     case 'select': return f.options.some(o => o.value === value);
+    case 'multi_select': return Array.isArray(value) && new Set(value).size === value.length &&
+      value.every(v => f.options.some(o => o.value === v));
     case 'str': return typeof value === 'string';
     default: return false;
   }

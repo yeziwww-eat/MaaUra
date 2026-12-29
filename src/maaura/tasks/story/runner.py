@@ -248,6 +248,12 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
     if check_spend_guard(text).blocked or re.search('解放道具|[鑰钥]匙|购买|消耗|解[鎖锁]确认', text) or (
             not listing and re.search('解[鎖锁]', text)):
         return Status.BLOCKED_REDLINE, '禁止付费或道具解锁'
+    if phase == 'back':
+        if sid == s.STORY_CATEGORIES.screen_id:
+            return (508, 923), 'character'
+        if sid in (s.MAIN_CHAPTERS.screen_id, s.MAIN_PARTS.screen_id):
+            return None, 'back'
+        return None, 'waiting_back'
     if phase in ('start', 'category', 'parts', 'chapters'):
         if sid == COMMON_HOME.screen_id:
             return _button(read((0, 1190, 720, 90)), ('故事', '劇情', '剧情'), home=True), 'category'
@@ -259,13 +265,16 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
             return (561, 461), 'list'
 
     if listing and phase in ('start', 'list', 'character', 'continue', 'return'):
-        count = len(dispatched) + ('resumed' in payload)
+        count = len(dispatched) + ('resumed' in payload) + payload.get('main_episodes', 0)
         if count >= cfg['max_episodes']:
             return Status.SUCCESS, f'已领取 {count} 话'
         if not items:
             return Status.NEEDS_REVIEW, '无法读取话数列表'
         if pos := _unread(frame, items, dispatched):
             return pos, 'play'
+        if cfg['category'] == 'all':
+            payload['main_episodes'] = count
+            return None, 'back'
         return (Status.SUCCESS if count or race else Status.SKIPPED), '无免费未读话数'
     if phase == 'character' and not sid:
         heading = ctx.engine.ocr_roi_text(frame, (10, 8, 200, 44), only_rec=True)
@@ -309,18 +318,32 @@ def _skip_live(ctx, frame, skips):
     sleep(.12)
 
 
-def run_story(ctx):
-    cfg = StoryPlugin().validate_settings(ctx.settings)
-    if not cfg['dry_run'] and not (cfg['enabled'] and (StoryPlugin.verified is True or ctx.allow_unverified is True)):
-        return TaskResult(Status.SKIPPED, '未启用或未验证，禁止开播')
-    started = ctx.navigator.reset_perf()
+def _scopes(cfg):
     pages = (s.CHARACTER_LIST,) if cfg['category'] == 'character' else (s.EPISODES_LIST,)
     route = () if cfg['category'] == 'character' else (s.MAIN_PARTS, s.MAIN_CHAPTERS)
-    scopes = {'start': (s.STORY_CATEGORIES, *route, *pages, COMMON_HOME), 'category': (s.STORY_CATEGORIES,),
-              'parts': (s.MAIN_PARTS,), 'chapters': (s.MAIN_CHAPTERS,), 'character': pages,
-              'list': pages, 'continue': pages, 'return': pages}
+    return {'start': (s.STORY_CATEGORIES, *route, *pages, COMMON_HOME), 'category': (s.STORY_CATEGORIES,),
+            'parts': (s.MAIN_PARTS,), 'chapters': (s.MAIN_CHAPTERS,), 'character': pages,
+            'list': pages, 'continue': pages, 'return': pages}
+
+
+def _back_to_categories(ctx, sid, cfg, payload, dispatched):
+    cfg['category'] = 'character'
+    dispatched.clear()
+    payload.pop('resumed', None)
+    scopes = _scopes(cfg)
+    # 回退只认更上层页面，不能对残留帧重复按返回。
+    path = (s.EPISODES_LIST, s.MAIN_CHAPTERS, s.MAIN_PARTS, s.STORY_CATEGORIES)
+    scopes['back'] = path[next(i for i, page in enumerate(path) if page.screen_id == sid)+1:]
+    ctx.check_cancelled()
+    ctx.engine.press_key(4)
+    ctx.navigator.record_step()
+    return scopes
+
+
+def _run(ctx, cfg, payload):
+    scopes = _scopes(cfg)
     phase, dispatched, skips = 'start', [], []
-    race, payload, landscape, deadline = {}, {}, False, monotonic() + 15
+    race, landscape, deadline = {}, False, monotonic() + 15
     while monotonic() < deadline:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag=phase)
@@ -350,7 +373,10 @@ def run_story(ctx):
         if isinstance(pos, Status):
             status, reason = pos, target
             break
-        if pos:
+        if target == 'back':
+            scopes = _back_to_categories(ctx, sid, cfg, payload, dispatched)
+            phase, deadline = 'back', monotonic() + 15
+        elif pos:
             ctx.check_cancelled()
             ctx.engine.tap(*pos, asserted_screen=sid or f'story.{phase}',
                            allow_danger_band=sid == COMMON_HOME.screen_id or target == 'skip' or phase == 'skip' or
@@ -374,6 +400,16 @@ def run_story(ctx):
         navigation = phase in ('start', 'category', 'parts', 'chapters', 'character', 'list')
         status = Status.RECOVERABLE if landscape or navigation else Status.NEEDS_REVIEW
         reason = '剧情切入横屏过场未切回竖屏' if landscape else f'等待剧情 {phase} 超时'
+    return status, reason, phase
+
+
+def run_story(ctx):
+    cfg = StoryPlugin().validate_settings(ctx.settings)
+    if not cfg['dry_run'] and not (cfg['enabled'] and (StoryPlugin.verified is True or ctx.allow_unverified is True)):
+        return TaskResult(Status.SKIPPED, '未启用或未验证，禁止开播')
+    started = ctx.navigator.reset_perf()
+    payload = {}
+    status, reason, phase = _run(ctx, cfg, payload)
     if status in (Status.NEEDS_REVIEW, Status.RECOVERABLE):
         ctx.engine.dump_failure_frames('story_'+phase, runtime_root=ctx.runtime_root)
     perf = ctx.navigator.snapshot_perf(started)

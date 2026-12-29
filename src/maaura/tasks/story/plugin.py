@@ -19,7 +19,8 @@ class StoryPlugin:
         return [dict(key='enabled', type='bool', label='启用'),
                 dict(key='dry_run', advanced=True, type='bool', label='仅核验，不开播'),
                 dict(key='category', type='select', label='剧情分类', options=[
-                    dict(value='main', label='主线'), dict(value='character', label='角色')]),
+                    dict(value='main', label='主线'), dict(value='character', label='角色'),
+                    dict(value='all', label='全部（主线 → 角色）')]),
                 dict(key='max_episodes', type='int', label='最多话数', min=1, max=10),
                 dict(key='mute_voice', type='bool', label='无语音')]
 
@@ -30,8 +31,8 @@ class StoryPlugin:
         for key, default in defaults.items():
             if type(raw[key]) is not type(default):
                 raise ValueError(f'{key}={raw[key]!r}，期望 {type(default).__name__}')
-        if raw['category'] not in ('main', 'character'):
-            raise ValueError(f"category={raw['category']!r}，期望 main 或 character")
+        if raw['category'] not in ('main', 'character', 'all'):
+            raise ValueError(f"category={raw['category']!r}，期望 main、character 或 all")
         if not 1 <= raw['max_episodes'] <= 10:
             raise ValueError(f"max_episodes={raw['max_episodes']!r}，期望 1..10")
         return raw.copy()

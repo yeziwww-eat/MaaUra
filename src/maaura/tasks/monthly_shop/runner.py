@@ -16,13 +16,12 @@ class _Stop(Exception):
 
 
 class _Shop:
-    def __init__(self, ctx):
+    def __init__(self, ctx, cfg, key, now):
         self.ctx, self.engine = ctx, ctx.engine
-        self.cfg = MonthlyShopPlugin().validate_settings(ctx.settings)
-        self.key = self.cfg['shop']
+        self.cfg, self.key = cfg, key
         self.currency, self.entry = s.SHOPS[self.key]
         self.committed = False
-        self.now = now_local()
+        self.now = now
         self.data = dict(month=game_month_key(self.now), shop=self.key, available=[])
 
     def read(self, roi):
@@ -58,9 +57,22 @@ class _Shop:
         self.engine.tap(x+w//2, y+h//2, asserted_screen=page, allow_danger_band=page == COMMON_HOME.screen_id)
         self.ctx.navigator.record_step()
 
+    def back(self):
+        self.ctx.check_cancelled()
+        self.engine.press_key(4)
+        self.ctx.navigator.record_step()
+
+    def leave(self):
+        if self.committed:
+            self.back()
+            if self.listing() != self.data['balance']:
+                raise _Stop('兑换后余额不符')
+        self.back()
+
     def enter(self):
-        icon = self.wait(lambda: self.match((s.SHOP_HOME_ENTRY,)), (COMMON_HOME,))
-        self.tap(icon.matched_roi, COMMON_HOME.screen_id)
+        if self.key == self.cfg['shops'][0]:
+            icon = self.wait(lambda: self.match((s.SHOP_HOME_ENTRY,)), (COMMON_HOME,))
+            self.tap(icon.matched_roi, COMMON_HOME.screen_id)
         hoof = self.key.endswith('_hoof')
         entry, label = ((135,670,150,55), '蹄鐵兌換') if hoof else (self.entry, self.currency+'兌換')
         self.wait(lambda: self.read(s.HEADER) == '商店' and norm(self.read(entry)) == norm(label))
@@ -141,7 +153,7 @@ class _Shop:
         return offers
 
     def run(self):
-        names = {norm(t) for t in re.split('[,，]', self.cfg['whitelist']) if norm(t)}
+        names = {norm(t) for t in self.cfg['whitelist_items']}
         reset, total = next_game_month_reset(self.now), len(names)
         if not names:
             return TaskResult(Status.SKIPPED, '白名单为空', reset)
@@ -160,18 +172,44 @@ class _Shop:
         if names:
             raise _Stop('未定位全部白名单商品')
         if len(sold) == total:
-            self.data['cleared'] = [self.data['month'], self.key, self.cfg['whitelist']]
+            self.data['cleared'] = [self.data['month'], [self.key], self.cfg['whitelist_items']]
             return TaskResult(Status.SUCCESS, '本月已兑清', reset, payload=self.data)
         return TaskResult(Status.SKIPPED, '余额不足', reset, payload=self.data)
 
 
+def _run_shops(ctx, cfg):
+    now, shops = now_local(), cfg['shops']
+    if not shops or not cfg['whitelist_items']:
+        return TaskResult(Status.SKIPPED, '商店或白名单为空', next_game_month_reset(now))
+    reports = {}
+    payload = dict(shops=reports)
+    for key in shops:
+        shop = _Shop(ctx, cfg, key, now)
+        reports[key] = shop.data
+        try:
+            result = shop.run()
+            if len(shops) == 1:
+                return result
+            shop.data['reason'] = result.reason
+            if key != shops[-1]:
+                shop.leave()
+        except _Stop as stop:
+            status = stop.status
+            if status == Status.RECOVERABLE and any('purchased' in d for d in reports.values()):
+                status = Status.NEEDS_REVIEW
+            return TaskResult(status, stop.reason, payload=shop.data if len(shops) == 1 else payload)
+    if all('cleared' in d for d in reports.values()):
+        payload['cleared'] = [game_month_key(now), shops, cfg['whitelist_items']]
+        return TaskResult(Status.SUCCESS, '本月已兑清', next_game_month_reset(now), payload=payload)
+    purchased = sum('purchased' in d for d in reports.values())
+    if purchased:
+        return TaskResult(Status.SUCCESS, f'已核实 {purchased} 笔扣款', payload=payload)
+    return TaskResult(Status.SKIPPED, '各店未扣款', next_game_month_reset(now), payload=payload)
+
+
 def run_monthly_shop(ctx):
     started = ctx.navigator.reset_perf()
-    shop = _Shop(ctx)
-    try:
-        result = shop.run()
-    except _Stop as stop:
-        result = TaskResult(stop.status, stop.reason, payload=shop.data)
+    result = _run_shops(ctx, MonthlyShopPlugin().validate_settings(ctx.settings))
     perf = ctx.navigator.snapshot_perf(started)
     ctx.log(perf.format_line('monthly_shop'))
     return replace(result, perf=perf)
