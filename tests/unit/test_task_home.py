@@ -38,6 +38,8 @@ class HomeTests(unittest.TestCase):
 
         def match(frame, candidates, *, redline_specs):
             self.assertCountEqual(redline_specs, COMMON_REDLINE_SPECS)
+            if isinstance(frame, np.ndarray):
+                return None
             for spec in (*redline_specs, *candidates):
                 if frame == spec.screen_id:
                     engine.perf.template_hits += 1
@@ -51,6 +53,8 @@ class HomeTests(unittest.TestCase):
             return [t if isinstance(t, OcrItem) else OcrItem(t, .99, box) for t in lines]
 
         def roi_items(frame, roi, **kwargs):
+            if isinstance(frame, np.ndarray):
+                return ()
             if frame == 'downloading' and roi == (27, 1077, 132, 36):
                 return [OcrItem('資料下載中', .99, roi)]
             if frame == 'startup' and roi == (234, 1125, 122, 36):
@@ -252,6 +256,31 @@ class HomeTests(unittest.TestCase):
                 self.simulate([None] * 11 + [HOME], partial)
                 self.engine.tap.assert_not_called()
                 self.engine.press_key.assert_not_called()
+
+    def test_left_exit_requires_all_four_anchors(self):
+        tour = [OcrItem('巡演完成！', .964, (169, 62, 389, 96)),
+                OcrItem('全國巡演首頁', .993, (115, 1157, 174, 36)),
+                OcrItem('再次巡演', .999, (448, 1158, 121, 38))]
+        ticket = [OcrItem('購買每日競賽券', .995, (248, 396, 221, 37)),
+                  OcrItem('每日競賽券不足。', .987, (264, 598, 184, 23)),
+                  OcrItem('取消', .999, (164, 816, 74, 36))]
+        for items, screen, point, danger, rows, words in (
+                (tour, 'home.tour_result_exit', (202, 1175), True, slice(1140, 1205), ('消耗', '購買', '有償')),
+                (ticket, 'home.daily_ticket_cancel', (200, 832), False, slice(800, 860), ('寶石', '有償'))):
+            frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+            frame[rows, 80:320] = 255
+            with self.subTest(screen=screen):
+                self.assertEqual(self.simulate([frame] * 11 + [HOME], items).status, TaskStatus.SUCCESS)
+                self.engine.tap.assert_called_once_with(*point, asserted_screen=screen, allow_danger_band=danger)
+                self.engine.press_key.assert_not_called()
+            cases = [(frame, items[:i] + items[i+1:]) for i in range(len(items))]
+            cases.extend((frame, items + [word]) for word in (*words, items[0]))
+            cases.extend((bad, items) for bad in (None, np.zeros_like(frame), frame[:, :, 0], frame[:1000]))
+            for idx, (image, labels) in enumerate(cases):
+                with self.subTest(screen=screen, case=idx):
+                    self.simulate([image] * 11 + [HOME], labels)
+                    self.engine.tap.assert_not_called()
+                    self.engine.press_key.assert_not_called()
 
     def test_login_dialogs_require_exact_anchors(self):
         notice = [OcrItem('公告', .999, (325, 44, 69, 41)), OcrItem('關閉', .987, (325, 1164, 69, 34))]

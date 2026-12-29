@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -41,6 +42,49 @@ class RecoveryContract(TestCase):
 
     def recover_now(self, *args, **kwargs):
         return perform_hard_recovery(*args, **kwargs, sleep_fn=self.waits.append, monotonic_fn=lambda: sum(self.waits))
+
+    def check_first_business(self, *, start, at_home):
+        cfg = self.store.load()
+        cfg.tasks[self.safe.id]['enabled'] = False
+        cfg.degraded = not start
+        self.store.save(cfg)
+        order, done = [], Event()
+        self.engine.match.return_value = COMMON_HOME if at_home else None
+
+        def run(ctx):
+            order.append(ctx.task_id)
+            if ctx.task_id == self.safe.id:
+                self.engine.match.return_value = COMMON_HOME
+            else:
+                done.set()
+            return TaskResult(S.SUCCESS)
+
+        self.safe.run.side_effect = self.p.run.side_effect = run
+        if start:
+            self.runner.start()
+            try:
+                self.assertTrue(done.wait(timeout=5))
+            finally:
+                self.runner.stop(timeout_s=5)
+            self.assertFalse(self.runner.is_running)
+        else:
+            self.runner.clear_degraded()
+            self.assertEqual(self.runner.run_task_now(self.p.id).status, S.SUCCESS)
+        self.assertEqual(order, [self.p.id] if at_home else [self.safe.id, self.p.id])
+        self.assertEqual(self.engine.match.call_count, 1 if at_home else 2)
+        for match in self.engine.match.call_args_list:
+            self.assertEqual(match.args[1], (COMMON_HOME,))
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+        self.recover.assert_not_called()
+
+    def test_start_recovers_before_first_business(self):
+        self.check_first_business(start=True, at_home=False)
+
+    def test_start_at_home_skips_baseline(self):
+        self.check_first_business(start=True, at_home=True)
+
+    def test_clear_degraded_recovers_before_first_business(self):
+        self.check_first_business(start=False, at_home=False)
 
     def test_cross_task_success_resets_to_home_before_next_plugin(self):
         target = DummyPlugin()

@@ -112,7 +112,7 @@ def _recover(ctx, frame, *, starting, localized=False):
             return None, action
     if not text or any(word in text for word in ('connecting', 'loading', '下載中', '下载中')):
         return None, 'loading'
-    if dialog := _startup_dialog(ctx, items, text):
+    if dialog := _startup_dialog(ctx, frame, items, text):
         return dialog
     return _navigate(ctx, frame, items, text, starting)
 
@@ -141,7 +141,34 @@ def _dialog_action(ctx, items, title, hints, rows, button, screen, action):
     return None, action
 
 
-def _startup_dialog(ctx, items, text):
+def _left_exit(ctx, frame, items, text):
+    unsafe = ('宝石', '有偿', '抽卡', '转蛋', '彩虹结晶', '恢复', '回复')
+    if (any(word in text for word in unsafe) or not isinstance(frame, np.ndarray)
+            or frame.ndim != 3 or frame.shape[:2] != (1280, 720) or frame.shape[2] < 3):
+        return None, 'hold'
+    if '每日竞赛券' in text:
+        if (_unique(items, '購買每日競賽券', 240, 385, 480, 445)
+                and any(i.score >= .9 and '每日竞赛券不足' in normalize_for_match(i.text)
+                        and 560 <= i.box[1] <= 660 for i in items)
+                and _unique(items, '取消', 150, 805, 250, 860)
+                and (frame[800:860, 80:320, :3].min(axis=2) > 215).mean() > .70):
+            ctx.engine.tap(200, 832, asserted_screen='home.daily_ticket_cancel', allow_danger_band=False)
+            return None, 'advance'
+        return None, 'hold'
+    # 巡演完成页禁用系统返回，右侧再次巡演只能用作定位锚点。
+    if ('购买' not in text and '消耗' not in text
+            and sum(i.text.rstrip('!！') == '巡演完成' and i.score >= .9
+                    and 200 <= x+w/2 <= 520 and 50 <= y+h/2 <= 160
+                    for i in items for x, y, w, h in [i.box]) == 1
+            and _unique(items, '全國巡演首頁', 80, 1140, 320, 1210)
+            and _unique(items, '再次巡演', 400, 1140, 620, 1210)
+            and (frame[1140:1205, 80:330, :3].min(axis=2) > 215).mean() > .60):
+        ctx.engine.tap(202, 1175, asserted_screen='home.tour_result_exit', allow_danger_band=True)
+        return None, 'advance'
+    return None, 'hold'
+
+
+def _startup_dialog(ctx, frame, items, text):
     # 培育确认含消耗动词，缺锚时不能退回通用导航，更不能点右侧扣费钮。
     starts = ('开始培育', '开始自主训练培育')
     if '最後确认' in text or any(label in text for label in starts):
@@ -160,6 +187,8 @@ def _startup_dialog(ctx, items, text):
             return None, 'hold'
         ctx.engine.tap(360, 640, asserted_screen='home.login_reward', allow_danger_band=False)
         return None, 'advance'
+    if any(label in text for label in ('购买每日竞赛券', '每日竞赛券不足', '巡演完成', '再次巡演')):
+        return _left_exit(ctx, frame, items, text)
     # 2.30.5 登录促销含购买动词，只允许三锚同帧确认后取消，不能放宽通用购买拦截。
     if (_unique(items, '可購買高級通行證', 340, 400, 380, 430)
             and _unique(items, '取消', 185, 815, 215, 850)
@@ -341,7 +370,7 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
         ctx.check_cancelled()
         nav.record_step()
         frame = engine.capture(tag='home')
-        if isinstance(frame, np.ndarray) and frame.shape[1] > frame.shape[0]:
+        if isinstance(frame, np.ndarray) and frame.ndim >= 2 and frame.shape[1] > frame.shape[0]:
             landscape += 1
             inspected, stagnant, unknown = False, 0, 0
             if landscape < 3:

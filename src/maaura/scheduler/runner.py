@@ -94,6 +94,7 @@ class SchedulerRunner:
     def _clear(self, cfg):
         cfg.degraded, cfg.degraded_reason, cfg.recovery_timestamps = False, '', []
         self.store.save(cfg)
+        self._needs_home_reset = True
         self._emit('degraded_cleared', {})
 
     def clear_degraded(self):
@@ -490,6 +491,7 @@ class SchedulerRunner:
         with self._control:
             if not self._thread or not self._thread.is_alive():
                 self._stop.clear()
+                self._needs_home_reset = True
                 self._thread = Thread(target=self._loop, daemon=True)
                 self._thread.start()
 
