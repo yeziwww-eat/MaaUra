@@ -47,6 +47,8 @@ class DailyRaceTest(unittest.TestCase):
         def advance(_):
             clock.return_value += 1
         nav = Navigator(engine, redline_specs=COMMON_REDLINE_SPECS, sleep_fn=advance, monotonic_fn=clock)
+        self.tap_and_wait = Mock(wraps=nav.tap_and_wait)
+        nav.tap_and_wait = self.tap_and_wait
         ctx = TaskContext(plugin.id, plugin.default_settings() | settings, engine, nav, None, allow_unverified=manual)
         selector = patch('maaura.tasks.daily_race.runner.select_best_runner', return_value=SelectionOutcome(selected, None))
         with selector as self.select, patch.object(DailyRacePlugin, 'verified', verified), patch('maaura.tasks.daily_race.runner.now_local',
@@ -127,6 +129,10 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual((result.status, result.next_run), (Status.SUCCESS, RESET))
         self.assertEqual(self.clicks[3:5], [(306, 801), (144, 882)])
         self.assertEqual(self.clicks[-4:], [(360, 1180), (199, 831), (360, 833), (355, 1215)])
+        home = self.tap_and_wait.call_args
+        self.assertEqual(home.args[0], (355, 1215))
+        self.assertIn(COMMON_HOME, home.args[1])
+        self.assertEqual(home.kwargs['timeout_s'], 20)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
         self.engine.fullscreen_ocr_fallback.assert_not_called()
         self.assertIs(DailyRacePlugin.verified, True)

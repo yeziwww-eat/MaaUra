@@ -146,6 +146,10 @@ class TaskPlugin(Protocol):
         ...
 
 
+def is_home_baseline(plugin: Any) -> bool:
+    return bool(getattr(plugin, 'is_baseline', False) is True)
+
+
 def get_plugin_tier(plugin: TaskPlugin) -> TaskTier:
     default = TaskTier.CORE_SAFE if plugin.risk_level == RiskLevel.READ_ONLY else TaskTier.STANDARD
     return TaskTier(getattr(plugin, 'tier', default))

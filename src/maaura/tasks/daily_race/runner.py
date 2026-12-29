@@ -107,8 +107,10 @@ def _route(settings):
 def _advance(ctx, nav, current, pos, expected):
     options = dict(asserted_screen=current.screen_id, runtime_root=ctx.runtime_root,
                    allow_danger_band=1090 <= pos[1] <= 1265)
+    # 弹窗是切页期间的旁路候选，不能影响回主页的加载预算。
+    timeout = 20 if current == s.DAILY_BATCH_CONFIRM or expected == (COMMON_HOME,) else 8
+    expected = tuple(t for t in (*POPUPS, *expected) if t != current)
     if current != s.DAILY_SELECT:
-        timeout = 20 if current == s.DAILY_BATCH_CONFIRM else 8
         return nav.tap_and_wait(pos, expected, timeout_s=timeout, **options)
     try:
         return nav.tap_and_wait(pos, expected, timeout_s=4, **options)
@@ -165,10 +167,9 @@ def _navigate(ctx, nav, settings, plugin, payload):
                     _summary(ctx, hit.frame, settings['difficulty'], payload)
                 pos = s.center(hit.match.matched_roi if current == difficulty else current.anchors[-1].roi)
         ctx.check_cancelled()
-        expected = tuple(t for t in (*POPUPS, *targets) if t != current)
         if current == s.DAILY_BATCH_CONFIRM:
             payload['spend_attempted'] = True
-        hit = _advance(ctx, nav, current, pos, expected)
+        hit = _advance(ctx, nav, current, pos, targets)
     return Status.NEEDS_REVIEW, '每日竞赛超出步数上限'
 
 

@@ -20,7 +20,7 @@ from maaura.vision.frame_buffer import FrameRingBuffer
 from maaura.vision.maintenance import detect_maintenance_or_update
 from maaura.scheduler.store import SchedulerStore
 from maaura.tasks._base import (RecoveryMode, RiskLevel, TaskResult, TaskStatus, TaskTier,
-                                get_plugin_tier, get_recovery_mode)
+                                get_plugin_tier, get_recovery_mode, is_home_baseline)
 from maaura.vision.redline import RedlineViolationError, check_redline_screen
 
 
@@ -45,10 +45,6 @@ def _maintenance_snapshot(cfg):
                 maintenance_attempts=cfg.maintenance_attempts, maintenance_backoff_s=cfg.maintenance_backoff_s,
                 maintenance_next_probe=cfg.maintenance_next_probe.isoformat() if cfg.maintenance_next_probe else None,
                 maintenance_since=cfg.maintenance_since.isoformat() if cfg.maintenance_since else None)
-
-
-def _is_baseline(plugin):
-    return plugin.risk_level == RiskLevel.READ_ONLY and get_plugin_tier(plugin) == TaskTier.CORE_SAFE
 
 
 class SchedulerRunner:
@@ -299,15 +295,23 @@ class SchedulerRunner:
             return True
         return False
 
-    def _isolate(self, plugin, ctx, now, cancel):
+    def _is_baseline(self, plugin):
+        if any(is_home_baseline(p) for p in self.store.plugins.values()):
+            return is_home_baseline(plugin)
+        # 仅兼容未声明归位能力的旧注册表；只读业务也可能停留在子页。
+        return plugin.risk_level == RiskLevel.READ_ONLY and get_plugin_tier(plugin) == TaskTier.CORE_SAFE
+
+    def _isolate(self, plugin, ctx, cfg, now, cancel):
         terminal = (TaskStatus.BLOCKED_REDLINE, TaskStatus.MAINTENANCE, TaskStatus.APP_UPDATE_REQUIRED)
         try:
             if self._at_home(ctx.engine):
                 return None
             baseline = next((p for p in self.store.plugins.values() if p.id != plugin.id
-                             and _is_baseline(p)), None)
+                             and self._is_baseline(p)), None)
             if baseline:
-                settings = baseline.default_settings() | {'enabled': True}
+                settings = baseline.default_settings() | dict(cfg.tasks.get(baseline.id, {})) | {'enabled': True}
+                if 'max_steps' in settings:
+                    settings['max_steps'] = max(int(settings['max_steps']), 60)
                 probe = self.context_factory(baseline.id, settings, TaskRuntimeState())
                 if isinstance(probe, TaskContext):
                     probe = replace(probe, cancel_event=cancel)
@@ -330,14 +334,14 @@ class SchedulerRunner:
                           (now or now_local()) + timedelta(seconds=30))
 
     def _execute(self, plugin, ctx, cfg, now, cancel):
-        baseline = _is_baseline(plugin)
+        baseline = self._is_baseline(plugin)
         # 业务成功也可能停留在子页，同一任务续跑则保留现场。
         switching = self._last_business_id is not None and self._last_business_id != plugin.id
         if (not baseline and (self._needs_home_reset or switching)
                 and hasattr(ctx.engine, 'capture') and hasattr(ctx.engine, 'match')):
             if cancel.is_set():
                 raise TaskCancelledError(plugin.id)
-            if stop := self._isolate(plugin, ctx, now, cancel):
+            if stop := self._isolate(plugin, ctx, cfg, now, cancel):
                 return stop
         recover = self._recover or perform_hard_recovery
         ready = True

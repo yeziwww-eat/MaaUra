@@ -8,7 +8,8 @@ from maaura.core.clock import game_day_key
 from maaura.core.device import JobTimeoutError
 from maaura.runtime import HardRecoveryResult, ResourceLedger, TaskContext, perform_hard_recovery
 from maaura.scheduler import SchedulerRunner, SchedulerStore, pick_next_due_task
-from maaura.tasks._base import RecoveryMode, RiskLevel, TaskResult, TaskStatus as S, TaskTier
+from maaura.tasks._base import RecoveryMode, RiskLevel, TaskResult, TaskStatus as S, TaskTier, is_home_baseline
+from maaura.tasks.registry import list_plugins
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
 from maaura.vision.redline import RedlineViolationError
 from tests.contract.test_scheduler_contract import DummyPlugin
@@ -76,6 +77,43 @@ class RecoveryContract(TestCase):
                 self.engine.fullscreen_ocr_fallback.assert_not_called()
                 self.recover.assert_not_called()
                 self.assertFalse(store.load().recovery_timestamps)
+
+    def test_only_home_declares_baseline_in_registry(self):
+        flags = {p.id: is_home_baseline(p) for p in list_plugins()}
+        self.assertEqual({key for key, flag in flags.items() if flag}, {'home'})
+        self.assertFalse(flags['daily_gifts'])
+        self.assertFalse(flags['story'])
+
+    def test_read_only_core_safe_business_plugin_still_triggers_home_isolation(self):
+        home, story, train = DummyPlugin(), DummyPlugin(), DummyPlugin()
+        home.id, home.tier, home.is_baseline = 'home_stub', TaskTier.CORE_SAFE, True
+        home.default_settings = lambda: {'enabled': False, 'max_steps': 30}
+        story.id, story.tier = 'story_stub', TaskTier.CORE_SAFE
+        train.id, train.tier, train.risk_level = 'train_stub', TaskTier.STANDARD, RiskLevel.FREE_ENERGY
+        store = SchedulerStore([story, home, train], runtime_root=self.store.runtime_root)
+        cfg = store.load()
+        cfg.tasks[home.id]['sync_resources'] = False
+        store.save(cfg)
+        order = []
+
+        def run(ctx):
+            order.append(ctx.task_id)
+            if ctx.task_id == story.id:
+                self.engine.match.return_value = None
+                return TaskResult(S.SKIPPED)
+            if ctx.task_id == home.id:
+                self.assertEqual(ctx.settings, dict(enabled=True, max_steps=60, sync_resources=False))
+                self.engine.match.return_value = COMMON_HOME
+            self.assertEqual(self.engine.match.return_value, COMMON_HOME)
+            return TaskResult(S.SUCCESS)
+
+        home.run = story.run = train.run = run
+        runner = SchedulerRunner(store, self.runner.context_factory, self.ledger, [], hard_recovery_fn=self.recover)
+        self.assertEqual(runner.run_task_now(story.id).status, S.SKIPPED)
+        self.assertEqual(runner.run_task_now(train.id).status, S.SUCCESS)
+        self.assertEqual(order, [story.id, home.id, train.id])
+        self.assertEqual(store.load().tasks[home.id], cfg.tasks[home.id])
+        self.recover.assert_not_called()
 
     def test_isolation_restarts_before_next_task(self):
         self.safe.tier = TaskTier.STANDARD
