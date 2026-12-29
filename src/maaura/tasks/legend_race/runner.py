@@ -8,7 +8,7 @@ from maaura.core.clock import next_game_day_reset, now_local
 from maaura.core.text_norm import normalize_for_match
 from maaura.runtime.race_selector import RACE_INFO_ROI, SORT_ROI, SelectorStatus, parse_track_condition, select_best_runner
 from maaura.tasks._base import TaskResult, TaskStatus
-from maaura.tasks.legend_race.plugin import LegendRacePlugin
+from maaura.tasks.legend_race.plugin import CHARACTERS, LegendRacePlugin
 from maaura.tasks.legend_race.screens import (
     DAILY_CARD, RESUME_BTN_ROI, RESUME_RACE_ROI, RESUME_TITLE_ROI,
     DATE_CHANGED, LEGEND_CHALLENGE_HUB, LEGEND_ENTRY, LEGEND_LIST, LEGEND_RACE_HUB, LEGEND_RESULT, LEGEND_SELECT,
@@ -163,19 +163,15 @@ def _grid_items(ctx, page, roi):
     return [i for i in _items(ctx, page, roi) if i.score >= .9 and i.box[1]+i.box[3]//2 < 955]
 
 
-def _target(ctx, page, settings, failed):
-    roi = (30, 260, 660, 705)
+def _candidates(ctx, page, roi, sequence):
     items = _grid_items(ctx, page, roi)
-    if settings['mode'] == 'target_name':
-        name = settings['target_name'].strip()
-        if name in failed:
-            raise _Skip('指定赛事已标记跳过')
-        return name, _locate(items, roi, (name,))
     labels = ('未首通', 'NEW', '可挑戰')
     badges = [i for i in items if i.text.strip() in labels]
     # 双锚点先于自动滚动结束，不能沿用过渡帧的券数和坐标。
     deadline = time.monotonic() + 2.5
     while not badges and time.monotonic() + .25 <= deadline:
+        if sequence and any(i.text.strip() in CHARACTERS for i in items):
+            break
         ctx.check_cancelled()
         time.sleep(.25)
         frame = ctx.engine.capture(tag='legend_race')
@@ -187,8 +183,10 @@ def _target(ctx, page, settings, failed):
         items = _grid_items(ctx, page, roi)
         badges = [i for i in items if i.text.strip() in labels]
     grid = len({_col(i) for i in badges}) > 1 or any('距離' in i.text for i in items)
-    first = None
-    for badge in sorted(badges, key=lambda i: (labels.index(i.text.strip()), i.box[1] // 60, _col(i), i.box[1])):
+    seen = set()
+    for badge in sorted(badges, key=lambda i: (i.box[1] // 60, _col(i), i.box[1])):
+        if not sequence and badge.text.strip() == '可挑戰':
+            continue
         pos = _locate([badge], roi, labels)
         y, c = badge.box[1], _col(badge)
         if grid:
@@ -198,10 +196,39 @@ def _target(ctx, page, settings, failed):
         else:
             names = {i.text.strip() for i in items if abs(i.box[1]-y) <= 48 and i.text.strip() not in labels}
             name = names.pop() if len(names) == 1 else ''
-        if name and name not in failed:
-            return name, pos
-        if name and not first:
-            first = name, pos
+        if name:
+            seen.add(name)
+            yield name, pos
+    # 已首通卡可能没有 NEW，只接受明确识别的角色，不将赛道或筛选文字当成卡片。
+    if sequence:
+        for item in items:
+            name = item.text.strip()
+            if name in CHARACTERS and name not in seen:
+                yield name, _locate(items, roi, (name,))
+
+
+def _target(ctx, page, settings, failed):
+    roi = (30, 260, 660, 705)
+    if settings['mode'] == 'target_name':
+        name = settings['target_preset'] or settings['target_name'].strip()
+        if name in failed:
+            raise _Skip('指定赛事已标记跳过')
+        return name, _locate(_grid_items(ctx, page, roi), roi, (name,)), None
+    sequence = settings['mode'] == 'sequence'
+    candidates = _candidates(ctx, page, roi, sequence)
+    if sequence:
+        ordered = sorted(candidates, key=lambda pair: (pair[1][1] // 60, pair[1][0], pair[1][1]))
+        if not ordered:
+            raise _Skip('未找到明确可用的轮换赛事')
+        start = settings['sequence_cursor'] % len(ordered)
+        candidates = ordered[start:] + ordered[:start]
+    first = None
+    for offset, (name, pos) in enumerate(candidates):
+        cursor = (start + offset + 1) % len(ordered) if sequence else None
+        if name not in failed:
+            return name, pos, cursor
+        if not first:
+            first = name, pos, cursor
     if first and settings['retry_skipped_on_cycle']:
         failed.clear()
         return first
@@ -594,8 +621,12 @@ def _race(ctx, settings, verified, payload):
         if 'resumed_race' in payload:
             return '已接管完成传奇竞赛中断存档'
         raise
+    _challenge(ctx, page, settings, verified, failed, payload)
+
+
+def _challenge(ctx, page, settings, verified, failed, payload):
     had_failed = bool(failed)
-    name, pos = _target(ctx, page, settings, failed)
+    name, pos, cursor = _target(ctx, page, settings, failed)
     # 详情与普通每日竞赛共用模板，必须从双锚点传奇列表进入。
     _click(ctx, pos, page.match.screen_id)
     page = _wait(ctx, LEGEND_ENTRY, LEGEND_SELECT, opponent=True)
@@ -617,7 +648,11 @@ def _race(ctx, settings, verified, payload):
             page = _tap(ctx, page, pos, LEGEND_SELECT, _DECIDE, danger=1090 <= pos[1] <= 1265)
     if had_failed and not failed:
         payload['cleared_failed_skip'] = True
-    _finish(ctx, page, settings, verified, name, failed, payload, resumed=False, from_opponent=from_opponent, modal=modal)
+    completed = _finish(ctx, page, settings, verified, name, failed, payload, resumed=False,
+                        from_opponent=from_opponent, modal=modal)
+    if cursor is not None and completed and not ('alert' in payload and payload['alert']['level'] == 'error'):
+        payload['sequence_cursor'] = cursor
+        payload.setdefault('persist_settings', {})['sequence_cursor'] = cursor
 
 
 def _finish(ctx, page, settings, verified, name, failed, payload, *, resumed, from_opponent=False, modal=False):

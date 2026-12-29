@@ -602,6 +602,48 @@ class LegendRaceTests(unittest.TestCase):
     def test_named(self):
         self.finish((215, 515), mode='target_name', target_name='小栗帽')
 
+    def test_first_new_excludes_challenge_only(self):
+        self.engine.ocr_roi.side_effect = [(OcrItem('可挑戰', .99, (80, 300, 80, 30)),
+                                            OcrItem('小栗帽', .99, (200, 300, 80, 30)))]
+        self.assertEqual(self.play(LEGEND_LIST).status, TaskStatus.SKIPPED)
+        self.engine.tap.assert_not_called()
+
+    def test_preset_and_custom_name(self):
+        for preset, x in [('重砲', 135), ('', 375)]:
+            self.engine.tap.reset_mock()
+            self.engine.ocr_roi.side_effect = [(OcrItem('重砲', .99, (90, 300, 90, 30)),
+                                                OcrItem('新角色', .99, (330, 300, 90, 30)))]
+            r = self.play(LEGEND_LIST, LEGEND_ENTRY, mode='target_name', target_preset=preset,
+                          target_name=' 新角色 ')
+            self.assertIn('dry_run', r.reason)
+            self.assertEqual(self.engine.tap.call_args.args, (x, 315))
+            self.assertNotIn('persist_settings', r.payload)
+
+    def test_sequence_round_trip(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        rows = tuple(OcrItem(t, .99, (x, y, 80, 30))
+                     for y, badge, name in [(500, 'NEW', '美浦波旁'), (300, '可挑戰', '小栗帽')]
+                     for x, t in [(80, badge), (200, name)])
+        for y, outcome, cursor in [(315, 'WIN', 1), (515, 'LOSE', 0), (315, 'WIN', 1), (315, 'WIN', 1)]:
+            self.engine.ocr_roi.side_effect = [rows]
+            self.engine.ocr_roi_text.side_effect = ['1/1']*3 + [outcome]
+            r = self.play(LEGEND_LIST, LEGEND_SELECT, LEGEND_SELECT, LEGEND_RESULT, LEGEND_LIST,
+                          mode='sequence', enabled=True, dry_run=False)
+            self.assertEqual(r.status, TaskStatus.SUCCESS)
+            self.assertEqual(self.engine.tap.call_args_list[-3].args, (120, y))
+            self.assertEqual(r.payload['sequence_cursor'], cursor)
+            updates = r.payload['persist_settings']
+            self.assertEqual(updates['sequence_cursor'], cursor)
+            if outcome == 'LOSE':
+                self.assertEqual(updates['failed_skip'], '美浦波旁')
+            self.ctx = replace(self.ctx, settings=self.plugin.validate_settings(self.ctx.settings | updates))
+
+    def test_sequence_no_advance_on_dry_run(self):
+        self.engine.ocr_roi.side_effect = [(OcrItem('重砲', .99, (90, 300, 90, 30)),)]
+        result = self.play(LEGEND_LIST, LEGEND_ENTRY, mode='sequence', sequence_cursor=4)
+        self.assertIn('dry_run', result.reason)
+        self.assertNotIn('persist_settings', result.payload)
+
     def test_no_partial_match(self):
         result = self.play(LEGEND_LIST, mode='target_name', target_name='小栗')
         self.assertEqual(result.status, TaskStatus.SKIPPED)
@@ -670,15 +712,19 @@ class LegendRaceTests(unittest.TestCase):
         self.assertIsInstance(p, TaskPlugin)
         self.assertIs(p.verified, False)
         old = dict(enabled=False, dry_run=True, mode='first_new', target_name='')
-        self.assertEqual(p.default_settings(), old | dict(failed_skip='', retry_skipped_on_cycle=True))
+        self.assertEqual(p.default_settings(), old | dict(failed_skip='', retry_skipped_on_cycle=True,
+                                                          target_preset='', sequence_cursor=0))
         self.assertEqual(p.validate_settings(old), p.default_settings())
         schema = p.settings_schema()
         self.assertEqual({f['key']: f['type'] for f in schema},
                          dict(enabled='bool', dry_run='bool', mode='select', target_name='str',
-                              failed_skip='str', retry_skipped_on_cycle='bool'))
-        self.assertEqual([o['value'] for o in schema[2]['options']], ['first_new', 'target_name'])
+                              target_preset='select', sequence_cursor='int', failed_skip='str', retry_skipped_on_cycle='bool'))
+        self.assertEqual([o['value'] for o in schema[2]['options']], ['first_new', 'sequence', 'target_name'])
+        self.assertIn('重砲', [o['value'] for o in schema[3]['options']])
+        self.assertTrue(next(f for f in schema if f['key'] == 'failed_skip')['advanced'])
         for bad in (dict(mode='target_name'), dict(mode='target_name', target_name=' '), dict(mode='x'),
                     dict(enabled=1), dict(dry_run=0), dict(target_name=None), dict(extra=True),
+                    dict(target_preset='未知'), dict(sequence_cursor=-1), dict(sequence_cursor=True),
                     dict(failed_skip=[]), dict(retry_skipped_on_cycle=1)):
             with self.assertRaises(ValueError):
                 p.validate_settings(p.default_settings() | bad)
