@@ -62,12 +62,11 @@ class HygieneGateTests(unittest.TestCase):
         for task_id in plugin_ids():
             with self.subTest(task_id=task_id):
                 plugin = get_plugin(task_id)
-                verified = task_id in ('home', 'daily_gifts', 'train', 'arena', 'monthly_shop', 'nationwide_tour', 'daily_race', 'story')
-                self.assertIs(plugin.verified, verified)
+                self.assertIs(plugin.verified, True)
                 settings = plugin.default_settings()
                 self.assertIs(settings['enabled'], False)
-                if task_id not in ('home', 'daily_gifts'):
-                    self.assertIs(settings['dry_run'], not verified)
+                if 'dry_run' in settings:
+                    self.assertIs(settings['dry_run'], False)
                     legacy = settings | {'dry_run': True}
                     self.assertEqual(plugin.validate_settings(legacy), legacy)
 
@@ -88,7 +87,9 @@ class HygieneGateTests(unittest.TestCase):
                 self.assertIs(plugin.category, TaskCategory(categories[task_id]))
                 self.assertIs(get_plugin_category(plugin), plugin.category)
                 fields = plugin.settings_schema()
-                expected = extra.get(task_id, set()) | ({'dry_run'} & plugin.default_settings().keys())
+                has_dry_run = task_id not in ('home', 'daily_gifts')
+                self.assertIs('dry_run' in plugin.default_settings(), has_dry_run)
+                expected = extra.get(task_id, set()) | ({'dry_run'} if has_dry_run else set())
                 self.assertEqual({f['key'] for f in fields if f.get('advanced') is True}, expected)
                 if task_id == 'home':
                     self.assertEqual({f['key'] for f in fields} - expected, {'enabled', 'auto_official_apk_update'})

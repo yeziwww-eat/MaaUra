@@ -144,7 +144,7 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(r.payload['alert']['level'], 'warning')
 
     def test_dry_run(self):
-        result = self.play(LEGEND_LIST, LEGEND_ENTRY)
+        result = self.play(LEGEND_LIST, LEGEND_ENTRY, dry_run=True)
         self.assertEqual(result.status, TaskStatus.SKIPPED)
         self.assertEqual(result.reason, 'dry_run 拦截：已核验免费传奇券，出赛确认前停手')
         self.assertEqual(self.engine.tap.call_count, 1)
@@ -158,7 +158,7 @@ class LegendRaceTests(unittest.TestCase):
             (),
             (OcrItem('每日挑戰內容', .99, (120, 1068, 160, 28)),),
             (OcrItem('每日傳奇競賽', .99, (430, 988, 150, 30)),), *self.engine.ocr_roi.side_effect]
-        result = self.play(*([LEGEND_RACE_HUB]*17), LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
+        result = self.play(*([LEGEND_RACE_HUB]*17), LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY, dry_run=True)
         self.assertIn('dry_run', result.reason)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list[:2]], [(200, 1082), (505, 1003)])
 
@@ -168,7 +168,7 @@ class LegendRaceTests(unittest.TestCase):
         self.card = None
         self.engine.ocr_roi.side_effect = [(), (OcrItem('每日挑戰内容', .913, (120, 1068, 160, 28)),),
             (OcrItem('每日传奇竞赛', .99, (430, 988, 150, 30)),), *self.engine.ocr_roi.side_effect]
-        result = self.play(LEGEND_RACE_HUB, LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
+        result = self.play(LEGEND_RACE_HUB, LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY, dry_run=True)
         self.assertIn('dry_run', result.reason)
         self.assertEqual(self.engine.tap.call_args_list[0].args, (200, 1082))
 
@@ -182,7 +182,7 @@ class LegendRaceTests(unittest.TestCase):
         self.engine.match.side_effect = match
         self.engine.ocr_roi.side_effect = [(), (OcrItem('傳奇競賽', .99, (430, 988, 150, 30)),),
                                            *self.engine.ocr_roi.side_effect]
-        result = self.play(*([LEGEND_RACE_HUB]*3), LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
+        result = self.play(*([LEGEND_RACE_HUB]*3), LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY, dry_run=True)
         self.assertIn('dry_run', result.reason)
         self.assertEqual([c.args for c in sleep.call_args_list], [(.15,), (.15,)])
         self.assertEqual(self.engine.tap.call_args_list[0].args, (201, 1083))
@@ -209,7 +209,7 @@ class LegendRaceTests(unittest.TestCase):
         self.card = MatchResult(DAILY_CARD.screen_id, .999, (122, 1064, 250, 32), 1, False)
         self.engine.ocr_roi.side_effect = [(), (OcrItem('傳奇競賽', .99, (430, 988, 150, 30)),),
                                            *self.engine.ocr_roi.side_effect]
-        result = self.play(LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY)
+        result = self.play(LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST, LEGEND_ENTRY, dry_run=True)
         self.assertIn('dry_run', result.reason)
         self.assertEqual(self.engine.tap.call_args_list[0].args, (201, 1083))
 
@@ -217,7 +217,7 @@ class LegendRaceTests(unittest.TestCase):
         self.engine.ocr_roi.side_effect = [
             (OcrItem('每日挑战内容', .99, (120, 1068, 160, 28)), OcrItem('傳奇競賽', .99, (400, 900, 120, 30))),
             *self.engine.ocr_roi.side_effect]
-        self.assertIn('dry_run', self.play(LEGEND_RACE_HUB, LEGEND_LIST, LEGEND_ENTRY).reason)
+        self.assertIn('dry_run', self.play(LEGEND_RACE_HUB, LEGEND_LIST, LEGEND_ENTRY, dry_run=True).reason)
         self.assertEqual(self.engine.tap.call_args_list[0].args, (460, 915))
 
     @patch('maaura.tasks.legend_race.runner.time.sleep')
@@ -614,7 +614,7 @@ class LegendRaceTests(unittest.TestCase):
             self.engine.ocr_roi.side_effect = [(OcrItem('重砲', .99, (90, 300, 90, 30)),
                                                 OcrItem('新角色', .99, (330, 300, 90, 30)))]
             r = self.play(LEGEND_LIST, LEGEND_ENTRY, mode='target_name', target_preset=preset,
-                          target_name=' 新角色 ')
+                          target_name=' 新角色 ', dry_run=True)
             self.assertIn('dry_run', r.reason)
             self.assertEqual(self.engine.tap.call_args.args, (x, 315))
             self.assertNotIn('persist_settings', r.payload)
@@ -640,7 +640,7 @@ class LegendRaceTests(unittest.TestCase):
 
     def test_sequence_no_advance_on_dry_run(self):
         self.engine.ocr_roi.side_effect = [(OcrItem('重砲', .99, (90, 300, 90, 30)),)]
-        result = self.play(LEGEND_LIST, LEGEND_ENTRY, mode='sequence', sequence_cursor=4)
+        result = self.play(LEGEND_LIST, LEGEND_ENTRY, mode='sequence', sequence_cursor=4, dry_run=True)
         self.assertIn('dry_run', result.reason)
         self.assertNotIn('persist_settings', result.payload)
 
@@ -658,7 +658,8 @@ class LegendRaceTests(unittest.TestCase):
         self.engine.tap.assert_not_called()
 
     def test_unverified(self):
-        result = self.play(LEGEND_LIST, LEGEND_ENTRY, enabled=True, dry_run=False)
+        with patch.object(self.plugin, 'verified', False):
+            result = self.play(LEGEND_LIST, LEGEND_ENTRY, enabled=True, dry_run=False)
         self.assertEqual(result.status, TaskStatus.SKIPPED)
         self.assertEqual(self.engine.tap.call_count, 1)
 
@@ -670,7 +671,7 @@ class LegendRaceTests(unittest.TestCase):
 
     def test_entry_ticket_expired(self):
         self.engine.ocr_roi_text.side_effect = ['剩餘 1/1', '剩餘 0/1']
-        result = self.play(LEGEND_LIST, LEGEND_ENTRY)
+        result = self.play(LEGEND_LIST, LEGEND_ENTRY, dry_run=True)
         self.assertEqual(result.status, TaskStatus.SKIPPED)
         self.assertNotIn('dry_run', result.reason)
         self.assertEqual(self.engine.tap.call_count, 1)
@@ -710,11 +711,13 @@ class LegendRaceTests(unittest.TestCase):
     def test_settings(self):
         p = self.plugin
         self.assertIsInstance(p, TaskPlugin)
-        self.assertIs(p.verified, False)
+        self.assertIs(p.verified, True)
+        defaults = p.default_settings()
+        self.assertIs(defaults['dry_run'], False)
         old = dict(enabled=False, dry_run=True, mode='first_new', target_name='')
-        self.assertEqual(p.default_settings(), old | dict(failed_skip='', retry_skipped_on_cycle=True,
-                                                          target_preset='', sequence_cursor=0))
-        self.assertEqual(p.validate_settings(old), p.default_settings())
+        self.assertEqual(defaults, old | dict(dry_run=False, failed_skip='', retry_skipped_on_cycle=True,
+                                              target_preset='', sequence_cursor=0))
+        self.assertEqual(p.validate_settings(old), defaults | {'dry_run': True})
         schema = p.settings_schema()
         self.assertEqual({f['key']: f['type'] for f in schema},
                          dict(enabled='bool', dry_run='bool', mode='select', target_name='str',

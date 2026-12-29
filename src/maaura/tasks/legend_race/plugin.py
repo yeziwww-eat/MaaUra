@@ -10,13 +10,13 @@ class LegendRacePlugin(TaskPlugin):
     id = 'legend_race'
     label = '每日传奇竞赛'
     help_text = '仅使用免费每日传奇竞赛券，在当前可见列表中选择未首通、顺序轮换或指定角色'
-    verified = False
+    verified = True
     tier = TaskTier.STANDARD
     recovery_mode = RecoveryMode.SESSION_REENTER
     risk_level = RiskLevel.FREE_ENERGY
 
     def default_settings(self):
-        return dict(enabled=False, dry_run=True, mode='first_new', target_name='',
+        return dict(enabled=False, dry_run=False, mode='first_new', target_name='',
                     target_preset='', sequence_cursor=0, failed_skip='', retry_skipped_on_cycle=True)
 
     def validate_settings(self, raw):
