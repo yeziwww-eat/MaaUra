@@ -2,6 +2,8 @@ import unittest
 from datetime import datetime
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from maaura.runtime.context import TaskContext
 from maaura.runtime.race_selector import SelectionOutcome, SelectorStatus
 from maaura.vision.ocr import OcrItem
@@ -19,19 +21,28 @@ RESET = datetime(2026, 12, 27, 5)
 
 class DailyRaceTest(unittest.TestCase):
     def play(self, frames=PATH, tickets=('3', '3'), verified=False, entry='一併參賽', button=False,
-             manual=False, result='WIN', selected=SelectorStatus.SELECTED, **settings):
+             manual=False, result='WIN', selected=SelectorStatus.SELECTED, dialog=None, **settings):
         plugin = DailyRacePlugin()
         engine = self.engine = Mock()
         engine.capture.side_effect = frames
-        engine.ocr_roi.side_effect = lambda frame, roi, **kw: (OcrItem(
-            result if roi == s.SUMMARY_RANKS else settings['difficulty'].upper(), .99, (90, 1010, 100, 25)),)
+
+        def ocr(frame, roi, *, only_rec):
+            if frame is None:
+                return ()
+            if isinstance(frame, np.ndarray):
+                self.assertIs(only_rec, True)
+                return dialog[roi]
+            text = result if roi == s.SUMMARY_RANKS else settings['difficulty'].upper()
+            return (OcrItem(text, .99, (90, 1010, 100, 25)),)
+
+        engine.ocr_roi.side_effect = ocr
         engine.ocr_roi_text.side_effect = (*tickets, '確認') if button else (entry, *tickets, '確認')
         self.clicks = []
         engine.tap.side_effect = lambda x, y, **kw: self.clicks.append((x, y))
 
         def match(frame, candidates, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
-            if frame is None or (frame == s.DAILY_SELECT and frame not in candidates):
+            if frame is None or isinstance(frame, np.ndarray) or (frame == s.DAILY_SELECT and frame not in candidates):
                 return None
             if candidates == (s.ENTRY_RACE_BUTTON,):
                 self.assertIs(frame, s.DAILY_ENTRY)
@@ -73,6 +84,44 @@ class DailyRaceTest(unittest.TestCase):
             result = self.play((*prefix, *([None] * 22)), verified=True, enabled=True, dry_run=False)
             self.assertEqual(result.status, status)
             self.assertEqual(self.clicks.count((516, 819)), taps)
+
+    def play_dialog(self, title='購買每日競賽券', body='每日競賽券不足。', cancel='取消',
+                    color=(245, 245, 245), score=.99, copies=1, spent=False):
+        frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+        frame[800:860, 80:320] = color
+        rois = ((210, 385, 300, 60), (210, 585, 300, 45), (110, 800, 180, 65))
+        dialog = {roi: (OcrItem(text, score, roi),) * copies for roi, text in zip(rois, (title, body, cancel))}
+        prefix = PATH if spent else PATH[:5]
+        return self.play((*prefix, *([frame] * 22)), dialog=dialog, verified=True, enabled=True, dry_run=False)
+
+    def test_out_of_tickets_purchase_dialog_cancels_and_skips(self):
+        result = self.play_dialog()
+        self.assertEqual((result.status, result.reason, result.next_run),
+                         (Status.SKIPPED, '今日每日竞赛免费券已用完', RESET))
+        self.assertEqual(self.clicks[5:], [(200, 832)])
+        self.engine.tap.assert_called_with(200, 832, asserted_screen='daily_race.no_tickets_cancel',
+                                           allow_danger_band=False)
+        self.assertEqual(self.engine.ocr_roi.call_count, 3)
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+
+    def test_out_of_tickets_dialog_rejects_missing_anchor_or_gem(self):
+        for invalid in (dict(title='購買票券'), dict(body='票券不足'), dict(cancel='OK'),
+                        dict(color=(0, 245, 0)), dict(color=(0, 0, 0)), dict(score=.89),
+                        dict(copies=0), dict(copies=2), dict(spent=True)):
+            with self.subTest(invalid=invalid):
+                result = self.play_dialog(**invalid)
+                self.assertEqual(result.status, Status.NEEDS_REVIEW if 'spent' in invalid else Status.RECOVERABLE)
+                self.assertNotIn((200, 832), self.clicks)
+                self.engine.fullscreen_ocr_fallback.assert_called_once()
+                if 'spent' in invalid:
+                    self.engine.ocr_roi.assert_not_called()
+        for word in ('寶石', '有償', '轉蛋', '彩虹結晶'):
+            with self.subTest(word=word):
+                result = self.play_dialog(body='每日競賽券不足。' + word)
+                self.assertEqual(result.status, Status.BLOCKED_REDLINE)
+                self.assertNotIn((200, 832), self.clicks)
+                self.engine.fullscreen_ocr_fallback.assert_not_called()
 
     def test_dry_run(self):
         result = self.play(verified=True, enabled=True)

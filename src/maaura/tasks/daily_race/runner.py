@@ -9,7 +9,8 @@ from maaura.runtime.race_selector import SelectorStatus, select_best_runner
 from maaura.tasks.daily_race.plugin import DailyRacePlugin, downgrade_difficulty
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.navigator import NavigationTimeoutError, Navigator
-from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard
+from maaura.vision.redline import (RedlineKind, RedlineVerdict, RedlineViolationError,
+                                   check_gem_screen, check_spend_guard)
 
 POPUPS = (s.DATE_CHANGED, s.DAILY_SALE_POPUP)
 ENTRY_BUTTON = (410, 1145, 220, 72)
@@ -173,6 +174,30 @@ def _navigate(ctx, nav, settings, plugin, payload):
     return Status.NEEDS_REVIEW, '每日竞赛超出步数上限'
 
 
+def _cancel_out_of_tickets(ctx, frame) -> bool:
+    rois = ((210, 385, 300, 60), (210, 585, 300, 45), (110, 800, 180, 65))
+    groups = [ctx.engine.ocr_roi(frame, roi, only_rec=True) for roi in rois]
+    text = normalize_for_match(''.join(item.text for group in groups for item in group))
+    verdict = check_gem_screen(text)
+    if verdict.blocked:
+        raise RedlineViolationError(verdict)
+    # 三个紧框均不含底栏，不能因花费动词漏识而放过付费或转蛋提示。
+    for word in ('宝石', '有偿', '转蛋', '彩虹结晶'):
+        if word in text:
+            kind = RedlineKind.GACHA_FORBIDDEN if word == '转蛋' else RedlineKind.GEM_SPEND_FORBIDDEN
+            raise RedlineViolationError(RedlineVerdict(True, kind, (word,), f'购券弹窗含{word}'))
+    if not all(len(group) == 1 and group[0].score >= .90 for group in groups):
+        return False
+    title, body, cancel = (normalize_for_match(group[0].text) for group in groups)
+    if title != '购买每日竞赛券' or '每日竞赛券不足' not in body or cancel != '取消':
+        return False
+    if not (frame[800:860, 80:320, :3].min(axis=2) > 215).mean() > .70:
+        return False
+    ctx.check_cancelled()
+    ctx.engine.tap(200, 832, asserted_screen='daily_race.no_tickets_cancel', allow_danger_band=False)
+    return True
+
+
 def run_daily_race(ctx):
     plugin = DailyRacePlugin()
     settings = plugin.validate_settings(ctx.settings)
@@ -193,6 +218,8 @@ def run_daily_race(ctx):
                     ctx.engine.dump_failure_frames('redline_unknown', runtime_root=ctx.runtime_root)
                 except OSError as error:
                     ctx.log(f'红线留证失败：{error}')
+            elif not payload['spend_attempted'] and _cancel_out_of_tickets(ctx, frame):
+                status, reason = Status.SKIPPED, '今日每日竞赛免费券已用完'
             else:
                 nav.inspect_unknown_l3(frame, reason='daily_race_unknown', runtime_root=ctx.runtime_root)
                 status = Status.NEEDS_REVIEW if payload['spend_attempted'] else Status.RECOVERABLE
