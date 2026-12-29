@@ -38,6 +38,9 @@ class StoryTests(unittest.TestCase):
             self.page, self.text = next(queue)
             self.engine.perf.captures += 1
             frame = np.full((1280, 720, 3), 150 if '灰' in self.text else 255, np.uint8)
+            if self.page == s.EPISODES_LIST and isinstance(self.text, dict):
+                frame[414:543, 32:688] = 161
+                frame[407:415, 26:76] = frame[554:562, 30:80] = (0, 220, 255)
             if '拍摄' in self.text:
                 frame[1208:1241:15, 622:682] = (30, 75, 140)
             return frame.transpose(1, 0, 2) if self.text == '横屏' else frame
@@ -51,7 +54,8 @@ class StoryTests(unittest.TestCase):
             self.engine.perf.count_ocr(False)
             if isinstance(self.text, dict):
                 if (roi, only_rec) in self.text:
-                    return (self.text[roi, only_rec],)
+                    hits = self.text[roi, only_rec]
+                    return hits if isinstance(hits, tuple) else (hits,)
                 return (OcrItem(self.text[roi], .99, roi),) if roi in self.text else ()
             if only_rec:
                 score = .64 if '低' in self.text else .65
@@ -108,6 +112,14 @@ class StoryTests(unittest.TestCase):
         result = self.replay((s.STORY_CATEGORIES, ''), (None, 'NEW'), (s.CHARACTER_LIST, 'NEW'), PLAY)
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(self.taps, [(508, 923), (360, 436), (360, 436), (175, 834)])
+
+    def test_unread_badge_without_new_text(self):
+        self.cfg.update(enabled=True, dry_run=False, mute_voice=False)
+        rows = tuple(OcrItem(f'第{n}話', .99, (262, y, 66, 30)) for n, y in ((8, 427), (7, 574), (6, 719)))
+        listing = (s.EPISODES_LIST, {((12, 90, 696, 946), False): rows})
+        result = self.replay(listing, PLAY, PLAYER, MENU, REWARD, listing, allow_unverified=True)
+        self.assertEqual(result.status, Status.SUCCESS)
+        self.assertEqual(self.taps, [(360, 589), (518, 834), (646, 1224), (651, 823), (360, 832)])
 
     def test_locked_or_read(self):
         for text in ('鎖定', '已讀', '灰 NEW', 'NEW 第二話 鎖定'):

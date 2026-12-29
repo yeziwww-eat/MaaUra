@@ -11,7 +11,7 @@ from maaura.runtime.race_selector import SelectorStatus, parse_track_condition, 
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
 _DIALOG = (24, 360, 672, 600)
-_LIST = (28, 90, 664, 946)
+_LIST = (12, 90, 696, 946)
 _TITLE = (245, 385, 235, 65)
 
 
@@ -69,10 +69,30 @@ def _button(items, labels, *, home=False):
     return None
 
 
-def _unread(frame, items, dispatched):
-    for item in items:
-        if normalize_for_match(item.text) not in ('new', '未讀', '未读') or item.score < .9:
+def _badge_episode(frame, items, dispatched):
+    # 缩略图花底会漏识 NEW；锁头也有黄色，必须同时核验同卡白底。
+    episodes = [i for i in items if i.score >= .9 and i.box[0] >= 220 and re.fullmatch(r'第\d+[話话]', i.text)]
+    for item in sorted(episodes, key=lambda i: i.box[1], reverse=True):
+        _, y, _, h = item.box
+        cy = y + h//2
+        if not (_LIST[1] <= y and y + max(36, h) <= _LIST[1] + _LIST[3]):
             continue
+        if any(abs(prev[1]-cy) < 48 for prev in dispatched) or frame[y:y+36, 430:570, :3].mean() < 225:
+            continue
+        b, g, r = frame[y-26:y+18, 18:106, :3].transpose(2, 0, 1)
+        if ((r > 210) & (g > 180) & (b < 90)).mean() < .06:
+            continue
+        row = normalize_for_match(''.join(i.text for i in items if -52 < i.box[1]-y < 72))
+        if not re.search('鎖|锁|解放|未开放|消耗|购买', row):
+            return 360, cy
+    return None
+
+
+def _unread(frame, items, dispatched):
+    markers = [i for i in items if i.score >= .9 and normalize_for_match(i.text) in ('new', '未讀', '未读')]
+    if not markers:
+        return _badge_episode(frame, items, dispatched)
+    for item in markers:
         y = item.box[1]
         if y + 48 > _LIST[1] + _LIST[3]:
             continue
