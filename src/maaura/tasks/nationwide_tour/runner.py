@@ -18,7 +18,11 @@ class Stop(Exception):
 class Tour:
     def __init__(self, ctx):
         self.started = False
-        self.ctx, self.engine, self.cfg = ctx, ctx.engine, ctx.settings
+        self.ctx, self.engine = ctx, ctx.engine
+        self.cfg = NationwideTourPlugin().validate_settings(ctx.settings)
+        self.cursor = self.cfg['venue_seq_index']
+        self.pending = None
+        self.targets = set(self.cfg['venues'])
 
     def read(self, roi, *, detect=False):
         items = self.engine.ocr_roi(self.frame, roi, only_rec=not detect)
@@ -171,22 +175,81 @@ class Tour:
         # 只对缺失信号重采；即使前槽未淡入，后槽矛盾也必须当帧停手。
         if len(done) + len(empty) + len(timers) != len(s.SLOTS):
             return None
+        if self.pending:
+            blank, venue, index = self.pending
+            banner = next(b for b, slot, _ in s.SLOTS if slot == blank)
+            if blank in empty or banner in done:
+                raise Stop('开始未生效')
+            if self.cfg['venue_mode'] == 'sequence':
+                self.cursor = (index + 1) % len(s.CARDS)
+            self.targets.discard(venue)
+            self.pending = None
         if not done and not empty:
             raise Stop('巡演进行中', Status.WAITING, now_local() + timedelta(seconds=min(timers)+30))
+        if self.cfg['venue_mode'] == 'specific' and not self.targets and timers and not done:
+            raise Stop('指定场地已派发', Status.WAITING, now_local() + timedelta(seconds=min(timers)+30))
         return done, empty
 
-    def start(self, blank):
-        self.advance(blank, s.MAP)
-        for card in s.CARDS:
+    def choose_venue(self):
+        mode = self.cfg['venue_mode']
+        start = self.cursor if mode == 'sequence' else 0
+        for offset in range(len(s.CARDS)):
+            index = (start + offset) % len(s.CARDS)
+            card = s.CARDS[index]
             # 已派遣场地会灰掉，但仍能准确读出名称。
             x, y, _, _ = card
             if min(self.frame[y+5, x+130]) < 220:
                 continue
             venue = self.read(card).removesuffix('賽場')
-            if venue in s.VENUES and self.cfg['venue'] in ('auto', venue):
-                break
-        else:
-            raise Stop('未识别目标场地')
+            if venue not in s.VENUES:
+                continue
+            if mode == 'specific' and venue not in self.targets:
+                continue
+            return index, card, venue
+        raise Stop('未识别目标场地')
+
+    def check_bond_order(self):
+        # 只信任游戏内亲密度升序且列表在顶端的实帧；同等级进度条无法靠等级数字区分。
+        if (self.read((414, 889, 78, 34)) != '親密度' or self.read((603, 889, 51, 34)) != '升序'
+                or max(self.frame[490, 697]) > 165 or self.read(s.CAPACITY) != '5'
+                or self.read(s.TUTORIAL) == '繼續'):
+            raise Stop('选人页需亲密度升序、列表置顶且容量为 5')
+
+    def change_selection(self, roi, expected):
+        self.tap(roi)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            self.observe(s.TEAM, timeout_s=3)
+            if self.read(s.SELECTED) == str(expected):
+                self.check_bond_order()
+                return
+            time.sleep(.1)
+        raise Stop('选人数量未生效，不重放输入')
+
+    def select_lowest(self):
+        self.check_bond_order()
+        reset = (168, 969, 68, 39)
+        if self.read(reset).replace(' ', '') != '重置':
+            raise Stop('未核实重置按钮')
+        self.change_selection(reset, 0)
+        # 第三排被筛选栏遮挡；前两排按升序扫描，灰色爱心为不可派遣。
+        count = 0
+        for i in range(10):
+            x, y = 36 + 134 * (i % 5), 620 + 157 * (i // 5)
+            b, g, r = map(int, self.frame[y, x])
+            if 145 <= r <= 175 and 50 <= g < b < 110:
+                continue
+            if not (r >= 230 and 90 <= g < b < 175):
+                raise Stop('无法核实亲密度图标')
+            count += 1
+            self.change_selection((x+20, y-90, 60, 60), count)
+            if count == 5:
+                return
+        raise Stop('可识别候选不足 5 人')
+
+    def start(self, blank):
+        self.advance(blank, s.MAP)
+        index, card, venue = self.choose_venue()
         self.advance(card, s.MAP, venue)
         if self.read(s.NEXT) != '繼續':
             raise Stop('场地未确认')
@@ -202,6 +265,10 @@ class Tour:
             raise Stop('人数未满或不清')
         if self.read(s.TUTORIAL) == '繼續' or self.read(s.NEXT) != '繼續':
             raise Stop('无法核实选人页继续按钮')
+        if self.cfg['member_mode'] == 'lowest_bond':
+            self.select_lowest()
+            if self.read(s.NEXT) != '繼續':
+                raise Stop('无法核实选人页继续按钮')
         self.advance(s.NEXT, s.CONFIRM)
         # 标题比下方确认面板先到，空读时只刷新画面，不重放继续。
         for _ in range(5):
@@ -214,6 +281,8 @@ class Tour:
         self.commit_guard()
         self.started = True
         self.advance(s.START, s.HUB)
+        if self.cfg['venue_mode'] != 'auto':
+            self.pending = blank, venue, index
 
     def run(self):
         self.observe()
@@ -247,9 +316,10 @@ class Tour:
 
 
 def run_nationwide_tour(ctx):
+    tour = Tour(ctx)
     started = ctx.navigator.reset_perf()
     try:
-        Tour(ctx).run()
+        tour.run()
     except Stop as stop:
         status, reason, next_run = stop.result
         if status in (Status.NEEDS_REVIEW, Status.RECOVERABLE, Status.BLOCKED_REDLINE):
@@ -259,4 +329,7 @@ def run_nationwide_tour(ctx):
                 ctx.log(f'巡演留证失败：{error}')
         perf = ctx.navigator.snapshot_perf(started)
         ctx.log(perf.format_line(ctx.task_id))
-        return ctx.make_result(status, reason, next_run=next_run, perf=perf)
+        payload = {'venue_seq_index': tour.cursor}
+        if tour.cursor != tour.cfg['venue_seq_index']:
+            payload['persist_settings'] = {'venue_seq_index': tour.cursor}
+        return ctx.make_result(status, reason, next_run=next_run, perf=perf, payload=payload)

@@ -222,6 +222,65 @@ class TourTests(TestCase):
         self.assertEqual(self.taps, [(132, 609), (360, 1170), (192, 1170), (360, 644), (250, 693),
                                     (365, 1080), (370, 1080), (365, 1080), (350, 1080)])
 
+    def dispatch(self, indices, *, grey=(), **settings):
+        frames = []
+        for n, index in enumerate(indices):
+            hub = BUSY.copy()
+            for _, slot, timer in s.SLOTS[n:len(indices)]:
+                hub[slot], hub[timer] = '請選擇巡演', ''
+            mapping = {s.HEADER: s.MAP}
+            for i, (card, venue) in enumerate(zip(s.CARDS, s.VENUES)):
+                x, y, _, _ = card
+                mapping[y+5, x+130] = (165 if i in grey or i in indices[:n] else 255,)*3
+                mapping[card] = venue + '賽場'
+            venue = s.VENUES[index]
+            name = NAME.replace('札幌', venue)
+            frames.extend([hub, mapping, PATH[2] | {s.DETAIL: venue}, PATH[3] | {s.OPTION: name},
+                           TEAM, CONFIRM | {s.NAME: name}])
+        result = self.play(*frames, BUSY, **settings)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(self.taps[1::6], [(250 + 335*(i % 2), 693 + 145*(i // 2)) for i in indices])
+        return result.payload
+
+    def test_sequence(self):
+        first = self.dispatch([0, 1, 2], venue_mode='sequence')
+        self.assertEqual(first, {'venue_seq_index': 3, 'persist_settings': {'venue_seq_index': 3}})
+        second = self.dispatch([3, 4, 5], venue_mode='sequence', **first['persist_settings'])
+        self.assertEqual(second['persist_settings'], {'venue_seq_index': 0})
+        wrapped = self.dispatch([5, 0, 1], venue_mode='sequence', venue_seq_index=5)
+        self.assertEqual(wrapped['venue_seq_index'], 2)
+        skipped = self.dispatch([1, 3, 4], venue_mode='sequence', grey=(0, 2))
+        self.assertEqual(skipped['venue_seq_index'], 5)
+
+    def test_sequence_no_commit(self):
+        for tail, opts in [([], {'dry_run': True}), ([EMPTY], {})]:
+            result = self.play(*PATH, TEAM, CONFIRM, *tail, venue_mode='sequence', **opts)
+            self.assertEqual(result.payload, {'venue_seq_index': 0})
+
+    def test_specific_and_legacy(self):
+        self.dispatch([1, 4], venue_mode='specific', venues=['函館', '福島'])
+        self.dispatch([3], venue_mode='specific', venues=['新潟'])
+        self.dispatch([0], venue_mode='auto', venue='新潟')
+        self.dispatch([1], venue_mode='specific', venues=['函館', '札幌'], grey=(0,))
+        old = dict(enabled=True, dry_run=False, venue='函館', auto_claim=True, auto_start=True)
+        cfg = Plugin().default_settings() | {'enabled': True}
+        self.assertEqual(Plugin().validate_settings(old), cfg | {'venue_mode': 'specific', 'venues': ['函館']})
+        self.assertEqual(Plugin().validate_settings(old | {'venue': 'auto'}), cfg)
+
+    def test_member_modes(self):
+        self.dispatch([0], member_mode='random')
+        team = TEAM | {(414, 889, 78, 34): '親密度', (603, 889, 51, 34): '升序',
+                       (168, 969, 68, 39): '重 置', (490, 697): (140, 121, 123)}
+        for i in range(6):
+            team[620 + 157*(i // 5), 36 + 134*(i % 5)] = (88, 74, 162) if not i else (136, 119, 255)
+        changes = [team | {s.SELECTED: str(i)} for i in range(6)]
+        result = self.play(*PATH, team, *changes, CONFIRM, BUSY, member_mode='lowest_bond')
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(self.taps[4:10], [(202, 988), (220, 560), (354, 560), (488, 560), (622, 560), (86, 717)])
+        for change in ({(603, 889, 51, 34): '降序'}, {(414, 889, 78, 34): ''}, {(490, 697): (210,)*3}):
+            self.assertEqual(self.play(*PATH, team | change, member_mode='lowest_bond').status, S.NEEDS_REVIEW)
+            self.assertEqual(len(self.taps), 4)
+
     def test_settings(self):
         self.assertIs(Plugin.tier, TaskTier.STANDARD)
         self.assertIs(Plugin.recovery_mode, RecoveryMode.SESSION_REENTER)
@@ -229,7 +288,13 @@ class TourTests(TestCase):
         self.assertIs(cfg['enabled'], False)
         self.assertIs(cfg['dry_run'], False)
         schema = {f['key']: f['type'] for f in Plugin().settings_schema()}
-        self.assertEqual(schema, {k: 'select' if k == 'venue' else 'bool' for k in cfg})
-        for raw in ({}, cfg | {'x': 1}, cfg | {'dry_run': 1}, cfg | {'venue': '东京'}):
+        self.assertEqual(schema, dict(enabled='bool', dry_run='bool', auto_claim='bool', auto_start='bool',
+                                      venue_mode='select', member_mode='select', venues='multi_select', venue_seq_index='int'))
+        for venues in ('函館', ['函館']*2, ['东京'], [None]):
+            with self.assertRaisesRegex(ValueError, 'venues'):
+                Plugin().validate_settings(cfg | {'venue_mode': 'specific', 'venues': venues})
+        for raw in ({}, cfg | {'x': 1}, cfg | {'dry_run': 1}, cfg | {'venue': '东京'},
+                    cfg | {'venue_mode': 'specific'}, cfg | {'member_mode': 'bad'}, cfg | {'venue_mode': 'bad'},
+                    cfg | {'venue_seq_index': True}, cfg | {'venue_seq_index': 6}, cfg | {'sapporo': 1}):
             with self.assertRaises(ValueError):
                 Plugin().validate_settings(raw)
