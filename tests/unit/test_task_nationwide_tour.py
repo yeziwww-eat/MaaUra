@@ -182,9 +182,11 @@ class TourTests(TestCase):
         notice = {s.STORY_TALL_TITLE: '開放賽馬娘故事', s.STORY_TALL_BODY: '已開放賽馬娘故事',
                   s.CLOSE: '關閉', (65, 190): (13, 204, 126), (1180, 260): (246, 243, 245)}
         back = {s.RESULT: '巡演完成！', s.RETURN: '全國巡演首頁'}
-        result = self.play(notice, back, BUSY, manual=True, dry_run=False)
-        self.assertEqual(result.status, S.WAITING)
-        self.assertEqual(self.taps, [(360, 1170), (192, 1170)])
+        for body in ('已開放賽馬娘故事', '已可開放多個故事內容', '已開放多個故事內容'):
+            with self.subTest(body=body):
+                result = self.play(notice | {s.STORY_TALL_BODY: body}, back, BUSY, manual=True, dry_run=False)
+                self.assertEqual(result.status, S.WAITING)
+                self.assertEqual(self.taps, [(360, 1170), (192, 1170)])
         for change in ({s.STORY_TALL_BODY: ''}, {s.CLOSE: '前往'}, {(65, 190): (0,)*3}, {(1180, 260): (0,)*3}):
             self.assertEqual(self.play(notice | change, manual=True, dry_run=False).status, S.NEEDS_REVIEW)
             self.assertFalse(self.taps)

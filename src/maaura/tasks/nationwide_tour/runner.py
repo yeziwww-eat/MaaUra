@@ -95,7 +95,8 @@ class Tour:
                 continue
             b, g, r = map(int, self.frame[green])
             if (g > 145 and g > max(b, r) + 40 and min(self.frame[white]) > 215
-                    and self.read(body) in ('已可開放賽馬娘故事', '已開放賽馬娘故事')
+                    and self.read(body) in ('已可開放賽馬娘故事', '已開放賽馬娘故事',
+                                            '已可開放多個故事內容', '已開放多個故事內容')
                     and self.read(close).replace(' ', '') == '關閉'):
                 return '故事通知', close
             raise Stop('故事通知正文或关闭按钮不明')

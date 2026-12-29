@@ -44,6 +44,8 @@ class ArenaTests(TestCase):
             frame = np.zeros((1280, 720, 3), dtype=np.uint8)
             if self.current in ('common.race_skip', 'arena.item_select', 'arena.done'):
                 frame[1192:1254, 532:592] = 255
+            if self.current == 'reward_glitter':
+                frame[1140:1210, 220:500] = (21, 195, 112)
             if self.current == 'arena.win_detail':
                 frame[1225, 300] = (21, 195, 112)
             elif self.current == 'dual':
@@ -54,7 +56,7 @@ class ArenaTests(TestCase):
 
         def match(frame, expected, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
-            if self.current == 'loading':
+            if self.current in ('loading', 'reward_glitter'):
                 return None
             sid = 'arena.win_detail' if self.current in ('early', 'dual') else self.current
             if sid in ('arena.race', 'arena.lobby', 'arena.select', 'arena.item_select') and all(p.screen_id != sid for p in expected):
@@ -174,6 +176,35 @@ class ArenaTests(TestCase):
                 self.assertNotIn('common.race_skip', ids)
             if 'arena.done' in ids and 'common.race_skip' in ids:
                 self.assertLess(ids.index('arena.done'), ids.index('common.race_skip'))
+
+    def test_reward_glitter(self):
+        title, button = (200, 80, 320, 95), (290, 1148, 140, 56)
+
+        def read(frame, roi, *, only_rec):
+            if roi == (10, 232, 700, 800):
+                return self.engine.ocr_roi.return_value
+            self.assertTrue(only_rec)
+            text = {title: heading, button: label}[roi]
+            return [OcrItem(text, score, roi)] if text else []
+
+        self.engine.ocr_roi.side_effect = read
+        for heading, label, score, green, accepted, blocked in (
+            ('勝利報酬', '繼續', .99, True, True, False),
+            ('胜利报酬', '继续', .90, True, True, False),
+            ('', '繼續', .99, True, False, False),
+            ('勝利報酬', '', .99, True, False, False),
+            ('勝利報酬', '繼續', .99, False, False, False),
+            ('勝利報酬', '繼續', .89, True, False, False),
+            ('消耗寶石', '繼續', .99, True, False, True),
+            ('勝利報酬', '消耗寶石', .99, True, False, True),
+        ):
+            with self.subTest(heading=heading, label=label, green=green, score=score):
+                missed = 'reward_glitter' if green else 'loading'
+                result = self.delayed(START + ROUND[:6] + [missed] * 2 + ROUND[7:], [], step=1.5)
+                self.assertEqual(result.status, Status.BLOCKED_REDLINE if blocked else Status.SUCCESS)
+                self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
+                taps = [c.args for c in self.engine.tap.call_args_list if c.kwargs['asserted_screen'] == 'arena.reward']
+                self.assertEqual(taps, [(360, 1175)] if accepted else [])
 
     def test_cloud_and_glitter(self):
         title, venue, result = (260, 185, 200, 50), (10, 155, 220, 55), (265, 1140, 225, 76)

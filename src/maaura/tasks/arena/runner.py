@@ -104,12 +104,21 @@ def _match(ctx, frame, candidates):
 
 
 def _local_page(engine, frame, expected):
-    def anchor(roi, label, *, detect=False):
+    def anchor(roi, label, *alternatives, detect=False):
         items = engine.ocr_roi(frame, roi, only_rec=not detect)
         _guard(''.join(i.text for i in items))
         if detect:
             return any(i.score >= .90 and label in i.text for i in items)
-        return len(items) == 1 and items[0].score >= .90 and items[0].text == label
+        return len(items) == 1 and items[0].score >= .90 and items[0].text in (label, *alternatives)
+
+    # 金字星光会干扰模板，先排除再次參賽双钮页，再核实标题与按钮文字。
+    if s.ARENA_REWARD in expected:
+        button = frame[1140:1210, 220:500].astype('int16')
+        g, r = button[:, :, 1], button[:, :, 2]
+        if (((g > 140) & (g - r > 35)).mean() > .65
+                and anchor((200, 80, 320, 95), '勝利報酬', '胜利报酬')
+                and anchor((290, 1148, 140, 56), '繼續', '继续')):
+            return s.ARENA_REWARD
 
     # 飘云会遮住标题背景，必须同时核实左上角场名；结果按钮避开左侧闪光奖台。
     if (s.ARENA_SELECT in expected and anchor((260, 185, 200, 50), '選擇對戰對手')
@@ -168,12 +177,12 @@ def _wait(ctx, expected, skips=None, *, retry_select_pos=None):
                 continue
             page = next(p for p in expected if p.screen_id == hit.screen_id)
             if ready := _settlement(ctx, page, frame, expected):
-                return ready, frame
+                return ready, frame, False
         misses += 1
         elapsed = time.monotonic() - started
         if hit is None and elapsed >= local_at:
             if page := _local_page(ctx.engine, frame, expected):
-                return page, frame
+                return page, frame, True
             local_at = elapsed + 1
         if retry and elapsed >= retry_at:
             source, pos = retry
@@ -212,7 +221,7 @@ def _entrance(ctx, frame):
     # 标题可能先于入口卡片到位，空识别只重采一帧，不重发导航。
     for attempt in range(2):
         if attempt:
-            _, frame = _wait(ctx, (s.ARENA_RACE,))
+            _, frame, _ = _wait(ctx, (s.ARENA_RACE,))
         items = ctx.engine.ocr_roi(frame, (10, 232, 700, 800), only_rec=False)
         _guard(''.join(i.text for i in items))
         points = _card_points(items)
@@ -237,7 +246,7 @@ def run_arena(ctx):
                           payload=dict(planned=planned, completed=completed))
 
     try:
-        page, frame = _wait(ctx, (*s.START, s.ARENA_SUMMARY))
+        page, frame, local = _wait(ctx, (*s.START, s.ARENA_SUMMARY))
         resumed = spend_attempted = page == s.ARENA_SUMMARY
         if resumed:
             planned = 1
@@ -280,11 +289,13 @@ def run_arena(ctx):
             elif page == s.ARENA_RESULT:
                 skips = []
                 spent += 1  # 结果页已经确认扣款，即使后续结算中断也要上报调度器。
+            elif page == s.ARENA_REWARD and local:
+                pos = (360, 1175)
             elif page in s.DONE:
                 skips = None
                 completed += 1
             _tap(ctx, page.screen_id, pos)
-            page, frame = _wait(ctx, expected, skips, retry_select_pos=pos if page == s.ARENA_SELECT else None)
+            page, frame, local = _wait(ctx, expected, skips, retry_select_pos=pos if page == s.ARENA_SELECT else None)
         raise TimeoutError('竞技场步骤超限')
     except (TimeoutError, RedlineViolationError, _UnverifiedCost) as exc:
         return finish(_stop(ctx, exc, spend_attempted or spent > 0), str(exc))
