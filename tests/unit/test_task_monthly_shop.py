@@ -17,7 +17,7 @@ class MonthlyShopTest(unittest.TestCase):
         self.plugin = MonthlyShopPlugin()
         self.engine = e = Mock(perf=PerfCounter())
         self.ctx = TaskContext(self.plugin.id, self.plugin.default_settings(), e, Navigator(e), None)
-        self.ctx.settings.update(shop='clover', whitelist='彩虹結晶片', enabled=True)
+        self.ctx.settings.update(shop='clover', whitelist='彩虹結晶片', enabled=True, dry_run=True)
         self.row = {s.HEADER:'商店', s.BALANCE:'300', (556,516,110,60):'兌換', (260,537,120,38):'200'}
         self.dialog = {s.HEADING:'確認兌換', s.TITLE:'彩虹結晶片', s.BEFORE:'300', s.AFTER:'100', s.QTY:'1',
                        s.COST:'確定要使用四葉草兌換選擇的道具嗎？', s.CANCEL:'取消', s.CONFIRM:'兌換'}
@@ -117,7 +117,7 @@ class MonthlyShopTest(unittest.TestCase):
     def test_verified_gate_and_receipt(self):
         defaults = self.plugin.default_settings()
         self.assertIs(defaults['enabled'], False)
-        self.assertIs(defaults['dry_run'], True)
+        self.assertIs(defaults['dry_run'], False)
         self.assertIs(self.plugin.verified, True)
         self.assertIs(self.plugin.tier, TaskTier.STANDARD)
         self.assertIs(self.plugin.recovery_mode, RecoveryMode.TRANSACTION_VERIFY)

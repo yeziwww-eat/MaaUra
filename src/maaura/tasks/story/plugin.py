@@ -1,8 +1,9 @@
-from maaura.tasks._base import RecoveryMode, TaskTier, RiskLevel, ScheduleDecision
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskTier
 from maaura.tasks.story.screens import SCREENS
 
 
 class StoryPlugin:
+    category = TaskCategory.IDLE
     id = 'story'
     label = '剧情阅读与领奖'
     help_text = '零消耗：自动阅读已解锁的免费主线/角色剧情并跳过领取首读宝石奖励，绝不付费解锁'
@@ -12,11 +13,11 @@ class StoryPlugin:
     risk_level = RiskLevel.READ_ONLY
 
     def default_settings(self):
-        return dict(enabled=False, dry_run=True, category='main', max_episodes=3, mute_voice=True)
+        return dict(enabled=False, dry_run=False, category='main', max_episodes=3, mute_voice=True)
 
     def settings_schema(self):
         return [dict(key='enabled', type='bool', label='启用'),
-                dict(key='dry_run', type='bool', label='仅核验，不开播'),
+                dict(key='dry_run', advanced=True, type='bool', label='仅核验，不开播'),
                 dict(key='category', type='select', label='剧情分类', options=[
                     dict(value='main', label='主线'), dict(value='character', label='角色')]),
                 dict(key='max_episodes', type='int', label='最多话数', min=1, max=10),

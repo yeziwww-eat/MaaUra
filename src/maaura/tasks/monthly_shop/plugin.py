@@ -1,9 +1,10 @@
 from maaura.core.clock import game_month_key, next_game_month_reset
-from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskTier
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskTier
 from maaura.tasks.monthly_shop.screens import SHOPS, SPECS
 
 
 class MonthlyShopPlugin:
+    category = TaskCategory.MONTHLY
     id, label = 'monthly_shop', '月度商店'
     help_text = '按月度周期仅使用好友Pt/四叶草/蹄铁等免费代用币兑换白名单转蛋券，绝不花宝石'
     verified = True
@@ -12,7 +13,7 @@ class MonthlyShopPlugin:
     risk_level = RiskLevel.FREE_ENERGY
 
     def default_settings(self):
-        return dict(enabled=False, dry_run=True, shop='friend_pt', whitelist='培育賽馬娘轉蛋券,支援卡片轉蛋券')
+        return dict(enabled=False, dry_run=False, shop='friend_pt', whitelist='培育賽馬娘轉蛋券,支援卡片轉蛋券')
 
     def validate_settings(self, raw):
         defaults = self.default_settings()
@@ -27,7 +28,7 @@ class MonthlyShopPlugin:
 
     def settings_schema(self):
         options = [dict(value=k, label=v[0]) for k,v in SHOPS.items()]
-        return [dict(key='enabled', type='bool', label='启用'), dict(key='dry_run', type='bool', label='仅预览'),
+        return [dict(key='enabled', type='bool', label='启用'), dict(key='dry_run', advanced=True, type='bool', label='仅预览'),
                 dict(key='shop', type='select', label='商店', options=options),
                 dict(key='whitelist', type='str', label='商品白名单（逗号分隔）')]
 

@@ -5,8 +5,10 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from maaura.cli.hygiene import check_workspace
+from maaura.tasks._base import RiskLevel, TaskCategory, get_plugin_category
 from maaura.tasks.registry import get_plugin, plugin_ids
 
 
@@ -62,10 +64,41 @@ class HygieneGateTests(unittest.TestCase):
                 plugin = get_plugin(task_id)
                 verified = task_id in ('home', 'daily_gifts', 'train', 'arena', 'monthly_shop', 'nationwide_tour', 'daily_race', 'story')
                 self.assertIs(plugin.verified, verified)
-                if not verified or task_id in ('train', 'daily_race', 'story'):
-                    settings = plugin.default_settings()
-                    self.assertIs(settings['enabled'], False)
-                    self.assertIs(settings['dry_run'], True)
+                settings = plugin.default_settings()
+                self.assertIs(settings['enabled'], False)
+                if task_id not in ('home', 'daily_gifts'):
+                    self.assertIs(settings['dry_run'], not verified)
+                    legacy = settings | {'dry_run': True}
+                    self.assertEqual(plugin.validate_settings(legacy), legacy)
+
+    def test_categories_and_advanced_fields(self):
+        categories = {
+            'home': 'base', 'daily_gifts': 'base', 'train': 'idle', 'arena': 'idle',
+            'nationwide_tour': 'idle', 'story': 'idle', 'daily_race': 'daily',
+            'legend_race': 'daily', 'monthly_shop': 'monthly',
+        }
+        extra = {
+            'home': {'max_steps', 'auto_launch', 'auto_restart_on_stuck', 'sync_resources'},
+            'train': {'confirm_grace_s'}, 'legend_race': {'failed_skip'},
+        }
+        for task_id in plugin_ids():
+            with self.subTest(task_id=task_id):
+                plugin = get_plugin(task_id)
+                self.assertIs(plugin.category, TaskCategory(categories[task_id]))
+                self.assertIs(get_plugin_category(plugin), plugin.category)
+                fields = plugin.settings_schema()
+                expected = extra.get(task_id, set()) | ({'dry_run'} & plugin.default_settings().keys())
+                self.assertEqual({f['key'] for f in fields if f.get('advanced') is True}, expected)
+                if task_id == 'home':
+                    self.assertEqual({f['key'] for f in fields} - expected, {'enabled', 'auto_official_apk_update'})
+
+    def test_category_fallback_and_explicit_value(self):
+        for risk in RiskLevel:
+            expected = TaskCategory.BASE if risk == RiskLevel.READ_ONLY else TaskCategory.IDLE
+            self.assertIs(get_plugin_category(SimpleNamespace(risk_level=risk)), expected)
+        self.assertIs(get_plugin_category(SimpleNamespace(category='daily')), TaskCategory.DAILY)
+        with self.assertRaises(ValueError):
+            get_plugin_category(SimpleNamespace(category='unknown'))
 
     def test_registry_fails_fast_on_unknown_plugin(self) -> None:
         with self.assertRaises(KeyError):

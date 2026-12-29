@@ -124,9 +124,9 @@ class TourTests(TestCase):
 
     def test_dry_run(self):
         for frame in (DUE, CONFIRM):
-            self.assertEqual(self.play(frame).status, S.SKIPPED)
+            self.assertEqual(self.play(frame, dry_run=True).status, S.SKIPPED)
             self.assertFalse(self.taps)
-        self.assertEqual(self.play(*PATH, TEAM, CONFIRM).status, S.SKIPPED)
+        self.assertEqual(self.play(*PATH, TEAM, CONFIRM, dry_run=True).status, S.SKIPPED)
         self.assertEqual(len(self.taps), 5)
 
     @patch.object(Plugin, 'verified', False)
@@ -227,7 +227,7 @@ class TourTests(TestCase):
         self.assertIs(Plugin.recovery_mode, RecoveryMode.SESSION_REENTER)
         cfg = Plugin().default_settings()
         self.assertIs(cfg['enabled'], False)
-        self.assertIs(cfg['dry_run'], True)
+        self.assertIs(cfg['dry_run'], False)
         schema = {f['key']: f['type'] for f in Plugin().settings_schema()}
         self.assertEqual(schema, {k: 'select' if k == 'venue' else 'bool' for k in cfg})
         for raw in ({}, cfg | {'x': 1}, cfg | {'dry_run': 1}, cfg | {'venue': '东京'}):

@@ -128,7 +128,7 @@ class TestTrain(TestCase):
         if tp is not None:
             ledger.observe_tp(tp, now=now_local())
         self.engine, plugin = Replay(frames), TrainPlugin()
-        ctx = TaskContext('train', plugin.validate_settings(options), self.engine, Navigator(self.engine), ledger, root,
+        ctx = TaskContext('train', plugin.validate_settings({'dry_run': True} | options), self.engine, Navigator(self.engine), ledger, root,
                           allow_unverified=allow_unverified)
         return plugin.run(ctx)
 
@@ -150,7 +150,7 @@ class TestTrain(TestCase):
         self.assertEqual(legacy.pop('scenario'), 'island_11')
         self.assertEqual(len(legacy), 7)
         self.assertEqual(plugin.validate_settings(legacy), plugin.default_settings())
-        self.assertEqual((legacy['enabled'], legacy['dry_run'], legacy['tp_cost']), (False, True, 15))
+        self.assertEqual((legacy['enabled'], legacy['dry_run'], legacy['tp_cost']), (False, False, 15))
         bounds = {'daily_limit': (1, 20), 'confirm_grace_s': (5, 120)}
         for f in schema:
             key = f['key']
@@ -291,7 +291,7 @@ class TestTrain(TestCase):
                 self.assertEqual(len(self.engine.clicks), stage)
 
     def test_dry_run(self):
-        r = self.play(FINAL)
+        r = self.play(FINAL, enabled=True, dry_run=True)
         self.assertEqual((r.status, r.reason, r.spent_tp), (Status.SKIPPED, 'dry_run 拦截：到达扣 TP 确认前已停手', 0))
         self.assertEqual((r.payload['tp_after'], self.engine.clicks), (35, []))
 

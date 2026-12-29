@@ -23,6 +23,13 @@ class RiskLevel(StrEnum):
     FORBIDDEN = "forbidden"  # 宝石 / 抽卡等绝对禁止自动执行
 
 
+class TaskCategory(StrEnum):
+    BASE = 'base'
+    IDLE = 'idle'
+    DAILY = 'daily'
+    MONTHLY = 'monthly'
+
+
 class TaskTier(StrEnum):
     CORE_SAFE = 'core_safe'
     STANDARD = 'standard'
@@ -148,6 +155,13 @@ class TaskPlugin(Protocol):
 
 def is_home_baseline(plugin: Any) -> bool:
     return bool(getattr(plugin, 'is_baseline', False) is True)
+
+
+def get_plugin_category(plugin: Any) -> TaskCategory:
+    category = getattr(plugin, 'category', None)
+    if category is not None:
+        return TaskCategory(category)
+    return TaskCategory.BASE if plugin.risk_level == RiskLevel.READ_ONLY else TaskCategory.IDLE
 
 
 def get_plugin_tier(plugin: TaskPlugin) -> TaskTier:

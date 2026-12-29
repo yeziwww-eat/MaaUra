@@ -1,4 +1,4 @@
-from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskTier
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskTier
 from maaura.tasks.train.scenarios import VALID_SCENARIO_IDS, scenario_options
 from maaura.tasks.train.screens import SCREENS
 
@@ -14,14 +14,15 @@ OPENING = {
 
 class TrainPlugin:
     id, label = 'train', '育成（开局与结算）'
-    help_text = '支持全部 11 个固定剧本，latest 自动选择最新剧本（含后续新增）。默认演练拦截扣 TP，含结算、买技能与 340 上限防护。'
+    help_text = '支持全部 11 个固定剧本，latest 自动选择最新剧本（含后续新增）。演练模式拦截扣 TP，含结算、买技能与 340 上限防护。'
+    category = TaskCategory.IDLE
     tier = TaskTier.STANDARD
     recovery_mode = RecoveryMode.SESSION_REENTER
     verified = True
     risk_level = RiskLevel.FREE_ENERGY
 
     def default_settings(self):
-        return dict(enabled=False, dry_run=True, daily_limit=3, scenario='island_11', tp_cost=15,
+        return dict(enabled=False, dry_run=False, daily_limit=3, scenario='island_11', tp_cost=15,
                     inherit_mode='keep', support_deck=0, schedule_mode='auto_load',
                     buy_skills=True, hall_limit_policy='stop', confirm_grace_s=25)
 
@@ -48,7 +49,7 @@ class TrainPlugin:
     def settings_schema(self):
         return [
             dict(key='enabled', label='启用育成', type='bool'),
-            dict(key='dry_run', label='仅演练，不消耗 TP', type='bool'),
+            dict(key='dry_run', advanced=True, label='仅演练，不消耗 TP', type='bool'),
             dict(key='daily_limit', label='每日执行上限', type='int', min=1, max=20),
             dict(key='scenario', label='育成剧本', type='select', options=scenario_options(),
                  help='选择固定剧本，或自动选择最后一页的最新剧本'),
@@ -61,7 +62,7 @@ class TrainPlugin:
             dict(key='hall_limit_policy', label='殿堂已满时', type='select', options=[
                 dict(label='停手待人工处理', value='stop'), dict(label='跳过本次育成', value='skip'),
                 dict(label='永久转籍可见非编组最低分一张（不排除收藏）', value='auto')]),
-            dict(key='confirm_grace_s', label='确认后等待时间（秒）', type='int', min=5, max=120),
+            dict(key='confirm_grace_s', advanced=True, label='确认后等待时间（秒）', type='int', min=5, max=120),
         ]
 
     def screens(self):

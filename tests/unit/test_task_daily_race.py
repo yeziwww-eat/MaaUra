@@ -60,7 +60,7 @@ class DailyRaceTest(unittest.TestCase):
         nav = Navigator(engine, redline_specs=COMMON_REDLINE_SPECS, sleep_fn=advance, monotonic_fn=clock)
         self.tap_and_wait = Mock(wraps=nav.tap_and_wait)
         nav.tap_and_wait = self.tap_and_wait
-        ctx = TaskContext(plugin.id, plugin.default_settings() | settings, engine, nav, None, allow_unverified=manual)
+        ctx = TaskContext(plugin.id, plugin.default_settings() | {'dry_run': True} | settings, engine, nav, None, allow_unverified=manual)
         selector = patch('maaura.tasks.daily_race.runner.select_best_runner', return_value=SelectionOutcome(selected, None))
         with selector as self.select, patch.object(DailyRacePlugin, 'verified', verified), patch('maaura.tasks.daily_race.runner.now_local',
                                                              return_value=datetime(2026, 12, 26, 12)):
@@ -124,7 +124,7 @@ class DailyRaceTest(unittest.TestCase):
                 self.engine.fullscreen_ocr_fallback.assert_not_called()
 
     def test_dry_run(self):
-        result = self.play(verified=True, enabled=True)
+        result = self.play(verified=True, enabled=True, dry_run=True)
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(result.reason, 'dry_run 拦截：已核验每日免费票，参赛确认前停手')
         self.assertEqual(len(self.clicks), 7)
@@ -219,7 +219,7 @@ class DailyRaceTest(unittest.TestCase):
     def test_schema(self):
         plugin = DailyRacePlugin()
         raw = plugin.default_settings()
-        self.assertEqual(plugin.validate_settings(raw), dict(enabled=False, dry_run=True, event='moon', difficulty='extreme'))
+        self.assertEqual(plugin.validate_settings(raw), dict(enabled=False, dry_run=False, event='moon', difficulty='extreme'))
         self.assertEqual({f['key']: f['type'] for f in plugin.settings_schema()},
                          dict(enabled='bool', dry_run='bool', event='select', difficulty='select'))
         for bad in [None, {}, raw | dict(enabled=1), raw | dict(dry_run='false'), raw | dict(extra=True),

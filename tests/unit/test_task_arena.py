@@ -254,7 +254,7 @@ class ArenaTests(TestCase):
     def test_safe_defaults(self):
         defaults = self.plugin.default_settings()
         self.assertIs(defaults['enabled'], False)
-        self.assertIs(defaults['dry_run'], True)
+        self.assertIs(defaults['dry_run'], False)
         result = self.play(START + ROUND[:3], **defaults)
         self.assertEqual((result.status, result.spent_rp), (Status.SKIPPED, 0))
         self.assertNotIn((505, 905), self.taps)

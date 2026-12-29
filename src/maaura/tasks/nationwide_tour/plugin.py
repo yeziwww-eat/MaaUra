@@ -1,8 +1,9 @@
-from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskTier
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskTier
 from maaura.tasks.nationwide_tour import screens as s
 
 
 class NationwideTourPlugin:
+    category = TaskCategory.IDLE
     id, label = 'nationwide_tour', '全国巡演'
     help_text = '零消耗自动领取到期巡演并派发新巡演，按实际结束时刻精准等待；绝不使用 TP 缩短时间'
     verified, risk_level = True, RiskLevel.READ_ONLY
@@ -10,7 +11,7 @@ class NationwideTourPlugin:
     recovery_mode = RecoveryMode.SESSION_REENTER
 
     def default_settings(self):
-        return dict(enabled=False, dry_run=True, venue='auto', auto_claim=True, auto_start=True)
+        return dict(enabled=False, dry_run=False, venue='auto', auto_claim=True, auto_start=True)
 
     def validate_settings(self, raw):
         defaults = self.default_settings()
@@ -26,7 +27,7 @@ class NationwideTourPlugin:
 
     def settings_schema(self):
         flags = dict(enabled='启用', dry_run='开始或领取前停手', auto_claim='领取奖励', auto_start='派发巡演')
-        return [dict(key=k, type='bool', label=v) for k, v in flags.items()] + [
+        return [dict(key=k, type='bool', label=v, advanced=k == 'dry_run') for k, v in flags.items()] + [
             dict(key='venue', type='select', label='场地', options=[
                 dict(value=v, label='自动' if v == 'auto' else v) for v in ('auto', *s.VENUES)])]
 

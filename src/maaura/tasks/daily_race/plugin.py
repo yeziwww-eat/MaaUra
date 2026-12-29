@@ -1,4 +1,4 @@
-from maaura.tasks._base import RecoveryMode, TaskTier, RiskLevel, ScheduleDecision
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskTier
 from maaura.tasks.daily_race.screens import SCREENS
 
 
@@ -15,16 +15,17 @@ class DailyRacePlugin:
     label = '每日竞赛'
     help_text = '仅使用免费每日竞赛券（自动批量挑战，绝不花宝石买票，遇到限时特卖自动取消）'
     verified = True
+    category = TaskCategory.DAILY
     tier = TaskTier.STANDARD
     recovery_mode = RecoveryMode.SESSION_REENTER
     risk_level = RiskLevel.FREE_ENERGY
 
     def default_settings(self):
-        return dict(enabled=False, dry_run=True, event='moon', difficulty='extreme')
+        return dict(enabled=False, dry_run=False, event='moon', difficulty='extreme')
 
     def settings_schema(self):
         return [dict(key='enabled', label='启用', type='bool'),
-                dict(key='dry_run', label='仅核验免费票', type='bool'),
+                dict(key='dry_run', advanced=True, label='仅核验免费票', type='bool'),
                 dict(key='event', label='赛事', type='select', options=[
                     dict(value='moon', label='月光'), dict(value='jupiter', label='木星')]),
                 dict(key='difficulty', label='难度', type='select', options=[

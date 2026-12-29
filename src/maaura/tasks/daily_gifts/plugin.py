@@ -1,9 +1,10 @@
-from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskPlugin, TaskTier
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskPlugin, TaskTier
 from maaura.tasks.daily_gifts.runner import run_daily_gifts
 from maaura.tasks.daily_gifts.screens import MISSION_TABS, SCREENS
 
 
 class DailyGiftsPlugin(TaskPlugin):
+    category = TaskCategory.BASE
     id = 'daily_gifts'
     label = '领礼物与任务奖励'
     help_text = '零消耗：在主页面一键领取礼物箱与任务奖励'

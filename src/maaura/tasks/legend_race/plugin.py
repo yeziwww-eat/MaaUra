@@ -1,8 +1,9 @@
-from maaura.tasks._base import RecoveryMode, TaskTier, RiskLevel, ScheduleDecision, TaskPlugin
+from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskPlugin, TaskTier
 from maaura.tasks.legend_race.screens import SCREENS
 
 
 class LegendRacePlugin(TaskPlugin):
+    category = TaskCategory.DAILY
     id = 'legend_race'
     label = '每日传奇竞赛'
     help_text = '仅使用免费每日传奇竞赛券，支持优先首个或按名称定向挑战'
@@ -32,11 +33,11 @@ class LegendRacePlugin(TaskPlugin):
 
     def settings_schema(self):
         return [dict(key='enabled', type='bool', label='启用', help=self.help_text),
-                dict(key='dry_run', type='bool', label='演练', help='出赛确认前停手'),
+                dict(key='dry_run', advanced=True, type='bool', label='演练', help='出赛确认前停手'),
                 dict(key='mode', type='select', label='挑战模式', help='仅查找当前可见列表', options=[
                     dict(value='first_new', label='优先未首通'), dict(value='target_name', label='指定名称')]),
                 dict(key='target_name', type='str', label='目标名称', help='指定名称时须精确匹配'),
-                {'key': 'failed_skip', 'type': 'str', 'label': '败北自动跳过清单（清空即可立即重试）', 'help': '英文逗号分隔'},
+                {'key': 'failed_skip', 'type': 'str', 'advanced': True, 'label': '败北自动跳过清单（清空即可立即重试）', 'help': '英文逗号分隔'},
                 {'key': 'retry_skipped_on_cycle', 'type': 'bool', 'label': '轮换结束后重试', 'help': '清空跳过清单'}]
 
     def screens(self):

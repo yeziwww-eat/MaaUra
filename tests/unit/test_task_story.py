@@ -95,6 +95,7 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(self.taps, [(652, 1224), (651, 823), (360, 832)])
 
     def test_dry_run(self):
+        self.cfg.update(enabled=True, dry_run=True)
         result = self.replay((s.STORY_CATEGORIES, ''), (s.MAIN_PARTS, ''), (s.MAIN_CHAPTERS, ''), LIST, PLAY)
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(result.reason, 'dry_run 拦截：已核验免费未读话数，开播前停手')
@@ -102,12 +103,13 @@ class StoryTests(unittest.TestCase):
 
     @patch('maaura.tasks.story.runner.monotonic', side_effect=[0, 0, 0, 10, 18])
     def test_title_and_slow_play(self, timer):
+        self.cfg.update(enabled=True, dry_run=True)
         result = self.replay((s.EPISODES_LIST, 'NEW 第二話'), (None, ''), PLAY)
         self.assertIn('dry_run', result.reason)
         self.assertEqual(self.taps, [(280, 445), (175, 834)])
 
     def test_character(self):
-        self.cfg.update(category='character')
+        self.cfg.update(category='character', dry_run=True)
         self.engine.ocr_roi_text.return_value = '賽馬娘故事'
         result = self.replay((s.STORY_CATEGORIES, ''), (None, 'NEW'), (s.CHARACTER_LIST, 'NEW'), PLAY)
         self.assertEqual(result.status, Status.SKIPPED)
@@ -122,6 +124,7 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(self.taps, [(360, 589), (518, 834), (646, 1224), (651, 823), (360, 832)])
 
     def test_locked_or_read(self):
+        self.cfg['dry_run'] = True
         for text in ('鎖定', '已讀', '灰 NEW', 'NEW 第二話 鎖定'):
             result = self.replay((s.EPISODES_LIST, text))
             self.assertEqual(result.status, Status.SKIPPED)
@@ -174,6 +177,7 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(self.taps, [(360, 436)]*6)
 
     def test_start_timeout(self):
+        self.cfg['dry_run'] = True
         with patch('maaura.tasks.story.runner.monotonic', side_effect=[0, 0, 16]):
             result = self.replay((None, ''))
         self.assertEqual((result.status, result.reason), (Status.RECOVERABLE, '等待剧情 start 超时'))
@@ -287,7 +291,7 @@ class StoryTests(unittest.TestCase):
         self.assertEqual([f['type'] for f in fields.values()], ['bool', 'bool', 'select', 'int', 'bool'])
         self.assertEqual([o['value'] for o in fields['category']['options']], ['main', 'character'])
         self.assertEqual((fields['max_episodes']['min'], fields['max_episodes']['max']), (1, 10))
-        self.assertEqual(self.cfg, dict(enabled=False, dry_run=True, category='main', max_episodes=3, mute_voice=True))
+        self.assertEqual(self.cfg, dict(enabled=False, dry_run=False, category='main', max_episodes=3, mute_voice=True))
         self.assertEqual(self.plugin.validate_settings(self.cfg), self.cfg)
         for k, v in [('enabled', 1), ('dry_run', 'false'), ('mute_voice', None), ('category', 'bad'),
                      ('max_episodes', True), ('max_episodes', 0), ('max_episodes', 11), ('extra', 1)]:
