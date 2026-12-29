@@ -3,6 +3,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any, Callable
 
+from maaura.core.clock import now_local
 from maaura.runtime.ledger import ResourceLedger
 from maaura.runtime.recovery import TaskCancelledError
 from maaura.tasks._base import TaskResult, TaskStatus
@@ -19,6 +20,7 @@ class TaskContext:
     cancel_event: Event | None = None
     log_sink: Callable[[str], None] | None = None
     allow_unverified: bool = False
+    event_sink: Callable[[dict[str, Any]], None] | None = None
 
     @property
     def package_name(self) -> str:
@@ -31,7 +33,12 @@ class TaskContext:
         if self.is_cancelled():
             raise TaskCancelledError(self.task_id)
 
-    def log(self, message: str) -> None:
+    def log(self, message: str, *, level: str = 'INFO', kind: str | None = None) -> None:
+        if kind is None and message.startswith('[perf]'):
+            kind, level = 'dev', 'DEBUG'
+        if self.event_sink is not None:
+            self.event_sink(dict(ts=now_local().isoformat(), level=level, kind='user' if kind is None else kind,
+                                 task_id=self.task_id, message=message))
         if self.log_sink is not None:
             self.log_sink(message)
 

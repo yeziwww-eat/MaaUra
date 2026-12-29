@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from typing import NamedTuple
 from maaura.core.clock import game_day_key, next_game_day_reset
 from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
-from maaura.tasks._base import RiskLevel, TaskPlugin, TaskResult, TaskStatus, TaskTier, get_plugin_tier
+from maaura.tasks._base import RiskLevel, TaskPlugin, TaskResult, TaskStatus
 
 PAUSED = (TaskStatus.BLOCKED_REDLINE, TaskStatus.NEEDS_REVIEW, TaskStatus.APP_UPDATE_REQUIRED)
 MAINTENANCE_INITIAL_BACKOFF_S = 300
@@ -46,21 +46,7 @@ def clear_maintenance(config: SchedulerConfig) -> None:
     config.wake_at = config.maintenance_next_probe = config.maintenance_since = None
 
 
-HARD_RECOVERY_WINDOW_S = 1800
-HARD_RECOVERY_MAX_GLOBAL = 3
 HARD_RECOVERY_MAX_PER_TASK = 3
-
-
-def prune_recovery_timestamps(timestamps, now, window_s=HARD_RECOVERY_WINDOW_S) -> list[datetime]:
-    return [t for t in timestamps if 0 <= now.timestamp() - t.timestamp() < window_s]
-
-
-def record_hard_recovery(config, now, reason) -> bool:
-    config.recovery_timestamps = [*prune_recovery_timestamps(config.recovery_timestamps, now), now]
-    if len(config.recovery_timestamps) < HARD_RECOVERY_MAX_GLOBAL:
-        return False
-    config.degraded, config.degraded_reason = True, f'30 分钟内大回退达到 {HARD_RECOVERY_MAX_GLOBAL} 次：{reason}'
-    return True
 
 class SchedulePick(NamedTuple):
     plugin_id: str | None = None
@@ -79,8 +65,6 @@ def pick_next_due_task(plugins, config: SchedulerConfig, now: datetime) -> Sched
         return SchedulePick(wake_at=config.maintenance_next_probe, reason='官服维护等待中')
     best = SchedulePick()
     for p in plugins:
-        if config.degraded and get_plugin_tier(p) != TaskTier.CORE_SAFE:
-            continue
         reason = refusal(p)
         if reason:
             if not best.plugin_id:

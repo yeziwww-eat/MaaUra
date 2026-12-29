@@ -11,6 +11,7 @@ from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationE
 
 
 class DummyPlugin:
+    label = '测试任务'
     id, verified, risk_level = 'dummy', True, RiskLevel.READ_ONLY
 
     def default_settings(self):
@@ -58,6 +59,76 @@ class SchedulerContract(TestCase):
             with self.assertRaisesRegex(ValueError, field):
                 self.store.load()
 
+    def test_idle_and_legacy(self):
+        from maaura.core.clock import now_local
+        write_json_atomic(self.store.path, dict(degraded=True, degraded_reason='旧', recovery_timestamps=['bad']))
+        cfg = self.store.load()
+        self.assertEqual(cfg.idle_action, 'stay_home')
+        self.assertFalse(hasattr(cfg, 'degraded'))
+        cfg.idle_action = 'bad'
+        with self.assertRaisesRegex(ValueError, 'idle_action'):
+            self.store.save(cfg)
+        cfg.enabled, cfg.idle_action, cfg.daily_reset_restart = True, 'close_game', False
+        at = now_local().replace(microsecond=0)
+        wake = at + timedelta(minutes=5)
+        cfg.task_states['dummy'].next_run = wake
+        self.store.save(cfg)
+        engine = self.ctx.engine
+        def stop():
+            self.assertEqual(read_lease_info(runtime_root=self.store.runtime_root).task_id, 'idle_close')
+        engine.stop_app.side_effect = stop
+        self.runner.tick_once(at)
+        self.runner.tick_once(at)
+        engine.stop_app.assert_called_once()
+        self.ctx.return_value = TaskResult(S.SUCCESS)
+        self.assertEqual(self.runner.tick_once(wake).status, S.SUCCESS)
+        engine.start_app.assert_called_once()
+        self.runner.tick_once(wake)
+        self.assertEqual(engine.stop_app.call_count, 2)
+
+    def test_idle_guards_and_retry(self):
+        from maaura.core.clock import now_local
+        self.cfg.daily_reset_restart = False
+        self.cfg.idle_action = 'close_game'
+        self.cfg.tasks['dummy']['enabled'] = False
+        self.store.save(self.cfg)
+        at = now_local()
+        self.runner.tick_once(at)
+        self.cfg.tasks['dummy']['enabled'] = True
+        self.cfg.task_states['dummy'].next_run = at + timedelta(hours=1)
+        for enabled, action in [(False, 'close_game'), (True, 'stay_home')]:
+            self.cfg.enabled, self.cfg.idle_action = enabled, action
+            self.store.save(self.cfg)
+            self.runner.tick_once(at)
+        self.ctx.engine.stop_app.assert_not_called()
+        self.cfg.idle_action = 'close_game'
+        self.store.save(self.cfg)
+        logs = []
+        self.runner.on_event = lambda k, v: logs.append(v) if k == 'log' else None
+        self.ctx.engine.stop_app.side_effect = [OSError('设备离线'), None]
+        for _ in range(3):
+            self.runner.tick_once(at)
+        self.assertEqual([e['level'] for e in logs], ['WARNING', 'INFO'])
+        self.assertIn('队列空闲，已关闭游戏省电，下次唤醒', logs[-1]['message'])
+        self.assertEqual(self.ctx.engine.stop_app.call_count, 2)
+
+    def test_log_channels(self):
+        from maaura.runtime.context import TaskContext
+        logs, legacy = [], []
+        self.runner.on_event = lambda k, v: logs.append(v) if k == 'log' else None
+        self.ctx = TaskContext('dummy', {}, Mock(), None, self.ledger, log_sink=legacy.append)
+        def run(ctx):
+            ctx.log('[perf] mock')
+            ctx.log('处理中')
+            return TaskResult(S.SUCCESS, spent_tp=15, payload={'score': 14335, 'fans': 489432})
+        self.p.run = run
+        self.runner.tick_once(datetime.fromisoformat('2026-01-02T13:00:00+08:00'))
+        self.assertEqual(legacy, ['[perf] mock', '处理中'])
+        self.assertEqual([(e['kind'], e['level']) for e in logs],
+                         [('user', 'INFO'), ('dev', 'DEBUG'), ('user', 'INFO'), ('user', 'INFO')])
+        self.assertEqual(logs[0]['message'], '开始执行：测试任务')
+        self.assertEqual(logs[-1]['message'], '测试任务 完成，消耗 15 TP · 评分 14,335 · 粉丝 +489,432，下次 01-03 05:00')
+
     def test_gates(self):
         self.p.verified = False
         self.assertIsNone(self.runner.tick_once())
@@ -96,9 +167,12 @@ class SchedulerContract(TestCase):
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda _: self.runner.tick_once(), range(2), timeout=5))
         self.assertCountEqual([r.status if r else None for r in results], [S.BLOCKED_REDLINE, None])
+        self.assertFalse(self.store.load().enabled)
+        self.assertEqual(self.store.load().alerts[0]['level'], 'error')
         self.ctx.side_effect = None
         self.ctx.return_value = TaskResult(S.SUCCESS, spent_tp=1)
         self.assertEqual(self.runner.run_task_now('dummy').status, S.SUCCESS)
         self.assertEqual(self.ledger.record_spend.call_args.kwargs['spent_tp'], 1)
-        self.assertEqual(self.events, ['started', 'finished'] * 2)
+        self.assertFalse(self.store.load().alerts)
+        self.assertEqual(self.events, ['started', 'log', 'error', 'log', 'finished', 'started', 'log', 'log', 'finished'])
         self.assertEqual([r.status for r in self.runs], ['blocked_redline', 'success'])

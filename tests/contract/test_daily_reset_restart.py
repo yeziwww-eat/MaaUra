@@ -40,8 +40,8 @@ class DailyResetContract(TestCase):
 
     def clean_state(self):
         cfg = self.store.load()
-        self.assertFalse(cfg.degraded)
-        self.assertEqual(cfg.recovery_timestamps, [])
+        self.assertFalse(hasattr(cfg, 'degraded'))
+        self.assertFalse(hasattr(cfg, 'recovery_timestamps'))
         for state in cfg.task_states.values():
             self.assertEqual(state.consecutive_failures, 0)
         self.assertIsNone(self.runner.current_task_id)
@@ -83,7 +83,8 @@ class DailyResetContract(TestCase):
         cfg = self.clean_state()
         self.assertEqual(cfg.last_daily_restart_day, NEW)
         self.assertIsNone(cfg.wake_at)
-        self.event.assert_called_once_with('daily_reset_completed', {'day': NEW})
+        self.assertEqual([c.args[0] for c in self.event.call_args_list], ['log', 'log', 'daily_reset_completed'])
+        self.event.assert_called_with('daily_reset_completed', {'day': NEW})
         self.runner.tick_once(RESUME)
         self.plugin.run.assert_called_once()
         self.recover.assert_called_once()
@@ -116,7 +117,8 @@ class DailyResetContract(TestCase):
             for i in range(3):
                 self.runner.tick_once(RESUME + timedelta(seconds=i * 30))
                 self.assertEqual(self.clean_state().last_daily_restart_day, OLD if i < 2 else NEW)
-        self.event.assert_not_called()
+        self.assertEqual([(c.args[0], c.args[1]['level']) for c in self.event.call_args_list],
+                         [('log', 'INFO'), ('log', 'WARNING')] * 3)
         self.plugin.run.assert_not_called()
         self.runner.tick_once(RESUME + timedelta(seconds=61))
         self.plugin.run.assert_called_once()

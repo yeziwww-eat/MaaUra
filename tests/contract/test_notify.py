@@ -84,7 +84,9 @@ class NotifyContract(TestCase):
         dispatch = NotificationDispatcher(self.store, desktop_sender=desktop, http_post=post)
         self.store.update(dict(self.credentials, webhook_enabled=True))
         self.assertFalse(dispatch.notify('started', {}))
-        for kind, data, category in [('finished', {'status': S.BLOCKED_REDLINE}, 'redline'),
+        self.assertFalse(dispatch.notify('log', {'level': 'ERROR'}))
+        for kind, data, category in [('finished', {'status': S.NEEDS_REVIEW}, 'degraded'),
+                                     ('finished', {'status': S.BLOCKED_REDLINE}, 'redline'),
                                      ('degraded', {}, 'degraded'), ('maintenance', {}, 'maintenance'),
                                      ('maintenance_cleared', {}, 'maintenance'), ('warning', {}, 'race_degrade'),
                                      ('error', {}, 'race_degrade'), ('finished', {'status': S.WAITING}, 'key_finished'),

@@ -31,9 +31,7 @@ class SchedulerConfig:
     tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
     task_states: dict[str, TaskRuntimeState] = field(default_factory=dict)
     orphaned: dict[str, Any] = field(default_factory=dict)
-    degraded: bool = False
-    degraded_reason: str = ''
-    recovery_timestamps: list[datetime] = field(default_factory=list)
+    idle_action: str = 'stay_home'
     alerts: list[dict[str, Any]] = field(default_factory=list)
     close_action: str = 'exit'
     confirm_on_exit: bool = True

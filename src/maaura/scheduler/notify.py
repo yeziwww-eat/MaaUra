@@ -128,14 +128,11 @@ def classify_notification(kind: str, payload: dict):
             return 'key_finished', 'info', '任务完成' if kind == 'success' else '任务等待中', body
         if kind == 'maintenance':
             return None
-    if kind == 'blocked_redline' or (kind == 'error' and task == 'maintenance' and '应用商店' not in message):
+    if kind == 'blocked_redline' or (kind == 'error' and message.startswith('触发红线保护')):
         return 'redline', 'error', '安全红线拦停', body
-    if kind == 'degraded':
-        return 'degraded', 'error', '30 分钟内恢复过多，调度降级', body
+    if kind in ('needs_review', 'failed', 'degraded') or (kind == 'error' and ' 已暂停：' in message):
+        return 'degraded', 'error', '任务已暂停，请检查', body
     if kind == 'error' and '应用商店更新客户端' in message:
-        # 普通任务随后会发布完成事件；只有维护探针没有完成事件。
-        if task != 'maintenance':
-            return None
         kind = 'app_update_required'
     if kind == 'app_update_required':
         return 'app_update', 'error', '客户端必须更新', body

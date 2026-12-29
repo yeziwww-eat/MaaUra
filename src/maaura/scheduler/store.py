@@ -12,6 +12,8 @@ _CONFIG_DATES = ('wake_at', 'maintenance_next_probe', 'maintenance_since')
 
 
 def _validate_config(cfg):
+    if cfg.idle_action not in ('stay_home', 'close_game'):
+        raise ValueError(f'idle_action={cfg.idle_action!r} 应为 stay_home 或 close_game')
     for name, default in asdict(SchedulerConfig()).items():
         value = getattr(cfg, name)
         if default is not None and type(value) is not type(default):
@@ -49,6 +51,8 @@ class SchedulerStore:
             raw, backup = {}, False
         if not isinstance(raw, dict):
             raise ValueError(f'scheduler={raw!r} 应为对象')
+        for legacy in ('degraded', 'degraded_reason', 'recovery_timestamps'):
+            raw.pop(legacy, None)
         archive = raw.pop('_orphaned', {})
         cfg = SchedulerConfig(**_dates(raw, parse_iso, *_CONFIG_DATES), orphaned=archive)
         _validate_config(cfg)
@@ -56,7 +60,6 @@ class SchedulerStore:
             raise ValueError(f'close_action={cfg.close_action!r} 应为 exit 或 tray')
         if cfg.schema_version != 1 or not 1 <= cfg.poll_interval_s <= 86400:
             raise ValueError(f'{cfg.schema_version=} 应为1，{cfg.poll_interval_s=} 应在1..86400')
-        cfg.recovery_timestamps = [parse_iso(t) for t in cfg.recovery_timestamps]
         for alert in cfg.alerts:
             fields = ('id', 'task_id', 'level', 'message', 'created_at')
             if not isinstance(alert, dict) or not all(isinstance(alert.get(k), str) for k in fields):
@@ -84,7 +87,6 @@ class SchedulerStore:
     def save(self, config: SchedulerConfig, *, keep_backup=True):
         _validate_config(config)
         raw = _dates(asdict(config), format_iso, *_CONFIG_DATES)
-        raw['recovery_timestamps'] = [format_iso(t) for t in config.recovery_timestamps]
         raw['_orphaned'] = raw.pop('orphaned')
         for state in raw['task_states'].values():
             _dates(state, format_iso, 'next_run', 'last_run')

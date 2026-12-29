@@ -70,7 +70,8 @@ class MaintenanceContract(TestCase):
             state = cfg.task_states[self.plugin.id]
             self.assertEqual((state.consecutive_failures, state.daily_runs, state.last_status), (0, 0, None))
             self.assertEqual(state.next_run, self.at)
-            self.assertEqual((cfg.recovery_timestamps, cfg.degraded), ([], False))
+            self.assertEqual(cfg.alerts, [])
+            self.assertEqual(self.events.count('log'), attempt + 1)
             with patch('maaura.scheduler.runner.DeviceLease') as lease:
                 self.runner.tick_once(at - timedelta(microseconds=1))
                 lease.assert_not_called()
@@ -83,11 +84,12 @@ class MaintenanceContract(TestCase):
         self.plugin.recovery_mode = RecoveryMode.SESSION_REENTER
         self.plugin.run.return_value = TaskResult(S.RECOVERABLE)
         self.recover.return_value = RecoveryOutcome(False, '官服维护中', status=S.MAINTENANCE)
-        with patch('maaura.scheduler.runner.record_hard_recovery') as record:
-            self.assertEqual(self.runner.tick_once(self.at).status, S.MAINTENANCE)
-            record.assert_not_called()
+        self.assertEqual(self.runner.tick_once(self.at).status, S.MAINTENANCE)
         self.recover.assert_called_once()
-        self.assertEqual(self.store.load().recovery_timestamps, [])
+        cfg = self.store.load()
+        self.assertTrue(cfg.maintenance_mode and cfg.enabled)
+        self.assertEqual(cfg.task_states[self.plugin.id].consecutive_failures, 0)
+        self.assertEqual(cfg.alerts, [])
 
     def test_external_and_manual_probe(self):
         self.assertIsInstance(self.external, ServerStatusProbe)

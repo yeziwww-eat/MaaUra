@@ -46,7 +46,8 @@ class RecoveryContract(TestCase):
     def check_first_business(self, *, start, at_home):
         cfg = self.store.load()
         cfg.tasks[self.safe.id]['enabled'] = False
-        cfg.degraded = not start
+        if not start:
+            cfg.task_states[self.p.id].last_status = S.NEEDS_REVIEW
         self.store.save(cfg)
         order, done = [], Event()
         self.engine.match.return_value = COMMON_HOME if at_home else None
@@ -68,7 +69,7 @@ class RecoveryContract(TestCase):
                 self.runner.stop(timeout_s=5)
             self.assertFalse(self.runner.is_running)
         else:
-            self.runner.clear_degraded()
+            self.runner.reset_task_on_enable(self.p.id)
             self.assertEqual(self.runner.run_task_now(self.p.id).status, S.SUCCESS)
         self.assertEqual(order, [self.p.id] if at_home else [self.safe.id, self.p.id])
         self.assertEqual(self.engine.match.call_count, 1 if at_home else 2)
@@ -83,7 +84,7 @@ class RecoveryContract(TestCase):
     def test_start_at_home_skips_baseline(self):
         self.check_first_business(start=True, at_home=True)
 
-    def test_clear_degraded_recovers_before_first_business(self):
+    def test_reenable_recovers_before_first_business(self):
         self.check_first_business(start=False, at_home=False)
 
     def test_cross_task_success_resets_to_home_before_next_plugin(self):
@@ -120,7 +121,7 @@ class RecoveryContract(TestCase):
                     self.assertEqual(match.args[1], (COMMON_HOME,))
                 self.engine.fullscreen_ocr_fallback.assert_not_called()
                 self.recover.assert_not_called()
-                self.assertFalse(store.load().recovery_timestamps)
+                self.assertFalse(hasattr(store.load(), 'recovery_timestamps'))
 
     def test_only_home_declares_baseline_in_registry(self):
         flags = {p.id: is_home_baseline(p) for p in list_plugins()}
@@ -177,7 +178,7 @@ class RecoveryContract(TestCase):
         self.safe.run.assert_called_once()
         self.assertEqual(self.engine.capture.call_count, 2)
         cfg = self.store.load()
-        self.assertFalse(cfg.recovery_timestamps)
+        self.assertFalse(hasattr(cfg, 'recovery_timestamps'))
         self.assertEqual(cfg.task_states[self.safe.id].consecutive_failures, 0)
 
     def test_isolation_already_at_home(self):
@@ -290,28 +291,39 @@ class RecoveryContract(TestCase):
     def test_independent_limit(self):
         self.p.run.side_effect = JobTimeoutError('timeout')
         self.recover.return_value = HardRecoveryResult(False, 'timeout')
-        times = [self.now + timedelta(minutes=i * 31) for i in range(5)]
-        with patch('maaura.scheduler.runner.now_local', side_effect=times):
-            self.assertEqual(self.runner.run_task_now(self.p.id).status, S.NEEDS_REVIEW)
+        self.assertEqual(self.runner.run_task_now(self.p.id).status, S.NEEDS_REVIEW)
         self.assertEqual(self.recover.call_count, 3)
-        self.assertFalse(self.store.load().degraded)
+        self.assertTrue(self.store.load().enabled)
         self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
 
     def test_breaker(self):
-        self.p.run.return_value = TaskResult(S.RECOVERABLE)
+        from maaura.core.paths import runtime_paths
+        self.safe.tier = TaskTier.STANDARD
+        cfg = self.store.load()
+        cfg.notify_enabled = True
+        self.store.save(cfg)
+        dump = runtime_paths(self.store.runtime_root).tmp / 'dumps' / 'fresh'
+        def fail(ctx):
+            dump.mkdir(parents=True, exist_ok=True)
+            return TaskResult(S.RECOVERABLE, '网络异常')
+        self.p.run.side_effect = fail
         self.recover.return_value = HardRecoveryResult(True, 'ok')
+        logs = []
+        self.runner.on_event = lambda k, v: logs.append(v) if k == 'log' else None
+        self.runner.notifier = Mock()
         self.assertEqual(self.runner.tick_once().status, S.NEEDS_REVIEW)
         cfg = SchedulerStore([self.p, self.safe], runtime_root=self.store.runtime_root).load()
-        self.assertTrue(cfg.degraded)
-        self.assertEqual((len(cfg.recovery_timestamps), self.recover.call_count, cfg.alerts[0]['level']), (3, 2, 'degraded'))
+        self.assertTrue(cfg.enabled)
+        self.assertEqual((self.p.run.call_count, self.recover.call_count, cfg.alerts[0]['level']), (4, 3, 'error'))
+        self.assertEqual([e['level'] for e in logs], ['INFO', 'WARNING', 'WARNING', 'WARNING', 'ERROR'])
+        self.assertIn('网络异常', logs[-1]['message'])
+        self.assertIn(str(dump), logs[-1]['message'])
+        self.runner.notifier.assert_called_once_with('error', cfg.alerts[0])
+        self.assertEqual(pick_next_due_task([self.p, self.safe], cfg, self.now).plugin_id, 'probe')
+        self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
         self.runner.reset_task(self.p.id)
         self.assertFalse(self.store.load().alerts)
-        self.assertEqual(pick_next_due_task([self.p, self.safe], self.store.load(), self.now).plugin_id, 'probe')
-        self.runner.tick_once()
-        self.assertIn('degraded_cleared', self.events)
-        self.assertFalse(self.store.load().degraded)
-        self.runner.clear_degraded()
-        self.assertFalse(self.store.load().recovery_timestamps)
+        self.assertEqual(pick_next_due_task([self.p, self.safe], self.store.load(), self.now).plugin_id, self.p.id)
 
     def test_result_settings_and_alert(self):
         def validate(raw):
@@ -330,7 +342,9 @@ class RecoveryContract(TestCase):
         event = saved['alerts'][0]
         self.assertEqual((event['task_id'], event['level'], event['message']), (self.p.id, 'warning', alert['message']))
         warnings = [c.args for c in self.runner.on_event.call_args_list if c.args[0] == 'warning']
-        self.assertEqual(warnings, [('warning', event)])
+        self.assertEqual(len(warnings), 2)
+        self.assertNotEqual(warnings[0][1]['id'], event['id'])
+        self.assertEqual(warnings[-1], ('warning', event))
 
     def test_guards(self):
         self.p.run.return_value = TaskResult(S.BLOCKED_REDLINE)
