@@ -56,12 +56,23 @@ class TaskStatus(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class ColorPoint:
+    x: int
+    y: int
+    rgb: tuple[int, int, int]
+    tolerance: int = 20
+
+
+@dataclass(frozen=True, slots=True)
 class ScreenAnchor:
     """单个局部 ROI 模板锚点（L1 识别主力）。"""
 
     template: str  # 相对于 assets/templates/ 的路径，例如 "common/gacha_banner.png"
     roi: tuple[int, int, int, int]  # (x, y, w, h) 基于 720x1280 竖屏坐标
     threshold: float = 0.90
+    alternates: tuple[str, ...] = ()
+    color_tolerance: float | None = None
+    offset: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +84,7 @@ class ScreenSpec:
     alternatives: tuple[ScreenAnchor, ...] = ()
     is_redline: bool = False
     note: str = ""
+    color_points: tuple[ColorPoint, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,12 +1,13 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
 
-from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.tasks._base import ColorPoint, ScreenAnchor, ScreenSpec
 from maaura.vision import matcher as m
 
 
@@ -101,6 +102,91 @@ class MatcherTests(unittest.TestCase):
                 self.assertEqual(opened.call_count, 1)
             with self.assertRaises(FileNotFoundError):
                 matcher.load_template('absent.png')
+
+    def test_alternate_skin_and_short_circuit(self):
+        self.matcher.register_template_array('inverse', -self.tpl)
+        frame = np.pad(self.tpl, ((2, 0), (4, 0)))
+        anchor = ScreenAnchor('inverse', (4, 2, 3, 2), alternates=('icon', 'missing.png'))
+        result = self.matcher.match_screen(frame, ScreenSpec('skin', (anchor,)))
+        self.assertEqual((result.screen_id, result.matched_roi), ('skin', anchor.roi))
+        self.assertAlmostEqual(result.score, 1)
+        frame[2, 4] += 30
+        difficult = replace(anchor, threshold=0.999, alternates=('icon',))
+        score, roi = self.matcher.match_anchor(frame, difficult)
+        self.assertEqual(roi, anchor.roi)
+        self.assertAlmostEqual(score, np.corrcoef(self.tpl.ravel(), frame[2:, 4:].ravel())[0, 1])
+
+    def test_color_veto_and_alternate(self):
+        dark = np.repeat(self.tpl[:, :, None], 3, axis=2).astype(np.uint8)
+        green = dark + np.array([0, 150, 30], dtype=np.uint8)
+        self.matcher.register_template_array('green', green)
+        self.matcher.register_template_array('dark', dark)
+        anchor = ScreenAnchor('green', self.hit.roi)
+        self.assertAlmostEqual(self.matcher.match_anchor(m.to_gray_f32(dark), anchor)[0], 1)
+        checked = replace(anchor, color_tolerance=0)
+        spec = ScreenSpec('button', (checked,))
+        self.assertAlmostEqual(self.matcher.match_screen(green, spec).score, 1)
+        self.assertIsNone(self.matcher.match_screen(dark, spec))
+        zero = replace(checked, threshold=0)
+        self.assertIsNone(self.matcher.match_screen(dark, ScreenSpec('zero', (zero,))))
+        alternate = replace(checked, alternates=('dark',))
+        self.assertAlmostEqual(self.matcher.match_screen(dark, ScreenSpec('alt', (alternate,))).score, 1)
+
+    def test_rgb_distance_at_peak_and_invalid_inputs(self):
+        image = np.stack((self.tpl, self.tpl + 10, self.tpl + 40), axis=2)
+        frame = np.pad(image, ((1, 0), (2, 0), (0, 0)))
+        gray = m.to_gray_f32(frame)
+        tpl, norm, _ = self.matcher.load_template('icon')
+        b, g, r = image.mean(axis=(0, 1), dtype=np.float64)
+        args = frame, gray, tpl, norm, (r + 3, g + 4, b)
+        score, x, y, dist = m.match_template_color(*args, color_tolerance=5)
+        self.assertAlmostEqual(score, 1)
+        self.assertEqual((x, y, dist), (2, 1, 5))
+        for invalid in (-1, float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                m.match_template_color(*args, color_tolerance=invalid)
+        anchor = replace(self.hit, color_tolerance=20)
+        for bgr in (None, gray, frame[:, :, :2], frame):
+            with self.assertRaises(ValueError):
+                self.matcher.match_anchor(gray, anchor, frame_bgr=bgr)
+
+    def test_offset_clips_all_edges(self):
+        frame = np.pad(self.tpl, ((6, 0), (6, 0)))
+        self.assertIsNone(self.matcher.match_screen(frame, ScreenSpec('fixed', (self.hit,))))
+        moved = replace(self.hit, offset=(10, 10))
+        result = self.matcher.match_screen(frame, ScreenSpec('moved', (moved,)))
+        self.assertEqual(result.matched_roi, (6, 6, 3, 2))
+        for offset in ((-1, 0), (0, -1)):
+            with self.assertRaises(ValueError):
+                self.matcher.match_anchor(frame, replace(self.hit, offset=offset))
+
+    def test_color_point_boundaries(self):
+        frame = np.array([[[5, 100, 240]]], dtype=np.uint8)
+        point = ColorPoint(0, 0, (220, 120, 25))
+        self.assertTrue(m.match_color_points(frame, [point]))
+        miss = replace(point, tolerance=19)
+        self.assertFalse(m.match_color_points(frame, [miss]))
+        for image, points in [(frame, []), (self.tpl, [point]), (frame[:, :, :2], [point])]:
+            with self.assertRaises(ValueError):
+                m.match_color_points(image, points)
+        for bad in (replace(point, x=-1), replace(point, y=1), replace(point, tolerance=-1)):
+            with self.assertRaises(ValueError):
+                m.match_color_points(frame, [miss, bad])
+
+    def test_points_only_and_combined(self):
+        frame = np.zeros((5, 6, 3), dtype=np.uint8)
+        frame[3, 5] = (5, 100, 240)
+        points = (ColorPoint(5, 3, (240, 100, 5), 0), ColorPoint(1, 4, (0, 0, 0)))
+        spec = ScreenSpec('points', (), color_points=points)
+        result = self.matcher.match_screen(frame, spec)
+        self.assertEqual((result.score, result.matched_roi), (1.0, (1, 3, 5, 2)))
+        both = replace(spec, anchors=(self.hit,))
+        self.assertIsNone(self.matcher.match_screen(frame, both))
+        frame[:2, :3] = self.tpl[:, :, None]
+        self.assertEqual(self.matcher.match_screen(frame, both).matched_roi, self.hit.roi)
+        frame[4, 1] = 255
+        self.assertIsNone(self.matcher.match_screen(frame, both))
+        self.assertIsNone(self.matcher.match_screen(frame, spec))
 
     def test_invalid_roi(self):
         for roi in [(-1, 0, 3, 2), (0, 0, 0, 1), (1, 0, 3, 2), (0, 1, 3, 2)]:

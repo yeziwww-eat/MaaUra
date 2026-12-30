@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from math import isfinite
 from pathlib import Path
 from time import perf_counter
 
@@ -10,7 +11,7 @@ from PIL import Image
 
 from maaura.core import paths
 from maaura.core.region import DEFAULT_REGION_ID, get_region, resolve_template_path
-from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.tasks._base import ColorPoint, ScreenAnchor, ScreenSpec
 
 ROI = tuple[int, int, int, int]
 Template = tuple[np.ndarray, float, tuple[int, int]]
@@ -63,6 +64,25 @@ def color_ratio_in_roi(frame: np.ndarray, roi: ROI,
     return np.count_nonzero(predicate(b, g, r)) / b.size
 
 
+def match_color_points(frame: np.ndarray, points: Sequence[ColorPoint]) -> bool:
+    if frame.ndim != 3 or frame.shape[2] != 3:
+        raise ValueError(f"frame.shape={frame.shape}，期望三通道 BGR")
+    if not points:
+        raise ValueError("points 不能为空")
+    height, width = frame.shape[:2]
+    matched = True
+    for p in points:
+        if not (0 <= p.x < width and 0 <= p.y < height):
+            raise ValueError(f"point={(p.x, p.y)}，期望位于 frame.shape={frame.shape} 内")
+        if not p.tolerance >= 0:
+            raise ValueError(f"tolerance={p.tolerance}，期望非负数")
+        b, g, r = map(int, frame[p.y, p.x])
+        tr, tg, tb = p.rgb
+        if max(abs(r - tr), abs(g - tg), abs(b - tb)) > p.tolerance:
+            matched = False
+    return matched
+
+
 def match_template_zncc(patch_gray: np.ndarray, tpl_zero_mean: np.ndarray,
                         tpl_norm: float) -> tuple[float, int, int]:
     h, w = tpl_zero_mean.shape
@@ -93,11 +113,27 @@ def match_template_zncc(patch_gray: np.ndarray, tpl_zero_mean: np.ndarray,
     return float(np.clip(scores[y, x], -1, 1)), int(x), int(y)
 
 
+def match_template_color(patch_bgr: np.ndarray, patch_gray: np.ndarray,
+                         tpl_zero_mean: np.ndarray, tpl_norm: float,
+                         tpl_mean_rgb: tuple[float, float, float], *,
+                         color_tolerance: float) -> tuple[float, int, int, float]:
+    """返回原始结构分和色距，由调用方同时判定两项阈值。"""
+    if not isfinite(color_tolerance) or color_tolerance < 0:
+        raise ValueError(f"color_tolerance={color_tolerance}，期望有限非负数")
+    if patch_bgr.shape != (*patch_gray.shape, 3):
+        raise ValueError(f"patch_bgr.shape={patch_bgr.shape}，期望 {(*patch_gray.shape, 3)}")
+    score, x, y = match_template_zncc(patch_gray, tpl_zero_mean, tpl_norm)
+    h, w = tpl_zero_mean.shape
+    rgb = patch_bgr[y:y+h, x:x+w].mean(axis=(0, 1), dtype=np.float64)[::-1]
+    return score, x, y, float(np.linalg.norm(rgb - tpl_mean_rgb))
+
+
 class TemplateMatcher:
     def __init__(self, templates_root: Path | None = None, *, region: str = DEFAULT_REGION_ID):
         self.region = get_region(region).id
         self.templates_root = paths.templates_dir() if templates_root is None else templates_root
         self._templates: dict[str, Template] = {}
+        self._mean_rgb: dict[str, tuple[float, float, float] | None] = {}
 
     def load_template(self, rel_path: str) -> Template:
         if rel_path not in self._templates:
@@ -114,20 +150,66 @@ class TemplateMatcher:
             raise ValueError(f"template={key!r}，期望非纯色模板")
         centered.flags.writeable = False
         self._templates[key] = centered, norm, gray.shape[::-1]
+        self._mean_rgb[key] = (tuple(image.mean(axis=(0, 1), dtype=np.float64)[::-1].tolist())
+                               if image.ndim == 3 else None)
 
-    def match_anchor(self, frame_gray: np.ndarray, anchor: ScreenAnchor) -> tuple[float, ROI]:
-        patch = _crop(frame_gray, anchor.roi)
-        tpl, norm, (w, h) = self.load_template(anchor.template)
-        score, x, y = match_template_zncc(patch, tpl, norm)
-        return score, (anchor.roi[0] + x, anchor.roi[1] + y, w, h)
+    def match_anchor(self, frame_gray: np.ndarray, anchor: ScreenAnchor, *,
+                     frame_bgr: np.ndarray | None = None) -> tuple[float, ROI]:
+        dx, dy = anchor.offset
+        if dx < 0 or dy < 0:
+            raise ValueError(f"offset={anchor.offset}，期望非负像素")
+        x, y, width, height = anchor.roi
+        if min(width, height) <= 0:
+            raise ValueError(f"roi={anchor.roi}，期望正尺寸")
+        left, top = max(0, x - dx), max(0, y - dy)
+        right = min(frame_gray.shape[1], x + width + dx)
+        bottom = min(frame_gray.shape[0], y + height + dy)
+        roi = left, top, right - left, bottom - top
+        patch = _crop(frame_gray, roi)
+        tolerance = anchor.color_tolerance
+        if tolerance is not None:
+            if frame_bgr is None or frame_bgr.shape != (*frame_gray.shape, 3):
+                raise ValueError(f"frame_bgr 期望与灰度帧对齐的三通道 BGR：{(*frame_gray.shape, 3)}")
+            color_patch = _crop(frame_bgr, roi)
+        best = None
+        for key in (anchor.template, *anchor.alternates):
+            tpl, norm, (w, h) = self.load_template(key)
+            if tolerance is None:
+                score, u, v = match_template_zncc(patch, tpl, norm)
+            else:
+                mean = self._mean_rgb[key]
+                if mean is None:
+                    raise ValueError(f"template={key!r}，颜色校验需要三通道 BGR 模板")
+                score, u, v, dist = match_template_color(
+                    color_patch, patch, tpl, norm, mean, color_tolerance=tolerance)
+                if not dist <= tolerance:
+                    continue
+            hit = score, (left + u, top + v, w, h)
+            if score >= anchor.threshold:
+                return hit
+            if best is None or score > best[0]:
+                best = hit
+        if best is not None:
+            return best
+        # 零阈值也不能放行被颜色否决的按钮。
+        return (0.0 if anchor.threshold > 0 else -float('inf')), roi
 
     def match_screen(self, frame: np.ndarray, spec: ScreenSpec, *,
                      frame_gray: np.ndarray | None = None) -> MatchResult | None:
         start = perf_counter()
+        if spec.color_points:
+            if not match_color_points(frame, spec.color_points):
+                return None
+            if not spec.anchors:
+                xs, ys = zip(*((p.x, p.y) for p in spec.color_points))
+                x, y = min(xs), min(ys)
+                roi = x, y, max(xs) - x + 1, max(ys) - y + 1
+                return MatchResult(spec.screen_id, 1.0, roi, (perf_counter() - start) * 1000, spec.is_redline)
         gray = to_gray_f32(frame) if frame_gray is None else frame_gray
+        bgr = frame if frame.ndim == 3 else None
         weakest = None
         for anchor in spec.anchors:
-            score, roi = self.match_anchor(gray, anchor)
+            score, roi = self.match_anchor(gray, anchor, frame_bgr=bgr)
             if not score >= anchor.threshold:
                 weakest = None
                 break
@@ -135,7 +217,7 @@ class TemplateMatcher:
                 weakest = score, roi
         if weakest is None:
             for anchor in spec.alternatives:
-                score, roi = self.match_anchor(gray, anchor)
+                score, roi = self.match_anchor(gray, anchor, frame_bgr=bgr)
                 if score >= anchor.threshold:
                     weakest = score, roi
                     break
@@ -145,7 +227,7 @@ class TemplateMatcher:
 
     def match_candidates(self, frame: np.ndarray, candidates: Sequence[ScreenSpec], *,
                          redline_specs: Sequence[ScreenSpec] = ()) -> MatchResult | None:
-        gray = to_gray_f32(frame)
+        gray = None
         # 普通页锚点可能透过弹窗仍可见，必须先排除所有红线。
         redlines = [*redline_specs, *(s for s in candidates if s.is_redline)]
         seen = set()
@@ -153,6 +235,8 @@ class TemplateMatcher:
             if spec.screen_id in seen:
                 continue
             seen.add(spec.screen_id)
+            if gray is None and (spec.anchors or not spec.color_points):
+                gray = to_gray_f32(frame)
             result = self.match_screen(frame, spec, frame_gray=gray)
             if result is not None:
                 return replace(result, is_redline=True) if spec in redlines else result
