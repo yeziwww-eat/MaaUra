@@ -666,13 +666,13 @@ def _resume(ctx, spec, frame, text, items, header, payload):
         return handle_limit(ctx, frame, items, payload)
     if spec is None and (result := _resume_settlement(ctx, frame, header, text)):
         return result
-    if ctx.settings['hall_limit_policy'] == 'auto' and '殿堂赛馬娘一覽' in header:
+    if ctx.settings['hall_limit_policy'] in ('auto', 'filter') and '殿堂赛馬娘一覽' in header:
         if ctx.settings['dry_run']:
             return handle_limit(ctx, frame, items, payload, rehearse=True)
         return handle_limit(ctx, frame, items, payload, from_list=True)
 
 
-def _start(ctx, payload):
+def _start(ctx, payload, *, allow_retire=True):
     opening = _Opening(ctx, payload)
     settlement = (s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_AWAKEN, s.TRAIN_EVO, s.TRAIN_RANK)
     expected = (s.TRAIN_PANEL, *settlement, s.TRAIN_MODE, COMMON_HOME)
@@ -703,7 +703,11 @@ def _start(ctx, payload):
                 sleep(.15)
             continue
         header, _ = s.read(ctx, frame, (0, 0, 720, 210))
+        if not allow_retire and (is_hall_of_fame_limit_dialog(text) or '殿堂赛馬娘一覽' in header):
+            raise s.Review('单轮转籍后仍遇殿堂上限，防止死循环停止')
         if result := _resume(ctx, spec, frame, text, items, header, payload):
+            if allow_retire and payload.get('hall_home') and payload['hall_retired'] > 0 and not ctx.settings['dry_run']:
+                return _start(ctx, payload, allow_retire=False)
             return result
         footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
         # 支援页后底层确认会先于赛程弹窗出现；已处理弹窗或直接恢复确认页时无需等待。

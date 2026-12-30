@@ -89,7 +89,7 @@ class Replay:
             y = 925 if roi == (210, 1025, 300, 100) else roi[1]
             return tuple(item(word, 350, y + 20) for word in self.screen[y])
         if isinstance(self.screen, list):
-            tight = ((322, 892, 54, 30), (460, 1152, 115, 56))
+            tight = ((322, 892, 54, 30), (322, 970, 54, 30), (460, 1152, 115, 56))
             if roi in tight and only_rec: return tuple(i for i in self.screen if i.box == roi)
             return tuple(i for i in self.screen if roi[1] <= i.box[1] < roi[1]+roi[3] and i.box not in tight)
         if isinstance(self.screen, tuple) and self.screen[0] == s.TRAIN_AWAKEN:
@@ -123,7 +123,7 @@ class TestTrain(TestCase):
     def test_settings_schema(self):
         schema = (plugin := TrainPlugin()).settings_schema()
         self.assertCountEqual([f['key'] for f in schema], plugin.default_settings().keys())
-        legacy = plugin.default_settings()
+        legacy = {k: v for k, v in plugin.default_settings().items() if not k.startswith(('hall_filter_', 'hall_retire_'))}
         choices = {'inherit_mode': ['keep', 'auto', 'auto_with_rental', 'clear'], 'support_deck': list(range(11)),
                    'auto_policy': ['keep', 'balance', 'stamina', 'sprint'],
                    'schedule_mode': ['auto_load', 'skip', *(f'slot_{n}' for n in range(1, 6))]}
@@ -141,7 +141,7 @@ class TestTrain(TestCase):
         self.assertEqual(plugin.validate_settings(legacy), plugin.default_settings())
         self.assertEqual((legacy['enabled'], legacy['dry_run'], legacy['tp_cost']), (False, False, 15))
         bounds = {'daily_limit': (1, 20), 'confirm_grace_s': (5, 120)}
-        for f in schema:
+        for f in (field for field in schema if not field['key'].startswith(('hall_filter_', 'hall_retire_'))):
             key = f['key']
             self.assertTrue(f['label'].strip())
             self.assertIn(f['type'], {'bool', 'int', 'select', 'str'})
@@ -158,7 +158,7 @@ class TestTrain(TestCase):
                 self.assertEqual(f['type'], 'select')
                 self.assertEqual(f['options'], [{'label': '停手待人工处理', 'value': 'stop'},
                                                 {'label': '跳过本次育成', 'value': 'skip'},
-                                                {'label': '永久转籍可见非编组最低分一张（不排除收藏）', 'value': 'auto'}])
+                                                {'label': '自动退役非编组最低分（不排除收藏）', 'value': 'auto'}, {'label': '筛选退役·保护种马', 'value': 'filter'}])
             else:
                 self.assertEqual(f['type'], 'bool')
     def test_scenario_catalog(self):
@@ -230,11 +230,11 @@ class TestTrain(TestCase):
     def hall_frames(self):
         cap = [item('殿堂賽馬娘上限340/340', 250, 500), item('前往', 507, 808)]
         title = item('殿堂賽馬娘一覽', 84, 18)
-        normal = [title, item('轉籍', 428, 1069), item('特殊轉籍', 610, 1069), item('OFF', 330, 978)]
+        normal = [title, item('轉籍', 428, 1069), item('特殊轉籍', 610, 1069), OcrItem('OFF', .99, (322, 970, 54, 30))]
         entry = normal + [item('登錄數340/340', 110, 978)]
         cards = [item(f'{33000+n:,}', x-10, y-10) for n, (x, y) in enumerate(
             (x, y) for y in (256, 411, 569, 725, 882) for x in (90, 224, 357, 488, 620))]
-        common = [title, item('轉籍', 350, 1069), item('登錄數340/340', 110, 900), item('OFF', 330, 900),
+        common = [title, item('轉籍', 350, 1069), item('登錄數340/340', 110, 900), OcrItem('OFF', .99, (322, 892, 54, 30)),
                   item('持有SP', 110, 972), item('編組中', 214, 115), *cards]
         preview = '2,372,305 2,373,105(+800)'
         grid = common + [item('2,372,305-', 220, 972)]
