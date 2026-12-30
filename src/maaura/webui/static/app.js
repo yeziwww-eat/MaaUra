@@ -19,6 +19,13 @@ const ICONS = {
   settings: ['M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z', 'M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1z']
 };
 
+function fieldVisible(f, draft) {
+  if (f.visible_when && !Object.entries(f.visible_when).every(([k, vals]) => vals.includes(draft[k]))) return false;
+  if (!f.visible_nonempty) return true;
+  const value = draft[f.visible_nonempty];
+  return Array.isArray(value) ? value.length > 0 : Boolean(value);
+}
+
 function valid(f, value) {
   switch (f.type) {
     case 'bool': return typeof value === 'boolean';
@@ -73,7 +80,8 @@ Vue.createApp({
     occupied() { return !!(this.data?.lease || this.current); },
     currentNavLabel() { return this.navItems.find(x => x.key === this.page)?.label ?? ''; },
     visibleSchema() {
-      return this.selected.settings_schema.filter(f => this.devMode || (!f.advanced && f.key !== 'dry_run'));
+      return this.selected.settings_schema.filter(f =>
+        (this.devMode || (!f.advanced && f.key !== 'dry_run')) && fieldVisible(f, this.draft));
     },
     statusDot() {
       if (!this.data) return 'muted';
@@ -332,14 +340,24 @@ Vue.createApp({
       if (!Object.keys(patch).length) return ElMessage.error('至少填写一项数值');
       this.submit(async () => { await MaaApi.calibrate(patch); this.dialog = false; });
     },
-    edit(p) { this.selected = p; this.draft = {...p.settings}; this.drawer = true; },
+    edit(p) {
+      this.selected = p;
+      this.draft = Object.fromEntries(Object.entries(p.settings).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+      this.drawer = true;
+    },
     toggle(p, enabled) {
       if (!blocked(p)) this.submit(() => MaaApi.saveTaskSettings(p.id, {...p.settings, enabled}));
     },
     async applyTask(p, save, run) {
       if (blocked(p) || (run && this.occupied)) return;
       const settings = {...this.draft};
-      const bad = save && p.settings_schema.find(f => !valid(f, settings[f.key]));
+      const bad = save && p.settings_schema.find(f => {
+        if (valid(f, settings[f.key])) return false;
+        // 切换条件时可能留下未填完的输入，隐藏后只保留已保存的合法值。
+        if (fieldVisible(f, this.draft) || !valid(f, p.settings[f.key])) return true;
+        settings[f.key] = p.settings[f.key];
+        return false;
+      });
       if (bad) return ElMessage.error(`${bad.label}：${settings[bad.key]} 不符合要求`);
       if (run && !p.verified && !await confirmAction(`「${p.label}」尚未完成实机验证，确认授权本次手动运行？`)) return;
       this.submit(async () => {

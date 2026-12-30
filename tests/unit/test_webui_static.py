@@ -38,6 +38,56 @@ class WebUIStaticTests(unittest.TestCase):
         self.assertLess(html.index(group), html.index('<el-select v-else-if='))
         self.assertIn('<el-checkbox v-for="o in f.options" :key="o.value" :value="o.value" :label="o.value"', html)
 
+    @unittest.skipUnless(shutil.which('node'), '需要 Node.js 执行抽屉逻辑')
+    def test_drawer_conditions(self):
+        script = """
+        const assert = require('node:assert/strict');
+        let app, saved, error;
+        const ElementPlus = {ElMessage: {error: msg => error = msg}};
+        const Vue = {createApp(options) { app = options; return {use: () => ({mount() {}})}; }};
+        const MaaApi = {saveTaskSettings(id, settings) { saved = settings; }};
+        """ + (STATIC / 'app.js').read_text(encoding='utf-8') + """
+        const when = {visible_when: {mode: ['a', 'b'], active: [true]}};
+        const nonempty = {visible_nonempty: 'items'};
+        const field = {...when, ...nonempty, key: 'count', type: 'int', min: 1, max: 5};
+        const settings = {mode: 'b', active: true, items: ['x'], count: 2};
+        assert.equal(fieldVisible({}, {}), true);
+        assert.equal(fieldVisible(when, settings), true);
+        assert.equal(fieldVisible(when, {...settings, active: false}), false);
+        for (const [items, expected] of [[[], false], [['x'], true], ['', false], ['x', true]]) {
+          assert.equal(fieldVisible(nonempty, {items}), expected);
+          assert.equal(fieldVisible(field, {...settings, items}), expected);
+        }
+        assert.equal(fieldVisible(field, {...settings, mode: 'c'}), false);
+        assert.equal(valid(field, 3), true);
+        assert.equal(valid(field, 0), false);
+        const multi = {type: 'multi_select', options: [{value: 'x'}]};
+        assert.equal(valid(multi, []), true);
+        assert.equal(valid(multi, ['x', 'x']), false);
+        const p = {settings, settings_schema: [field, {key: 'extra', advanced: true, type: 'bool'}]};
+        settings.extra = false;
+        const vm = {...app.methods, submit: fn => fn()};
+        const visible = () => app.computed.visibleSchema.call(vm).map(f => f.key);
+        vm.edit(p);
+        assert.deepEqual(visible(), ['count']);
+        vm.draft.items.pop();
+        assert.deepEqual(settings.items, ['x']);
+        vm.devMode = true;
+        assert.deepEqual(visible(), ['extra']);
+        vm.draft.count = 3;
+        vm.applyTask(p, true, false);
+        assert.equal(saved.count, 3);
+        vm.draft.count = 0;
+        vm.applyTask(p, true, false);
+        assert.equal(saved.count, 2);
+        assert.equal(error, undefined);
+        vm.draft.items.push('x');
+        vm.applyTask(p, true, false);
+        assert.ok(error);
+        """
+        subprocess.run(['node', '-e', script], check=True, timeout=10, encoding='utf-8',
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
     def test_offline_and_plugin_independent(self):
         for name in ('index.html', 'api.js', 'ledger_fx.js', 'app.js', 'style.css'):
             with self.subTest(name=name):
@@ -48,8 +98,10 @@ class WebUIStaticTests(unittest.TestCase):
                 self.assertLessEqual(len(text.splitlines()), 220 if name == 'ledger_fx.js' else 420)
         html = (STATIC / 'index.html').read_text(encoding='utf-8')
         app = (STATIC / 'app.js').read_text(encoding='utf-8')
+        self.assertNotRegex(app.lower(), r'train|hall_limit_policy|hall_filter_')
         self.assertIn('f in visibleSchema', html)
-        for token in ('selected.settings_schema.filter', 'this.devMode || (!f.advanced', "f.key !== 'dry_run'",
+        for token in ('fieldVisible', 'visible_when', 'visible_nonempty',
+                      'selected.settings_schema.filter', 'this.devMode || (!f.advanced', "f.key !== 'dry_run'",
                       'const settings = {...this.draft}', 'saveTaskSettings(p.id, settings)',
                       "l.kind !== 'dev'", "l.level !== 'DEBUG'", 'p.category === category'):
             self.assertIn(token, app)
