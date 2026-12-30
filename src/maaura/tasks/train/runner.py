@@ -666,8 +666,10 @@ def _resume(ctx, spec, frame, text, items, header, payload):
         return handle_limit(ctx, frame, items, payload)
     if spec is None and (result := _resume_settlement(ctx, frame, header, text)):
         return result
-    if ctx.settings['dry_run'] and ctx.settings['hall_limit_policy'] == 'auto' and '殿堂赛馬娘一覽' in header:
-        return handle_limit(ctx, frame, items, payload, rehearse=True)
+    if ctx.settings['hall_limit_policy'] == 'auto' and '殿堂赛馬娘一覽' in header:
+        if ctx.settings['dry_run']:
+            return handle_limit(ctx, frame, items, payload, rehearse=True)
+        return handle_limit(ctx, frame, items, payload, from_list=True)
 
 
 def _start(ctx, payload):

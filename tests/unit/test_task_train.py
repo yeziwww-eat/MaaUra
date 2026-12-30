@@ -36,7 +36,6 @@ class Replay:
         self.matcher, self.icon = TemplateMatcher(), np.random.default_rng(7).integers(0, 255, (30, 30, 3), np.uint8)
         for name in ('evo_check', 'evo_radio', 'awaken_radio'):
             self.matcher.register_template_array(f'train/{name}.png', self.icon)
-
     def swipe(self, *args, asserted_screen): self.swipes.append((args, asserted_screen))
 
     def capture(self, *, tag):
@@ -53,6 +52,7 @@ class Replay:
                       '亮绿': (1064, 1092, 324, 344, (135, 233, 197)), 'OK': (1165, 1195, 400, 450, (10, 210, 150)),
                       '確認自動選擇': (805, 860, 410, 625, (0, 210, 80)), '勾': (695, 735, 250, 292, (0, 210, 80)),
                       '灰': (695, 735, 250, 292, 236), '可载入': (520, 560, 530, 670, (0, 210, 80))}
+            colors['金幣'] = colors['持有SP']
             for i in self.screen:
                 if i.text == '选中': frame[470:502, i.box[0]-64:i.box[0]-32] = (0, 210, 80)
                 if i.text.startswith('页'):
@@ -76,24 +76,22 @@ class Replay:
         hit = next((p for p in (*redline_specs, *specs) if p in visible), None)
         self.perf.template_hits += int(hit is not None)
         return hit
-
     def ocr_roi(self, frame, roi, *, only_rec):
         self.perf.roi_ocr_calls += 1
-        if only_rec and roi == (476, 1164, 84, 36):
-            return (OcrItem('決定', .999313, roi),)
+        if only_rec and roi == (10, 10, 175, 38): return (self.title,)
+        if only_rec and roi == (476, 1164, 84, 36): return (OcrItem('決定', .999313, roi),)
         if roi == s.SKILL_PT_ROI:
             return (item('現有技能Pt', 300, 432), item(str(self.screen[2]), 550, 432), item('80', 550, 500))
-        if roi == (20, 963, 160, 53):
-            return (item(self.screen[5], 90, 979),)
-        if roi == s.TP_LINE:
-            return LINE
+        if roi == (20, 963, 160, 53): return (item(self.screen[5], 90, 979),)
+        if roi == s.TP_LINE: return LINE
         if isinstance(self.screen, dict):
-            if roi in self.screen:
-                return self.screen[roi]
+            if roi in self.screen: return self.screen[roi]
             y = 925 if roi == (210, 1025, 300, 100) else roi[1]
             return tuple(item(word, 350, y + 20) for word in self.screen[y])
         if isinstance(self.screen, list):
-            return tuple(i for i in self.screen if roi[1] <= i.box[1] < roi[1]+roi[3])
+            tight = ((322, 892, 54, 30), (460, 1152, 115, 56))
+            if roi in tight and only_rec: return tuple(i for i in self.screen if i.box == roi)
+            return tuple(i for i in self.screen if roi[1] <= i.box[1] < roi[1]+roi[3] and i.box not in tight)
         if isinstance(self.screen, tuple) and self.screen[0] == s.TRAIN_AWAKEN:
             return (item('不進化' if roi[1] == 295 else '進化技能', 200, roi[1]+95),)
         if self.screen in (FINAL, FINAL + '！', FINAL + '!'):
@@ -104,15 +102,12 @@ class Replay:
         if self.screen in (s.TRAIN_EVO, s.TRAIN_AWAKEN):
             return (item('決定', 350, 1160),)
         return (item(str(self.screen)),)
-
     def ocr_roi_text(self, frame, roi):
         self.perf.roi_ocr_calls += 1
-        if roi == (610, 976, 43, 31):
-            return self.screen[4]
+        if roi == (610, 976, 43, 31): return self.screen[4]
         if roi in (s.GOLD_COST, s.GOLD_BALANCE, s.SCENARIO_PAGE_ROI):
             return self.screen[999 if roi == s.SCENARIO_PAGE_ROI else roi]
         return self.screen[1] if roi == s.REMAINING else '12345'
-
     def tap(self, x, y, *, asserted_screen, allow_danger_band): self.clicks.append((x, y))
     def dump_failure_frames(self, reason, *, runtime_root): self.dumps.append(reason)
 
@@ -125,7 +120,6 @@ class TestTrain(TestCase):
         ctx = TaskContext('train', plugin.validate_settings({'dry_run': True} | options), self.engine, Navigator(self.engine), ledger, root,
                           allow_unverified=allow_unverified)
         return plugin.run(ctx)
-
     def test_settings_schema(self):
         schema = (plugin := TrainPlugin()).settings_schema()
         self.assertCountEqual([f['key'] for f in schema], plugin.default_settings().keys())
@@ -167,7 +161,6 @@ class TestTrain(TestCase):
                                                 {'label': '永久转籍可见非编组最低分一张（不排除收藏）', 'value': 'auto'}])
             else:
                 self.assertEqual(f['type'], 'bool')
-
     def test_scenario_catalog(self):
         plugin = TrainPlugin()
         self.assertIs(TrainPlugin.verified, True)
@@ -197,7 +190,6 @@ class TestTrain(TestCase):
             result = self.play(*frames, FINAL, scenario='latest')
             self.assertEqual((result.status, result.spent_tp), (Status.SKIPPED, 0))
             self.assertEqual(self.engine.clicks, arrows + [(360, 955)])
-
     def test_scenario_continue_local_confidence(self):
         box = (319, 1059, 76, 35)
         for score, clicks in ((.956, [(357, 1076)]), (.899, [])):
@@ -235,7 +227,6 @@ class TestTrain(TestCase):
         for policy, status in [('stop', Status.NEEDS_REVIEW), ('skip', Status.SKIPPED)]:
             self.assertEqual(self.play('殿堂賽馬娘上限340/340', hall_limit_policy=policy).status, status)
             self.assertFalse(self.engine.clicks)
-
     def hall_frames(self):
         cap = [item('殿堂賽馬娘上限340/340', 250, 500), item('前往', 507, 808)]
         title = item('殿堂賽馬娘一覽', 84, 18)
@@ -251,35 +242,54 @@ class TestTrain(TestCase):
         confirm = [item('轉籍', 349, 55), item('持有SP', 90, 1051), item(preview, 220, 1051),
                    item('轉籍後的賽馬娘資料將遭到刪除', 130, 1105), item('取消', 191, 1170), item('OK', 506, 1170)]
         return [cap, entry, grid, selected, confirm, normal + [item('登錄數339/340', 110, 978)]]
-
     def test_hall_read_only_and_authorization(self):
-        cap, _, grid, *_ = self.hall_frames()
-        for options in ({}, {'enabled': True, 'dry_run': True}, {'dry_run': False, 'allow_unverified': True}):
-            self.assertEqual(self.play(cap, hall_limit_policy='auto', **options).status, Status.SKIPPED)
-            self.assertFalse(self.engine.clicks)
+        cap, entry, grid, *_ = self.hall_frames()
+        live = dict(dry_run=False, allow_unverified=True)
         with patch.object(TrainPlugin, 'verified', False):
-            result = self.play(cap, enabled=True, dry_run=False, hall_limit_policy='auto')
-            self.assertEqual(result.status, Status.SKIPPED)
-            self.assertFalse(self.engine.clicks)
+            for page, options in [(cap, {}), (cap, dict(enabled=True)), (cap, live), (entry, live),
+                                  (cap, dict(enabled=True, dry_run=False))]:
+                self.assertEqual(self.play(page, hall_limit_policy='auto', **options).status, Status.SKIPPED)
+                self.assertFalse(self.engine.clicks)
         self.assertEqual(self.play(grid, hall_limit_policy='auto').payload['hall_target'], (33002, 357, 256))
         self.assertFalse(self.engine.clicks)
         with self.assertRaisesRegex(ValueError, 'hall_limit_policy'):
             TrainPlugin().validate_settings({'hall_limit_policy': 'ignore'})
-
+    def test_hall_direct_entry_rejected(self):
+        _, entry, *_, result = self.hall_frames()
+        entry[0] = OcrItem(title := entry[0].text, .894, entry[0].box)
+        for page, word, q in [(entry, title, .89), (entry, '殿堂', .992), (result, title, .992)]:
+            with patch.object(Replay, 'title', OcrItem(word, q, entry[0].box), create=True):
+                r = self.play(page, enabled=True, dry_run=False, allow_unverified=True, hall_limit_policy='auto')
+                self.assertEqual(r.status, Status.NEEDS_REVIEW)
+                self.assertFalse(self.engine.clicks)
     def test_hall_single_ok_and_poll(self):
         frames = self.hall_frames()
         frames.insert(-1, frames[1])
-        result = self.play(*frames, enabled=True, dry_run=False, allow_unverified=True, hall_limit_policy='auto')
-        self.assertEqual(result.status, Status.SKIPPED)
-        self.assertIn('340→339', result.reason)
-        self.assertEqual(self.engine.clicks, [(517, 818), (438, 1079), (357, 186), (360, 1078), (516, 1180)])
-
+        title = frames[1][0]
+        frames[1][0] = OcrItem(title.text, .894, title.box)
+        for start in (0, 1):
+            with patch.object(Replay, 'title', OcrItem(title.text, .992, title.box), create=True):
+                result = self.play(*frames[start:], enabled=True, dry_run=False, allow_unverified=True, hall_limit_policy='auto')
+            self.assertEqual(result.status, Status.SKIPPED)
+            self.assertIn('340→339', result.reason)
+            self.assertEqual(self.engine.clicks, [(517, 818), (438, 1079), (357, 186), (360, 1078), (516, 1180)][start:])
+    def test_hall_gold_direct_grid(self):
+        _, _, grid, selected, confirm, result = self.hall_frames()
+        for page in (grid, selected):
+            page[3:5] = [OcrItem('OFF', .99, (322, 892, 54, 30)), item('金幣', 110, 972)]
+        confirm[1], confirm[-1] = item('金币', 90, 1051), OcrItem('OK', .56, (460, 1152, 115, 56))
+        r = self.play(grid, selected, confirm, result, enabled=True, dry_run=False, allow_unverified=True, hall_limit_policy='auto')
+        self.assertEqual((r.status, r.reason), (Status.SKIPPED, '转籍一张已核验 340→339，本次未育成'))
+        self.assertEqual(self.engine.clicks, [(357, 186), (360, 1078), (516, 1180)])
     def test_hall_fail_closed(self):
         for stage, index in [(0, 1), (1, 2), (1, 3), (1, 4), (2, 6), (2, -1), (3, -3), (3, -2), (3, -1),
-                             *((4, i) for i in range(6)), (5, -1)]:
+                             *((4, i) for i in range(6)), (5, -1), (3, None), (4, None)]:
             with self.subTest(stage=stage, index=index), patch('maaura.tasks.train.hall_retire.sleep'):
                 frames = self.hall_frames()[:stage+1]
-                frames[-1].pop(index)
+                if index is None:
+                    frames[-1][4 if stage == 3 else 1] = item('金幣', 110, 972 if stage == 3 else 1051)
+                else:
+                    frames[-1].pop(index)
                 with patch('maaura.tasks.train.hall_retire.monotonic', side_effect=[0, 1] * stage + [30]):
                     result = self.play(*frames, enabled=True, dry_run=False, allow_unverified=True, hall_limit_policy='auto')
                 self.assertEqual(result.status, Status.NEEDS_REVIEW)
@@ -336,7 +346,6 @@ class TestTrain(TestCase):
         self.assertEqual(result.status, Status.SKIPPED)
         # 从末页回到第一页向右只需一步；页码相同但文案冲突时仍不能点继续。
         self.assertEqual(self.engine.clicks, [(360, 300), (694, 584), (694, 584), (360, 955)])
-
     def test_scenario_waits_for_continue(self):
         result = self.play(COMMON_HOME, {**ISLAND, 925: ['劇本一覽']}, ISLAND, FINAL)
         self.assertEqual((result.status, self.engine.clicks), (Status.SKIPPED, [(360, 300), (360, 955)]))
@@ -428,7 +437,6 @@ class TestTrain(TestCase):
                            (s.TRAIN_PANEL, '0:30:00'), enabled=True, dry_run=False, allow_unverified=True)
         self.assertEqual((result.status, result.spent_tp), (Status.WAITING, 15))
         self.assertEqual(self.engine.clicks, [(360, 955)] * 3 + [(360, 1030), (510, 830), (360, 800), (510, 1180)])
-
     def test_schedule_2305_overlay_and_fade(self):
         title = '參加競賽設定完成'
         overlay = {0: ['最後確認'], 270: [title], 925: ['開始自主訓練培育！'], 770: ['關閉']}
@@ -437,7 +445,6 @@ class TestTrain(TestCase):
         self.assertEqual((result.status, result.spent_tp, self.engine.perf.captures), (Status.SKIPPED, 0, 4))
         self.assertEqual(self.engine.clicks, [(360, 300), (360, 800)])
         self.assertFalse(result.payload['confirm_clicked'])
-
     def test_schedule_2305_missing_body(self):
         overlay = {0: ['最後確認'], 270: ['參加競賽設定完成'], 925: ['開始自主訓練培育！'], 770: ['關閉']}
         result = self.play(COMMON_HOME, overlay, COMMON_REFILL_PANEL, enabled=True, dry_run=False, allow_unverified=True)
@@ -536,7 +543,6 @@ class TestTrain(TestCase):
         self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(seconds=138)))
         self.assertFalse(r.payload['backgrounded'])
         self.assertEqual(self.engine.clicks, [(510, 1180), *s.MENU_ICON_POINTS])
-
     def test_static_transition(self):
         with patch('maaura.tasks.train.runner.sleep'):
             r = self.play(*([COMMON_HOME] * 5), FINAL)
@@ -555,7 +561,6 @@ class TestTrain(TestCase):
             r = self.play((s.TRAIN_PANEL, '剩餘時間 0：02：03'), tp=None)
         self.assertEqual((r.status, r.next_run), (Status.WAITING, now + timedelta(seconds=138)))
         self.assertFalse(self.engine.clicks)
-
     def test_settlement(self):
         p = (s.SKILL_PAGE, 20, 600, (615,), '升序', '省略說明OFF')
         reward = [item('新增粉絲', 200, 400), item('+12,345', 450, 400), item('玩家經驗值＋1,234', 200, 600)]
@@ -574,7 +579,6 @@ class TestTrain(TestCase):
                          (517, 833), (510, 1100), (527, 783), (70, 300), (70, 600), (520, 1175), (527, 783),
                          (70, 700), (520, 1175), (70, 500), (520, 1175), (70, 600), (520, 1175), (362, 1175)])
         self.assertEqual(self.engine.swipes[-1], ((360, 900, 360, 620, 350), s.TRAIN_AWAKEN.screen_id))
-
     def test_skill_entry_retry_after_animation(self):
         self.menu_clock()
         plus, low = (s.SKILL_PAGE, 20, 60, (615,), '降序', ''), (s.SKILL_PAGE, 40, 50, (815,), '', '')
@@ -583,7 +587,6 @@ class TestTrain(TestCase):
         self.assertEqual((r.status, r.spent_tp, r.payload['remaining_skill_pt']), (Status.SUCCESS, 0, 50))
         self.assertEqual(self.engine.clicks, [(207, 1063), (207, 1063), (652, 615), s.DECIDE, s.OK,
                                               s.CLOSE, s.BACK, (510, 1100), (527, 783), (362, 1175)])
-
     def test_scroll_warning_direct_return(self):
         p = s.SKILL_PAGE
         first, low = (p, 0, 600, (715,), '降序', ''), (p, 130, 50, (915,), '', '')
@@ -597,7 +600,6 @@ class TestTrain(TestCase):
                          [((360, 900, 360, 620, 750), p.screen_id)] * 6)
         self.assertEqual(self.engine.clicks, [(207, 1063), (652, 715), (652, 615), (652, 815), s.DECIDE, s.OK, s.OK,
                                               s.CLOSE, s.BACK, (510, 1100), (527, 783), (362, 1175)])
-
     def test_skill_two_pass_limit(self):
         plus, end = (s.SKILL_PAGE, 0, 80, (615,), '', ''), (s.SKILL_PAGE, 0, 80, (), '', '')
         batch = [plus, end, end, end, '確定', '關閉', end]
@@ -608,7 +610,6 @@ class TestTrain(TestCase):
         self.assertNotIn((496, 996), self.engine.clicks)
         self.assertNotIn(s.DESC, self.engine.clicks)
         self.assertEqual(self.engine.clicks.count(s.DECIDE), 2)
-
     def test_skill_unknown_pt_page_limit(self):
         pages = [(s.SKILL_PAGE, i * 8, '?', (), '', '') for i in range(25) for _ in range(2)]
         reward = [item('累計粉絲數', 120, 400), item('99,999人（＋3,456人）', 200, 470), item('EXP+789', 200, 600)]

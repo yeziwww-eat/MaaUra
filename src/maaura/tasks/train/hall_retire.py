@@ -1,6 +1,7 @@
 import re
 from time import monotonic, sleep
 
+from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.core.text_norm import normalize_text
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.train import screens as s
@@ -58,63 +59,111 @@ def _signals(frame):
     return green, badges
 
 
-def _preview(text):
-    match = re.fullmatch('持有SP' + SP + '[▸▶→]?' + SP + r'\(\+(\d+)\)', text)
-    if match:
-        base, after, gain = (int(n.replace(',', '')) for n in match.groups())
-        if after - base == gain > 0:
-            return base, after, gain
+ASSET = r'(持有SP|金幣|金币)'
+
+
+def _tight(ctx, frame, roi, threshold=.9):
+    items = ctx.engine.ocr_roi(frame, roi, only_rec=True)
+    if len(items) == 1 and items[0].score >= threshold:
+        return normalize_text(items[0].text)
+    return ''
+
+
+def _count(ctx, frame, boxes, row):
+    parts = sorted((x, t, q) for t, x, y, q in boxes if abs(y-row) <= 20)
+    if any('ON' in t.upper() for _, t, _ in parts):
+        return None
+    line = ''.join(t for x, t, q in parts if x < 410 and q >= .85)
+    if match := re.fullmatch(r'登錄[数數]门?(\d{3})[/1]340[^\d]*?OFF', line):
+        return int(match[1])
+    match = re.fullmatch(r'(?:登錄[数數]门?)?(\d{3})[/1]340\D*', line)
+    if not match:
+        match = re.fullmatch(r'(\d{3})[/1]340', _tight(ctx, frame, (145, row-18, 110, 34), .85))
+    if match and _tight(ctx, frame, (322, row-18, 54, 30)) == 'OFF':
+        return int(match[1])
     return None
+
+
+def _preview(text):
+    match = re.fullmatch(ASSET + SP + '[▸▶→]?' + SP + r'\(\+(\d+)\)', text)
+    if match:
+        base, after, gain = (int(n.replace(',', '')) for n in match.groups()[1:])
+        if after - base == gain > 0:
+            return match[1].replace('金币', '金幣'), base, after, gain
+    return None
+
+
+def _balance(text):
+    if match := re.fullmatch(ASSET + SP + '[▸▶→]?-?', text):
+        return match[1].replace('金币', '金幣'), int(match[2].replace(',', ''))
+    return None
+
+
+def _asset_row(ctx, frame, boxes, parse, *, confirm=False):
+    row = 1061 if confirm else 982
+    line = ''.join(t for t, x, y, q in boxes if abs(y-row) <= 21 and q >= .85)
+    if value := parse(line):
+        return value
+    # 左侧图标有时混入资产名；已读到冲突标签时不能改用另一资产。
+    label = _tight(ctx, frame, (65, 1040, 95, 40) if confirm else (65, 962, 95, 42))
+    if not re.fullmatch(ASSET, label) or any(a.replace('金币', '金幣') != label.replace('金币', '金幣')
+                                           for a in re.findall(ASSET, line)):
+        return None
+    _, values = s.read(ctx, frame, (170, 1040 if confirm else 962, 500, 42))
+    return parse(label + ''.join(t for t, x, y, q in _boxes(values) if q >= .85))
 
 
 def _list(ctx, frame, stage, target=None):
     _, items = s.read(ctx, frame, (0, 0, 235, 65), (12, 888, 696, 235))
     boxes = list(_boxes(items))
     if not _unique(boxes, '殿堂賽馬娘一覽', 94, 28, 65, 30):
-        return None
+        if not _unique(boxes, '殿堂賽馬娘一覽', 94, 28, 65, 30, .8):
+            return None
+        title = ctx.engine.ocr_roi(frame, (10, 10, 175, 38), only_rec=True)
+        if not (len(title) == 1 and title[0].score >= .9 and normalize_text(title[0].text) == '殿堂賽馬娘一覽'):
+            return None
     normal = _unique(boxes, '特殊轉籍', 620, 1079)
     if stage != 'result' and normal != (stage == 'entry'):
         return None
     if not _unique(boxes, '轉籍', 438 if normal else 360, 1079):
         return None
-    row = 988 if normal else 910
-    line = ''.join(t for t, x, y, q in sorted(boxes, key=lambda box: box[1])
-                   if abs(y-row) <= 20 and x < 410 and q >= .85)
-    count = re.fullmatch(r'登錄[数數]门?(\d{3})[/1]340[^\d]*?OFF', line)
-    if not count or any('ON' in t for t, x, y, q in boxes if abs(y-row) <= 20):
+    n = _count(ctx, frame, boxes, 988 if normal else 910)
+    if n is None:
         return None
-    n = int(count[1])
     green, badges = _signals(frame)
-    sp = ''.join(t for t, x, y, q in boxes if abs(y-982) <= 21 and q >= .85)
     if stage == 'selected':
-        preview = _preview(sp)
+        preview = _asset_row(ctx, frame, boxes, _preview)
         card, base = target
-        if n == 340 and green and badges == [card[1:]] and preview and preview[0] == base:
+        if n == 340 and green and badges == [card[1:]] and preview and preview[:2] == base:
             if _candidate(ctx, frame) != card:
                 raise s.Review('选卡后最低分目标变化')
             return preview
-    elif not green and not badges and (normal and '持有SP' not in sp or
-                                       not normal and re.fullmatch('持有SP' + SP + '-?', sp)):
+    elif not green and not badges:
+        if normal:
+            if any(re.search(ASSET, t) for t, x, y, q in boxes if abs(y-982) <= 21):
+                return None
+        elif not (balance := _asset_row(ctx, frame, boxes, _balance)):
+            return None
         if stage == 'result':
             if n not in (339, 340):
                 raise s.Review(f'转籍后登记数异常：{n}')
             return n == 339
-        if n != 340:
-            raise s.Review(f'殿堂未满：{n}')
-        return True if normal else (_candidate(ctx, frame), int(sp[4:].rstrip('-').replace(',', '')))
+        if n == 340:
+            return True if normal else (_candidate(ctx, frame), balance)
     return None
 
 
 def _confirm(ctx, frame, preview):
     _, items = s.read(ctx, frame, (270, 25, 180, 75), (45, 270, 630, 650), (10, 1030, 700, 205))
     boxes = list(_boxes(items))
-    sp = ''.join(t for t, x, y, q in boxes if abs(y-1061) <= 21 and q >= .85)
     warning = ''.join(t for t, x, y, q in boxes if abs(y-1115) <= 22 and q >= .85)
-    # r274 的 OK 置信度仅 0.863，另核实按钮左侧亮绿底色，防止灰态误点。
+    # 绿底白字易漏检，紧框低置信结果仅在其他条件全部成立后采信。
     b, g, r = frame[1165:1195, 400:450].mean(axis=(0, 1))
-    return (g > 190 and g > r > b and _unique(boxes, '轉籍', 359, 65) and '轉籍後的賽馬娘資料將遭到刪除' in warning
-            and _unique(boxes, '取消', 201, 1180) and _unique(boxes, 'OK', 516, 1180, threshold=.8)
-            and _preview(sp) == preview)
+    return bool(g > 190 and g > r > b and _unique(boxes, '轉籍', 359, 65)
+                and '轉籍後的賽馬娘資料將遭到刪除' in warning and _unique(boxes, '取消', 201, 1180)
+                and preview and _asset_row(ctx, frame, boxes, _preview, confirm=True) == preview
+                and (_unique(boxes, 'OK', 516, 1180, threshold=.8)
+                     or _tight(ctx, frame, (460, 1152, 115, 56), .55).upper() == 'OK'))
 
 
 def _advance(ctx, pos, stage, expected=None):
@@ -131,7 +180,7 @@ def _advance(ctx, pos, stage, expected=None):
     raise s.Review(f'殿堂 {stage} 核验超时，不重试点击')
 
 
-def handle_limit(ctx, frame, items, payload, *, rehearse=False):
+def handle_limit(ctx, frame, items, payload, *, rehearse=False, from_list=False):
     policy = ctx.settings['hall_limit_policy']
     if policy != 'auto':
         return TaskResult(Status.SKIPPED if policy == 'skip' else Status.NEEDS_REVIEW, '殿堂上限，停止育成')
@@ -142,19 +191,30 @@ def handle_limit(ctx, frame, items, payload, *, rehearse=False):
         if not target:
             raise s.Review('演练需未选中的转籍列表')
         return TaskResult(Status.SKIPPED, '只读演练选卡', payload=payload | {'hall_target': target[0]})
-    boxes = list(_boxes(items))
-    text = ''.join(t for t, x, y, q in boxes if q >= .9)
-    if '殿堂賽馬娘上限' not in text or '340/340' not in text or not _unique(boxes, '前往', 517, 818, 33, 30):
-        raise s.Review('上限标题、满额或前往按钮未核实')
+    if not from_list:
+        boxes = list(_boxes(items))
+        text = ''.join(t for t, x, y, q in boxes if q >= .9)
+        if '殿堂賽馬娘上限' not in text or '340/340' not in text or not _unique(boxes, '前往', 517, 818, 33, 30):
+            raise s.Review('上限标题、满额或前往按钮未核实')
     if ctx.settings['dry_run']:
         return TaskResult(Status.SKIPPED, '只读演练：请在未选中的转籍列表运行选卡')
     if not ctx.settings['enabled'] or not (TrainPlugin.verified or ctx.allow_unverified is True):
         return TaskResult(Status.SKIPPED, '未启用或未获手动授权，禁止转籍')
-    _advance(ctx, (517, 818), 'entry')
-    target, base = _advance(ctx, (438, 1079), 'grid')
-    payload['hall_target'] = target
-    preview = _advance(ctx, (target[1], target[2]-70), 'selected', (target, base))
-    _advance(ctx, (360, 1078), 'confirm', preview)
-    payload['hall_ok_attempted'] = True
-    _advance(ctx, s.OK, 'result')
+    try:
+        if not from_list:
+            _advance(ctx, (517, 818), 'entry')
+        if not from_list or _list(ctx, frame, 'entry'):
+            target, base = _advance(ctx, (438, 1079), 'grid')
+        elif grid := _list(ctx, frame, 'grid'):
+            target, base = grid
+        else:
+            raise s.Review('非满额殿堂一览页，禁止直接转籍')
+        payload['hall_target'] = target
+        preview = _advance(ctx, (target[1], target[2]-70), 'selected', (target, base))
+        _advance(ctx, (360, 1078), 'confirm', preview)
+        payload['hall_ok_attempted'] = True
+        _advance(ctx, s.OK, 'result')
+    except (DeviceConnectionError, JobTimeoutError) as exc:
+        # 育成允许会话重入，但转籍断连后不能让调度器重放不可逆操作。
+        raise s.Review(f'转籍设备异常，禁止重试：{exc}') from exc
     return TaskResult(Status.SKIPPED, '转籍一张已核验 340→339，本次未育成', payload=payload)
