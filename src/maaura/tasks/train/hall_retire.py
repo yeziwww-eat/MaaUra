@@ -291,6 +291,19 @@ def _star_position(ctx, frame, items, opt):
             return 521, y
 
 
+def _wait_scroll_stable(ctx, frame, *, timeout=2.5):
+    deadline, stable = monotonic() + timeout, 0
+    while monotonic() < deadline:
+        sleep(.15)
+        nxt = _capture(ctx)
+        diff = frame_diff_score(frame, nxt, roi=(17, 168, 672, 872))
+        stable = stable + 1 if diff < .005 else 0
+        if stable == 2 and monotonic() < deadline:
+            return nxt
+        frame = nxt
+    raise s.Review('筛选列表滚动未稳定')
+
+
 def _select_filters(ctx, frame):
     pending = []
     for k, (group, _) in FILTERS.items():
@@ -324,11 +337,12 @@ def _select_filters(ctx, frame):
         if page == 6 or still >= 2:
             break
         ctx.check_cancelled()
-        ctx.engine.swipe(360, 780, 360, 420, 500, asserted_screen='train.hall.filter')
+        ctx.engine.swipe(360, 780, 360, 420, 800, asserted_screen='train.hall.filter')
         ctx.navigator.record_step()
-        sleep(.4)
-        prev, frame = frame, _capture(ctx)
-        still = still+1 if frame_diff_score(prev, frame, roi=(17, 168, 672, 872)) < .005 else 0
+        before_scroll = frame
+        sleep(.25)
+        frame = _wait_scroll_stable(ctx, _capture(ctx))
+        still = still+1 if frame_diff_score(before_scroll, frame, roi=(17, 168, 672, 872)) < .005 else 0
     raise s.Review('存在未命中的筛选条件，中止')
 
 

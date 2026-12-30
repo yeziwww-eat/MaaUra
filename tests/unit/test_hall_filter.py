@@ -86,7 +86,7 @@ def done(k):
 
 def filtering():
     return [entry(), dialog(tab=False), dialog(), *(dialog(TOP, PICKS[:i]) for i in range(5)),
-            dialog(MID), dialog(MID, PICKS[4:5]), dialog(MID, PICKS[4:6]), dialog(END), dialog(END, PICKS[6:]),
+            *([dialog(MID)]*3), dialog(MID, PICKS[4:5]), dialog(MID, PICKS[4:6]), *([dialog(END)]*3), dialog(END, PICKS[6:]),
             entry(on=True), grid()]
 
 
@@ -99,6 +99,10 @@ class HallReplay(Replay):
         frame = super().capture(tag=tag)
         if not isinstance(self.screen, list):
             return frame
+        if self.screen and self.screen[0].text == '顯示設定':
+            frame[168:1040] = 0
+            for _, y, _, _ in (i.box for i in self.screen if 168 <= i.box[1] < 1020):
+                frame[y:y+20, 100:400] = 255
         for i in self.screen:
             x, y, _, _ = i.box
             if i.text == '绿勾':
@@ -185,6 +189,13 @@ class HallTests(TestCase):
         self.assertEqual(self.engine.clicks[-4:], [(78, 1079), (461, 987), (536, 1073), (518, 1181)])
         self.assertTrue({(357, 186), (360, 1078), OK}.isdisjoint(self.engine.clicks))
 
+    def test_filter_waits_for_scroll_inertia(self):
+        frames = filtering()
+        frames[8:8] = [dialog([item(i.text, i.box[0], i.box[1]+dy) for i in MID]) for dy in (129, 60)]
+        result = self.play(frames+cleanup(340), dry_run=True)
+        self.assertEqual(result.reason, '只读演练选卡')
+        self.assertEqual(self.engine.clicks[3:10], PICKS)
+
     def test_unconfirmed_check(self):
         frames = filtering()[:5]
         frames[-1] = dialog(TOP)
@@ -195,7 +206,7 @@ class HallTests(TestCase):
 
     def test_missing_favorite_never_clicks_right(self):
         wrong = [i for i in MID if i.text != '未設定'] + [item('未設定', 325, 680)]
-        result = self.play(filtering()[:8]+[dialog(wrong), dialog(wrong, PICKS[4:5])]+[dialog()]*5)
+        result = self.play(filtering()[:8]+[dialog(wrong)]*3+[dialog(wrong, PICKS[4:5])]+[dialog()]*9)
         self.assertEqual(result.status, Status.NEEDS_REVIEW)
         self.assertIn('未命中', result.reason)
         self.assertTrue({(295, 690), (518, 1181)}.isdisjoint(self.engine.clicks))
