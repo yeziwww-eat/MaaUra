@@ -4,19 +4,59 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 
 from maaura.tasks._base import PerfMetrics, ScreenSpec
-from maaura.vision.matcher import MatchResult
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.fallback import FallbackDecision, classify_unknown_screen
+from maaura.vision.matcher import MatchResult, is_black_frame
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import (
-    RedlineKind, RedlineVerdict, RedlineViolationError, check_gem_screen,
+    DANGER_Y_MAX, DANGER_Y_MIN, RedlineKind, RedlineVerdict, RedlineViolationError, check_gem_screen,
     check_redline_screen, check_spend_guard,
 )
 
 Root = str | Path | None
+Handler = Callable[[MatchResult, np.ndarray], tuple[int, int] | bool | None]
+
+
+@dataclass(frozen=True, slots=True)
+class UiLoopOutcome:
+    status: Literal['matched', 'service_notice', 'timeout', 'stopped']
+    match: MatchResult | None
+    frame: np.ndarray | None
+    steps: int
+    elapsed_s: float
+    reason: str = ''
+    service_kind: str | None = None
+    dumped_paths: tuple[Path, ...] = ()
+    fallback_hits: int = 0
+
+
+@dataclass(slots=True)
+class _LoopState:
+    deadline: float
+    interval: float
+    cancel: Any
+    root: Root
+    frame: np.ndarray | None = None
+    screen: str = ''
+    retry_at: float = 0
+    unknown_frames: int = 0
+    unknown_since: float = 0
+    gentle_attempts: int = 0
+    steps: int = 0
+    fallback_hits: int = 0
+
+    def cancelled(self) -> bool:
+        return self.cancel is not None and self.cancel.is_set()
+
+    def ready(self, screen: str, now: float) -> bool:
+        if screen != self.screen:
+            self.screen, self.retry_at = screen, now
+        return now >= self.retry_at and now < self.deadline and not self.cancelled()
 
 
 class _Engine(Protocol):
@@ -140,6 +180,126 @@ class Navigator:
 
     def record_step(self) -> None:
         self.steps += 1
+
+    def _loop_tap(self, state: _LoopState, sid: str, pos: tuple[int, int], danger: bool) -> bool:
+        if state.ready(sid, self._now()):
+            self.engine.tap(*pos, asserted_screen=sid, allow_danger_band=danger)
+            state.retry_at = self._now() + state.interval
+            state.steps += 1
+            self.record_step()
+            return True
+        return False
+
+    def _known(self, state, hit, targets, popups, callbacks, redlines):
+        sid = hit.screen_id
+        verdict = check_redline_screen(sid)
+        if not verdict.blocked and (hit.is_redline or any(s.screen_id == sid for s in redlines)):
+            verdict = RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (sid,), f'红线屏 {sid}')
+        self._guard(verdict, sid, state.root)
+        state.unknown_frames = 0
+        if sid in targets:
+            return True
+        if not state.ready(sid, self._now()):
+            return False
+        if sid in popups:
+            x, y, w, h = hit.matched_roi
+            action = popups[sid] or (x + w // 2, y + h // 2)
+        elif sid in callbacks:
+            action = callbacks[sid](hit, state.frame)
+        else:
+            return False
+        if isinstance(action, tuple):
+            self._loop_tap(state, sid, action, DANGER_Y_MIN <= action[1] <= DANGER_Y_MAX)
+        elif action is True:
+            self.record_step()
+            state.steps += 1
+        return False
+
+    def _unknown(self, state, gentle, max_attempts, frames, seconds, semantics, extras, redlines):
+        now = self._now()
+        if not state.unknown_frames:
+            state.unknown_since = now
+        state.unknown_frames += 1
+        if not self.should_trigger_l3(state.unknown_frames, now-state.unknown_since,
+                                      min_frames=frames, min_elapsed_s=seconds):
+            return None
+        # 每次探测都重新积累未知帧，避免静止画面每轮都触发全屏识别。
+        state.unknown_frames = 0
+        if state.cancelled() or now >= state.deadline:
+            return None
+        if gentle and state.gentle_attempts < max_attempts and not is_black_frame(state.frame):
+            state.gentle_attempts += 1
+            if gentle(state.frame):
+                state.steps += 1
+                self.record_step()
+            return None
+        decision = classify_unknown_screen(state.frame, engine=self.engine, expected_semantics=semantics,
+                                           extra_templates=extras, redline_specs=redlines, runtime_root=state.root)
+        if decision.action == 'abort_redline':
+            self._fallback_guard(decision, state.root)
+        if decision.action in ('tap_target', 'tap_dismiss') and decision.target_pos is not None:
+            sid = f'fallback.{decision.matched_label}'
+            if self._loop_tap(state, sid, decision.target_pos, decision.allow_danger_band):
+                state.fallback_hits += 1
+        return decision
+
+    def _fallback_guard(self, decision: FallbackDecision, root: Root) -> None:
+        verdict = check_redline_screen(decision.matched_label)
+        if not verdict.blocked:
+            refill = any(w in decision.reason for w in ('恢复', '回复', '药水', '使用道具'))
+            kind = RedlineKind.REFILL_ASK_USER if refill else RedlineKind.GEM_SPEND_FORBIDDEN
+            verdict = RedlineVerdict(True, kind, (decision.reason,), decision.reason)
+        self._guard(verdict, 'fallback', root)
+
+    def ui_loop(self, expected: Sequence[ScreenSpec], handlers: Sequence[tuple[ScreenSpec, Handler]] = (), *,
+                safe_popups: Sequence[tuple[ScreenSpec, tuple[int, int] | None]] = (),
+                gentle_recover: Callable[[np.ndarray], bool] | None = None, max_gentle_attempts: int = 1,
+                expected_semantics: Sequence[str] = (), extra_fallback_templates: Sequence[ScreenSpec] = (),
+                click_interval_s: float = 2.0, fallback_after_frames: int = 3, fallback_after_s: float = 3.0,
+                stuck_timeout_s: float = 60.0, poll_ms: int = 150, cancel_event: Any = None,
+                runtime_root: Root = None) -> UiLoopOutcome:
+        _validate(expected, stuck_timeout_s, poll_ms, poll_ms, 0)
+        for name, value in [('click_interval_s', click_interval_s), ('fallback_after_s', fallback_after_s)]:
+            if not isfinite(value) or value < 0:
+                raise ValueError(f'{name}={value!r}，期望非负有限数')
+        for name, value, low in [('fallback_after_frames', fallback_after_frames, 1),
+                                 ('max_gentle_attempts', max_gentle_attempts, 0)]:
+            if type(value) is not int or value < low:
+                raise ValueError(f'{name}={value!r}，期望整数 >= {low}')
+        targets = {s.screen_id for s in expected}
+        popups = {s.screen_id: p for s, p in safe_popups}
+        callbacks = {s.screen_id: fn for s, fn in handlers}
+        candidates = (*expected, *(s for s, _ in safe_popups), *(s for s, _ in handlers), *self.loading_specs)
+        redlines = self.redline_specs or COMMON_REDLINE_SPECS
+        start = self._now()
+        state = _LoopState(start + stuck_timeout_s, click_interval_s, cancel_event, runtime_root)
+
+        def finish(status, match=None, **kwargs):
+            return UiLoopOutcome(status, match, state.frame, state.steps, self._now()-start,
+                                 fallback_hits=state.fallback_hits, **kwargs)
+
+        while self._now() < state.deadline:
+            if state.cancelled():
+                return finish('stopped', reason='取消请求')
+            frame = state.frame = self.engine.capture(tag='ui_loop')
+            delay = poll_ms / 1000
+            if frame.ndim != 3 or frame.shape[0] < frame.shape[1]:
+                state.unknown_frames = 0
+            elif (hit := self.engine.match(frame, candidates, redline_specs=redlines)) is not None:
+                if self._known(state, hit, targets, popups, callbacks, redlines):
+                    return finish('matched', hit)
+            else:
+                decision = self._unknown(state, gentle_recover, max_gentle_attempts, fallback_after_frames,
+                                         fallback_after_s, expected_semantics, extra_fallback_templates, redlines)
+                if decision and decision.action == 'service_notice':
+                    return finish('service_notice', reason=decision.reason, service_kind=decision.service_kind)
+                if decision and decision.action == 'wait':
+                    delay = max(delay, .4)
+            remaining = state.deadline - self._now()
+            if remaining > 0 and not state.cancelled():
+                self._sleep(min(delay, remaining))
+        paths = self.engine.dump_failure_frames('ui_loop_stuck', runtime_root=runtime_root)
+        return finish('timeout', reason='ui_loop_stuck', dumped_paths=tuple(paths))
 
     def reset_perf(self) -> float:
         self.steps = 0
