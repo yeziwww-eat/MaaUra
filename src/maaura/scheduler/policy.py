@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from typing import NamedTuple
 from maaura.core.clock import game_day_key, next_game_day_reset
 from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
-from maaura.tasks._base import RiskLevel, TaskPlugin, TaskResult, TaskStatus
+from maaura.tasks._base import RecoveryMode, RiskLevel, TaskPlugin, TaskResult, TaskStatus
 
 PAUSED = (TaskStatus.BLOCKED_REDLINE, TaskStatus.NEEDS_REVIEW, TaskStatus.APP_UPDATE_REQUIRED)
 MAINTENANCE_INITIAL_BACKOFF_S = 300
@@ -47,6 +47,8 @@ def clear_maintenance(config: SchedulerConfig) -> None:
 
 
 HARD_RECOVERY_MAX_PER_TASK = 3
+RETRYABLE = (TaskStatus.RECOVERABLE, TaskStatus.FAILED)
+REMOVED_PREFIX = '已移出队列待更新：'
 
 class SchedulePick(NamedTuple):
     plugin_id: str | None = None
@@ -64,6 +66,8 @@ def pick_next_due_task(plugins, config: SchedulerConfig, now: datetime) -> Sched
     if config.maintenance_mode:
         return SchedulePick(wake_at=config.maintenance_next_probe, reason='官服维护等待中')
     best = SchedulePick()
+    retry = None
+    rank = None
     for p in plugins:
         reason = refusal(p)
         if reason:
@@ -78,24 +82,36 @@ def pick_next_due_task(plugins, config: SchedulerConfig, now: datetime) -> Sched
         if wake is None or wake <= now:
             decision = p.can_schedule(asdict(state), settings, now)
             if decision.allow:
-                return SchedulePick(p.id, now, decision.reason)
+                due = SchedulePick(p.id, now, decision.reason)
+                if not state.consecutive_failures:
+                    return due
+                priority = (state.consecutive_failures, wake or now)
+                if rank is None or priority < rank:
+                    rank, retry = priority, due
+                continue
             wake, reason = decision.retry_at, decision.reason
         if wake and wake > now and (best.wake_at is None or wake < best.wake_at):
             best = SchedulePick(p.id, wake, reason)
-    return best
+    return retry or best
 
-def compute_next_state(state: TaskRuntimeState, result: TaskResult, now: datetime, *, retry_backoff_s=300):
+def compute_next_state(state: TaskRuntimeState, result: TaskResult, now: datetime, *, retry_backoff_s=300,
+                       recovery_mode=RecoveryMode.SESSION_REENTER):
     state = state.for_day(now)
     if result.status == TaskStatus.MAINTENANCE:
         return state
-    if result.status == TaskStatus.RECOVERABLE:
+    if result.status in RETRYABLE and recovery_mode != RecoveryMode.SESSION_REENTER:
         result = replace(result, status=TaskStatus.NEEDS_REVIEW)
     wake, failures = result.next_run, state.consecutive_failures
     if result.status in PAUSED:
         wake = None
-    elif result.status == TaskStatus.FAILED:
-        wake = now + timedelta(seconds=min(3600, retry_backoff_s * 2 ** min(failures, 12)))
+    elif result.status in RETRYABLE:
         failures += 1
+        if failures >= HARD_RECOVERY_MAX_PER_TASK:
+            wake = None
+            result = replace(result, status=TaskStatus.NEEDS_REVIEW,
+                             reason=REMOVED_PREFIX + result.reason.removeprefix(REMOVED_PREFIX))
+        else:
+            wake = now + timedelta(seconds=retry_backoff_s)
     elif result.status in (TaskStatus.SUCCESS, TaskStatus.SKIPPED):
         wake, failures = wake or next_game_day_reset(now), 0
     return replace(state, last_run=now, last_status=result.status, last_reason=result.reason,

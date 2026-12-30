@@ -12,7 +12,7 @@ from maaura.runtime.recovery import HardRecoveryResult, TaskCancelledError, perf
 from maaura.runtime.server_probe import ProbeState, ServerStatusProbe, safe_probe_server
 from maaura.core.paths import runtime_paths
 from maaura.scheduler.models import TaskRuntimeState
-from maaura.scheduler.policy import (HARD_RECOVERY_MAX_PER_TASK, PAUSED, clear_maintenance, compute_next_state,
+from maaura.scheduler.policy import (HARD_RECOVERY_MAX_PER_TASK, PAUSED, RETRYABLE, clear_maintenance, compute_next_state,
                                      enter_or_advance_maintenance, needs_daily_reset_restart,
                                      pick_next_due_task, pre_reset_quiet_until, refusal)
 from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS
@@ -84,7 +84,7 @@ class SchedulerRunner:
     def _clear_task_errors(self, cfg, key):
         state = cfg.task_states[key]
         state.consecutive_failures = 0
-        if state.last_status in (*PAUSED, TaskStatus.FAILED):
+        if state.last_status in (*PAUSED, *RETRYABLE):
             state.last_status = state.next_run = None
             state.last_reason = ''
         cfg.alerts = [a for a in cfg.alerts if a['task_id'] != key]
@@ -92,7 +92,7 @@ class SchedulerRunner:
     def reset_task_on_enable(self, task_id: str):
         with self._serial:
             cfg = self.store.load()
-            if cfg.task_states[task_id].last_status in (*PAUSED, TaskStatus.FAILED):
+            if cfg.task_states[task_id].last_status in (*PAUSED, *RETRYABLE):
                 self._needs_home_reset = True
             self._clear_task_errors(cfg, task_id)
             state = cfg.task_states[task_id]
@@ -145,7 +145,7 @@ class SchedulerRunner:
 
     def run_task_now(self, task_id, *, allow_unverified=False):
         with self._serial:
-            return self._run(task_id, self.store.load(), None, allow_unverified)
+            return self._run(task_id, self.store.load(), None, allow_unverified, manual=True)
 
     def _advance_maintenance(self, cfg, at, reason):
         self._delay = enter_or_advance_maintenance(cfg, at, reason or '官服维护中')
@@ -354,7 +354,9 @@ class SchedulerRunner:
             if self._at_home(ctx.engine):
                 return None
             baseline = next((p for p in self.store.plugins.values() if p.id != plugin.id
-                             and self._is_baseline(p)), None)
+                             and self._is_baseline(p) and not refusal(p)
+                             and get_recovery_mode(p) == RecoveryMode.SESSION_REENTER
+                             and cfg.task_states[p.id].consecutive_failures == 0), None)
             if baseline:
                 settings = baseline.default_settings() | dict(cfg.tasks.get(baseline.id, {})) | {'enabled': True}
                 if 'max_steps' in settings:
@@ -375,14 +377,17 @@ class SchedulerRunner:
             reason = outcome.reason
         except (DeviceConnectionError, JobTimeoutError) as exc:
             reason = str(exc)
-        return TaskResult(TaskStatus.SKIPPED, f'隔离未确认主页，暂缓启动：{reason}',
+        # 尚未重入任务，不能把清场失败当成业务跳过清零连败。
+        status = TaskStatus.WAITING if cfg.task_states[plugin.id].consecutive_failures else TaskStatus.SKIPPED
+        return TaskResult(status, f'隔离未确认主页，暂缓启动：{reason}',
                           (now or now_local()) + timedelta(seconds=30))
 
-    def _execute(self, plugin, ctx, cfg, now, cancel):
+    def _execute(self, plugin, ctx, cfg, now, cancel, manual):
         baseline = self._is_baseline(plugin)
         # 业务成功也可能停留在子页，同一任务续跑则保留现场。
         switching = self._last_business_id is not None and self._last_business_id != plugin.id
-        if (not baseline and (self._needs_home_reset or switching)
+        retrying = cfg.task_states[plugin.id].consecutive_failures > 0
+        if ((retrying or (not baseline and (self._needs_home_reset or switching)))
                 and hasattr(ctx.engine, 'capture') and hasattr(ctx.engine, 'match')):
             if cancel.is_set():
                 raise TaskCancelledError(plugin.id)
@@ -404,8 +409,17 @@ class SchedulerRunner:
             if (cancel.is_set() or attempt == HARD_RECOVERY_MAX_PER_TASK
                     or get_recovery_mode(plugin) != RecoveryMode.SESSION_REENTER):
                 return replace(result, status=TaskStatus.NEEDS_REVIEW)
-            self._log(plugin.id, f'{plugin.label} 异常（{result.reason}），正在重启游戏重试'
-                      f'（第 {attempt + 1}/{HARD_RECOVERY_MAX_PER_TASK} 次）', level='WARNING')
+            if not manual:
+                # 队列空闲才提前清场一次，以便及时识别维护、强更；本轮绝不重放业务。
+                if cfg.task_states[plugin.id].consecutive_failures + 1 >= HARD_RECOVERY_MAX_PER_TASK:
+                    return result
+                at = now or now_local()
+                others = (p for p in self.store.plugins.values() if p.id != plugin.id)
+                if pick_next_due_task(others, cfg, at).wake_at == at:
+                    return result
+            else:
+                self._log(plugin.id, f'{plugin.label} 异常（{result.reason}），正在重启游戏重试'
+                          f'（第 {attempt + 1}/{HARD_RECOVERY_MAX_PER_TASK} 次）', level='WARNING')
             try:
                 recovery = recover(ctx.engine, self.ledger, cancel_event=cancel)
                 if recovery.status in (TaskStatus.MAINTENANCE, TaskStatus.APP_UPDATE_REQUIRED, TaskStatus.BLOCKED_REDLINE):
@@ -415,6 +429,8 @@ class SchedulerRunner:
                     result = replace(result, reason=recovery.reason)
             except (DeviceConnectionError, JobTimeoutError) as exc:
                 ready, result = False, replace(result, reason=str(exc))
+            if not manual:
+                return result
         return result
 
     def _summary(self, plugin, result, end, wake):
@@ -442,7 +458,24 @@ class SchedulerRunner:
             logging.warning('现场截图目录不可读', exc_info=True)
             return None
 
-    def _settle(self, cfg, plugin, result, end, wake, before):
+    def _failure_dump(self, before, ctx, key):
+        if before is not None and (after := self._dumps()):
+            changed = [p for p in after if before.get(p) != after[p]]
+            if changed:
+                return max(changed, key=after.__getitem__)
+        if ctx is None or not hasattr(ctx, 'engine') or not hasattr(ctx.engine, 'frame_buffer'):
+            return None
+        buffer = ctx.engine.frame_buffer
+        if isinstance(buffer, FrameRingBuffer) and buffer.latest():
+            try:
+                paths = buffer.dump_to_dir(key, runtime_root=self.store.runtime_root)
+                if paths:
+                    return paths[-1].parent
+            except (OSError, ValueError):
+                logging.warning('现场截图保存失败：%s', key, exc_info=True)
+        return None
+
+    def _settle(self, cfg, plugin, result, end, wake, before, ctx):
         key = plugin.id
         if result.status == TaskStatus.MAINTENANCE:
             self._advance_maintenance(cfg, end, result.reason)
@@ -450,12 +483,19 @@ class SchedulerRunner:
             self._halt_for_app_update(cfg, key, result.reason)
         elif result.status == TaskStatus.BLOCKED_REDLINE:
             self._halt_redline(cfg, key, result.reason)
-        elif result.status in (TaskStatus.NEEDS_REVIEW, TaskStatus.FAILED):
+        elif result.status in RETRYABLE:
+            count = cfg.task_states[key].consecutive_failures
+            self._save_result(cfg, plugin, result.payload)
+            self._log(key, f'{plugin.label} 异常，已退避排后让位给健康任务（第 {count}/{HARD_RECOVERY_MAX_PER_TASK} 次）'
+                      f'：{result.reason}，下次 {wake:%H:%M}', level='WARNING')
+        elif result.status == TaskStatus.NEEDS_REVIEW:
             message = f'{plugin.label} 已暂停：{result.reason}'
-            if before is not None and (after := self._dumps()) and (new := after.keys() - before.keys()):
-                message += f'（现场截图：{max(new, key=after.__getitem__)}）'
+            if path := self._failure_dump(before, ctx, key):
+                message += f'（现场截图：{path}）'
             self._log(key, message, level='ERROR')
-            self._save_result(cfg, plugin, result.payload, error=message)
+            alert = self._save_result(cfg, plugin, result.payload, error=message)
+            if cfg.task_states[key].consecutive_failures >= HARD_RECOVERY_MAX_PER_TASK:
+                self._emit('alert', alert)
         else:
             self._save_result(cfg, plugin, result.payload)
             self._summary(plugin, result, end, wake)
@@ -474,15 +514,24 @@ class SchedulerRunner:
                         if not error:
                             return
         if error:
-            self._alert(cfg, key, 'error', error)
-        else:
-            self.store.save(cfg)
+            return self._alert(cfg, key, 'error', error)
+        self.store.save(cfg)
 
-    def _run(self, key, cfg, now, allow):
+    def _record_run(self, run_id, key, start, end, result, updated):
+        from maaura.runtime.runs_store import RunRecord
+        perf = result.perf.format_line(key) if result.perf else ''
+        if perf:
+            logging.info(perf)
+        wake = updated.next_run.isoformat() if updated.next_run else None
+        self.runs_store.append(RunRecord(run_id, key, start.isoformat(), end.isoformat(), result.status.value,
+                                         result.reason, wake, result.spent_tp, result.spent_rp, perf, result.payload))
+        self._record_metrics(run_id, key, end, result)
+        return wake
+
+    def _run(self, key, cfg, now, allow, *, manual=False):
         plugin = self.store.plugins[key]
         if reason := refusal(plugin, allow):
             raise PermissionError(reason)
-        from maaura.runtime.runs_store import RunRecord
         start, run_id = now or now_local(), uuid4().hex
         with DeviceLease('scheduler', runtime_root=self.store.runtime_root, task_id=key):
             cancel = Event()
@@ -490,9 +539,11 @@ class SchedulerRunner:
                 if current_thread() is self._thread and self._stop.is_set():
                     return
                 self._current, self._cancel = key, cancel
-            try:
+            if manual:
                 self._clear_task_errors(cfg, key)
-                state = cfg.task_states[key].for_day(start)
+            state = cfg.task_states[key].for_day(start)
+            ctx = None
+            try:
                 cold = self._game_closed_idle
                 self._game_closed_idle, self._has_touched_game = False, True
                 before = self._dumps()
@@ -502,39 +553,34 @@ class SchedulerRunner:
                 ctx = self._bind_context(ctx, cancel, allow_unverified=allow is True)
                 if cold and not cancel.is_set() and hasattr(ctx.engine, 'start_app'):
                     ctx.engine.start_app()
-                result = self._execute(plugin, ctx, cfg, now, cancel)
+                result = self._execute(plugin, ctx, cfg, now, cancel, manual)
             except RedlineViolationError as exc:
                 result = TaskResult(TaskStatus.BLOCKED_REDLINE, str(exc))
             except TaskCancelledError:
                 result = TaskResult(TaskStatus.NEEDS_REVIEW, '任务已取消')
             except Exception as exc:
                 logging.exception('任务执行失败: %s', key)
-                transaction = get_recovery_mode(plugin) == RecoveryMode.TRANSACTION_VERIFY
-                result = TaskResult(TaskStatus.NEEDS_REVIEW if transaction else TaskStatus.FAILED, str(exc))
+                result = TaskResult(TaskStatus.FAILED, str(exc))
             finally:
                 with self._control:
                     self._current = self._cancel = None
-            if result.status in (TaskStatus.SUCCESS, TaskStatus.WAITING):
+            if result.status == TaskStatus.SUCCESS or (result.status == TaskStatus.WAITING and not state.consecutive_failures):
                 self._needs_home_reset = False
             elif result.status in (TaskStatus.FAILED, TaskStatus.NEEDS_REVIEW, TaskStatus.RECOVERABLE):
                 self._needs_home_reset = True
             end = now or now_local()
-            updated = cfg.task_states[key] = compute_next_state(state, result, end)
+            updated = cfg.task_states[key] = compute_next_state(state, result, end, recovery_mode=get_recovery_mode(plugin))
+            if result.status in RETRYABLE:
+                result = replace(result, status=updated.last_status, reason=updated.last_reason, next_run=updated.next_run)
             cfg.wake_at = cfg.maintenance_next_probe
             try:
-                self._settle(cfg, plugin, result, end, updated.next_run, before)
+                self._settle(cfg, plugin, result, end, updated.next_run, before, ctx)
                 if result.spent_tp or result.spent_rp:
                     self.ledger.record_spend(now=end, spent_tp=result.spent_tp, spent_rp=result.spent_rp)
             except Exception:
                 self._stop.set()  # 持久化失败后不得按旧状态重复消费。
                 raise
-            perf = result.perf.format_line(key) if result.perf else ''
-            if perf:
-                logging.info(perf)
-            wake = updated.next_run.isoformat() if updated.next_run else None
-            self.runs_store.append(RunRecord(run_id, key, start.isoformat(), end.isoformat(), result.status.value,
-                                             result.reason, wake, result.spent_tp, result.spent_rp, perf, result.payload))
-            self._record_metrics(run_id, key, end, result)
+            wake = self._record_run(run_id, key, start, end, result, updated)
         self._emit('finished', dict(task_id=key, run_id=run_id, status=result.status, reason=result.reason,
                                     next_run=wake), cfg.notify_enabled and result.status in (TaskStatus.SUCCESS, TaskStatus.WAITING))
         return result

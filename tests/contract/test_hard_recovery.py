@@ -279,14 +279,31 @@ class RecoveryContract(TestCase):
                 if not result.ok:
                     self.assertIn('超时', result.reason)
 
-    def test_reentry(self):
+    def test_manual_reentry(self):
         self.recover.side_effect = self.recover_now
         self.engine.stop_app.side_effect = lambda: self.assertFalse(self.waits)
         self.engine.start_app.side_effect = lambda: self.assertEqual(self.waits, [0.25] * 8)
         self.p.run.side_effect = [TaskResult(S.RECOVERABLE), TaskResult(S.SUCCESS)]
-        self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
+        self.assertEqual(self.runner.run_task_now(self.p.id).status, S.SUCCESS)
         self.assertEqual([c[0] for c in self.engine.method_calls][:3], ['stop_app', 'start_app', 'capture'])
         self.assertEqual((self.ledger.load().tp, self.ledger.load().rp), (30, 0))
+
+    def test_deferred_reentry_after_healthy(self):
+        self.safe.tier = TaskTier.STANDARD
+        self.recover.side_effect = self.recover_now
+        self.p.run.side_effect = [TaskResult(S.RECOVERABLE), TaskResult(S.SUCCESS)]
+        self.assertEqual(self.runner.tick_once().status, S.RECOVERABLE)
+        self.recover.assert_not_called()
+        self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
+        self.safe.run.assert_called_once()
+        self.assertIsNone(self.runner.tick_once(self.now + timedelta(seconds=299)))
+        self.engine.match.side_effect = [None, COMMON_HOME, COMMON_HOME]
+        self.assertEqual(self.runner.tick_once(self.now + timedelta(seconds=300)).status, S.SUCCESS)
+        self.recover.assert_called_once()
+        self.engine.stop_app.assert_called_once()
+        self.engine.start_app.assert_called_once()
+        self.assertEqual((self.ledger.load().tp, self.ledger.load().rp), (30, 0))
+        self.assertEqual(self.store.load().task_states[self.p.id].consecutive_failures, 0)
 
     def test_independent_limit(self):
         self.p.run.side_effect = JobTimeoutError('timeout')
@@ -304,22 +321,36 @@ class RecoveryContract(TestCase):
         self.store.save(cfg)
         dump = runtime_paths(self.store.runtime_root).tmp / 'dumps' / 'fresh'
         def fail(ctx):
-            dump.mkdir(parents=True, exist_ok=True)
+            if self.p.run.call_count == 3:
+                dump.mkdir(parents=True)
             return TaskResult(S.RECOVERABLE, '网络异常')
         self.p.run.side_effect = fail
         self.recover.return_value = HardRecoveryResult(True, 'ok')
         logs = []
         self.runner.on_event = lambda k, v: logs.append(v) if k == 'log' else None
         self.runner.notifier = Mock()
-        self.assertEqual(self.runner.tick_once().status, S.NEEDS_REVIEW)
+        for attempt in (1, 2):
+            at = self.now + timedelta(minutes=5 * (attempt - 1))
+            self.assertEqual(self.runner.tick_once(at).status, S.RECOVERABLE)
+            cfg = self.store.load()
+            state = cfg.task_states[self.p.id]
+            self.assertEqual((state.consecutive_failures, state.next_run), (attempt, at + timedelta(minutes=5)))
+            self.assertFalse(cfg.alerts)
+            self.runner.notifier.assert_not_called()
+            if attempt == 1:
+                self.assertEqual(self.runner.tick_once(at).status, S.SUCCESS)
+                self.safe.run.assert_called_once()
+                self.runner.notifier.reset_mock()
+        self.assertEqual(self.runner.tick_once(self.now + timedelta(minutes=10)).status, S.NEEDS_REVIEW)
         cfg = SchedulerStore([self.p, self.safe], runtime_root=self.store.runtime_root).load()
         self.assertTrue(cfg.enabled)
-        self.assertEqual((self.p.run.call_count, self.recover.call_count, cfg.alerts[0]['level']), (4, 3, 'error'))
-        self.assertEqual([e['level'] for e in logs], ['INFO', 'WARNING', 'WARNING', 'WARNING', 'ERROR'])
+        self.assertEqual((self.p.run.call_count, self.recover.call_count, cfg.alerts[0]['level']), (3, 1, 'error'))
+        self.assertEqual([e['level'] for e in logs], ['INFO', 'WARNING', 'INFO', 'INFO', 'INFO', 'WARNING', 'INFO', 'ERROR'])
         self.assertIn('网络异常', logs[-1]['message'])
         self.assertIn(str(dump), logs[-1]['message'])
         self.runner.notifier.assert_called_once_with('error', cfg.alerts[0])
-        self.assertEqual(pick_next_due_task([self.p, self.safe], cfg, self.now).plugin_id, 'probe')
+        self.runner.reset_task_on_enable(self.safe.id)
+        self.assertEqual(pick_next_due_task([self.p, self.safe], self.store.load(), self.now).plugin_id, 'probe')
         self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
         self.runner.reset_task(self.p.id)
         self.assertFalse(self.store.load().alerts)
