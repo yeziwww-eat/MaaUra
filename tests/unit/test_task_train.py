@@ -16,9 +16,7 @@ from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
-
 def item(t, x=240, y=1093): return OcrItem(t, 1., (x, y, 20, 20))
-
 LINE = (item('ＴＰ'), item('35', 460), item('50', 320), item('999', 559, 1070))
 FIXED_IDS = ['ura_1', 'aoharu_2', 'mant_3', 'grand_live_4', 'grand_masters_5', 'larc_6',
              'uaf_7', 'food_8', 'mech_9', 'legends_10', 'island_11']
@@ -37,7 +35,6 @@ class Replay:
         for name in ('evo_check', 'evo_radio', 'awaken_radio'):
             self.matcher.register_template_array(f'train/{name}.png', self.icon)
     def swipe(self, *args, asserted_screen): self.swipes.append((args, asserted_screen))
-
     def capture(self, *, tag):
         self.perf.captures += 1
         self.screen = next(self.frames)
@@ -70,7 +67,6 @@ class Replay:
             for y in self.screen[1:]:
                 frame[y-15:y+15, 55:85] = self.icon
         return frame
-
     def match(self, frame, specs, *, redline_specs):
         visible = self.screen if isinstance(self.screen, tuple) else (self.screen,)
         hit = next((p for p in (*redline_specs, *specs) if p in visible), None)
@@ -111,15 +107,24 @@ class Replay:
     def tap(self, x, y, *, asserted_screen, allow_danger_band): self.clicks.append((x, y))
     def dump_failure_frames(self, reason, *, runtime_root): self.dumps.append(reason)
 
-class TestTrain(TestCase):
+class TrainReplayCase(TestCase):
+    def menu_clock(self, *, capture_time=0):
+        clock = self.enterContext(patch('maaura.tasks.train.runner.monotonic', return_value=0))
+        def advance(seconds):
+            clock.return_value = round(clock.return_value + seconds + capture_time, 2)
+        self.enterContext(patch('maaura.tasks.train.runner.sleep', side_effect=advance))
+        self.enterContext(patch.multiple('maaura.tasks.train.scenarios', monotonic=clock, sleep=advance))
+        return clock
     def play(self, *frames, tp=50, allow_unverified=False, **options):
         ledger = ResourceLedger(runtime_root=(root := Path(self.enterContext(TemporaryDirectory()))))
         if tp is not None:
             ledger.observe_tp(tp, now=now_local())
         self.engine, plugin = Replay(frames), TrainPlugin()
-        ctx = TaskContext('train', plugin.validate_settings({'dry_run': True} | options), self.engine, Navigator(self.engine), ledger, root,
+        ctx = TaskContext('train', plugin.validate_settings({'dry_run': self.dry_run} | options), self.engine, Navigator(self.engine), ledger, root,
                           allow_unverified=allow_unverified)
         return plugin.run(ctx)
+class TestTrain(TrainReplayCase):
+    dry_run = True
     def test_settings_schema(self):
         schema = (plugin := TrainPlugin()).settings_schema()
         self.assertCountEqual([f['key'] for f in schema], plugin.default_settings().keys())
@@ -475,13 +480,6 @@ class TestTrain(TestCase):
             self.assertEqual(r.reason, '确认后未核实进入自主训练（严禁重试扣 TP）')
             self.assertEqual(self.engine.clicks, [(510, 1180)])
 
-    def menu_clock(self, *, capture_time=0):
-        clock = self.enterContext(patch('maaura.tasks.train.runner.monotonic', return_value=0))
-        def advance(seconds):
-            clock.return_value = round(clock.return_value + seconds + capture_time, 2)
-        self.enterContext(patch('maaura.tasks.train.runner.sleep', side_effect=advance))
-        self.enterContext(patch.multiple('maaura.tasks.train.scenarios', monotonic=clock, sleep=advance))
-        return clock
     def test_menu_button_after_three_seconds(self):
         clock = self.menu_clock(capture_time=.6)
         r = self.play(FINAL, RUNNING, MENU[:1], MENU[:1], MENU[:1], MENU, COMMON_HOME,
@@ -561,6 +559,8 @@ class TestTrain(TestCase):
             r = self.play((s.TRAIN_PANEL, '剩餘時間 0：02：03'), tp=None)
         self.assertEqual((r.status, r.next_run), (Status.WAITING, now + timedelta(seconds=138)))
         self.assertFalse(self.engine.clicks)
+class TestSettlement(TrainReplayCase):
+    dry_run = False
     def test_settlement(self):
         p = (s.SKILL_PAGE, 20, 600, (615,), '升序', '省略說明OFF')
         reward = [item('新增粉絲', 200, 400), item('+12,345', 450, 400), item('玩家經驗值＋1,234', 200, 600)]

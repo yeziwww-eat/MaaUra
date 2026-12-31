@@ -92,6 +92,8 @@ def _enter_skills(ctx, frame):
 
 
 def _settle(ctx, spec, frame=None):
+    if ctx.settings['dry_run']:
+        return TaskResult(Status.SKIPPED, '演练模式跳过培育结算')
     remaining_pt = None
     if spec == s.TRAIN_HISTORY:
         s.tap(ctx, spec, (360, 1178))
@@ -473,6 +475,8 @@ def _start(ctx, payload, *, allow_retire=True):
                 return _start(ctx, payload, allow_retire=False)
             return result
         footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
+        if spec == COMMON_HOME and ctx.settings['dry_run'] and '确定因子前' in footer.replace('確', '确'):
+            return TaskResult(Status.SKIPPED, '演练模式跳过待确定因子结算', payload=payload)
         page = header + text + footer
         s.reject_destructive(page)
         watch.protected |= spec == s.FINAL_TITLE or s.protected_page(page)

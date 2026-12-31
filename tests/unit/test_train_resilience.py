@@ -29,6 +29,8 @@ class ReplayWithFallback(Replay):
         return self.screen
 
     def ocr_roi(self, frame, roi, *, only_rec):
+        if isinstance(self.screen, tuple) and self.screen[0] == COMMON_HOME:
+            return (item(self.screen[1]),) if roi[1] == 925 else ()
         if roi == s.TP_LINE and isinstance(self.screen, list):
             return ()
         return super().ocr_roi(frame, roi, only_rec=only_rec)
@@ -82,7 +84,7 @@ class TestColorNavigation(TestCase):
                         self.assertIsNotNone(matcher.match_screen(gray, plain))
                         self.assertIsNone(matcher.match_screen(gray, spec))
 
-    def run_frames(self, *frames):
+    def run_frames(self, *frames, dry_run=False):
         root = Path(self.enterContext(TemporaryDirectory()))
         ledger = ResourceLedger(runtime_root=root)
         ledger.observe_tp(50, now=now_local())
@@ -95,7 +97,7 @@ class TestColorNavigation(TestCase):
             now += seconds + .95
 
         nav = Navigator(self.engine, sleep_fn=advance, monotonic_fn=lambda: now)
-        ctx = TaskContext('train', {'enabled': True, 'dry_run': True}, self.engine, nav, ledger, root)
+        ctx = TaskContext('train', {'enabled': True, 'dry_run': dry_run}, self.engine, nav, ledger, root)
         with patch('maaura.tasks.train.runner.monotonic', side_effect=lambda: now), \
                 patch('maaura.tasks.train.runner.sleep', side_effect=advance):
             return TrainPlugin().run(ctx)
@@ -103,7 +105,7 @@ class TestColorNavigation(TestCase):
     def test_inherit_retry_popup_and_support(self):
         character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
         result = self.run_frames(ISLAND, character, *([s.INHERIT] * 5), s.PASS_NOTICE,
-                                 s.SUPPORT_READY, FINAL, FINAL, FINAL)
+                                 s.SUPPORT_READY, FINAL, FINAL, FINAL, dry_run=True)
         self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 35))
         self.assertEqual(self.engine.loop_frames, 6)
         self.assertEqual(self.engine.clicks, [(360, 955)] * 2 + [(360, 1078)] * 2 + [(201, 833), (390, 1078)])
@@ -143,6 +145,19 @@ class TestTrainResilience(TestCase):
             with patch('maaura.tasks.train.runner.sleep', side_effect=advance):
                 return TrainPlugin().run(ctx)
 
+    def test_dry_run_preserves_pending_factor(self):
+        factor = [item('因子獲得', 180, 10), item('再次獲得因子', 118, 1145), item('確定因子', 452, 1160)]
+        for page in ((COMMON_HOME, '確定因子前'), (COMMON_HOME, '确定因子前'), factor, s.TRAIN_END):
+            with self.subTest(page=page):
+                result = self.play(page, dry_run=True)
+                self.assertEqual((result.status, result.spent_tp, result.perf.fullscreen_ocr_calls), (Status.SKIPPED, 0, 0))
+                self.assertEqual(self.engine.clicks, [])
+                if isinstance(page, tuple):
+                    self.assertIs(result.payload['confirm_clicked'], False)
+                    self.assertEqual(result.reason, '演练模式跳过待确定因子结算')
+                else:
+                    self.assertEqual(result.reason, '演练模式跳过培育结算')
+
     def test_opening_popup(self):
         result = self.play(ISLAND, NEWS, NEWS, NEWS, FINAL)
         self.assertEqual((result.status, result.spent_tp, result.payload['tp_after']), (Status.SKIPPED, 0, 35))
@@ -154,7 +169,7 @@ class TestTrainResilience(TestCase):
         factor = [item('因子獲得', 180, 10), item('再次獲得因子', 118, 1145), item('確定因子', 452, 1160)]
         confirm = [item('確定要獲得此因子', 120, 550), item('確認', 517, 773)]
         reward = [item('周年稱號解鎖', 200, 390), CLOSE]
-        result = self.play(factor, confirm, reward, reward, reward, COMMON_HOME)
+        result = self.play(factor, confirm, reward, reward, reward, COMMON_HOME, dry_run=False)
         self.assertEqual((result.status, result.perf.fullscreen_ocr_calls), (Status.SUCCESS, 1))
         self.assertEqual(self.engine.clicks, [(512, 1178), (527, 783), (360, 832)])
 
