@@ -22,6 +22,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,34 @@ TESTS_DIR = ROOT / "tests"
 
 MAX_SOURCE_LINES = 800
 MAX_FILES_PER_PLUGIN = 8
+
+# 每次迁移固定页面到模板后同步调低预算，防止旧调用回流。
+DEFAULT_NEW_PLUGIN_OCR_BUDGET = 3
+PLUGIN_OCR_BUDGET: dict[str, int] = {
+    "arena": 8,
+    "daily_gifts": 1,
+    "daily_race": 4,
+    "home": 3,
+    "legend_race": 27,
+    "monthly_shop": 3,
+    "nationwide_tour": 1,
+    "story": 5,
+    "train": 14,
+}
+_OCR_METHODS = {"ocr_roi", "ocr_roi_text", "fullscreen_ocr_fallback"}
+
+# 两类迁移进度不同，阶段 3 接入 Navigator.probe_unknown 后分别清空。
+_LEGACY_PRIVATE_REDLINE_PLUGINS: frozenset[str] = frozenset({
+    "daily_gifts", "legend_race", "monthly_shop", "nationwide_tour", "story", "train",
+})
+_LEGACY_DIRECT_FALLBACK_PLUGINS: frozenset[str] = frozenset({
+    "arena", "daily_gifts", "daily_race", "legend_race", "monthly_shop", "nationwide_tour", "story", "train",
+})
+_ENGINE_BUSINESS_TERMS = (
+    "continue_" + "career", "继续" + "培育", "繼續" + "培育",
+    "再次" + "参赛", "再次" + "參賽", "巡演" + "完成",
+    "殿堂" + "赛马娘", "殿堂" + "賽馬娘", "最後" + "確認", "最后" + "确认",
+)
 
 # 用分段拼接避免本规则字面量触发自身检查
 _PERSONAL_PATH_RE = re.compile(
@@ -95,7 +124,80 @@ def _imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
     return found
 
 
-def check_workspace(root: Path = ROOT) -> list[Violation]:
+def _check_engine(tree: ast.AST, rel: str) -> list[Violation]:
+    violations = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name == "match":
+                for part in ast.walk(node):
+                    if isinstance(part, ast.Constant) and part.value == "common." + "refill_confirm":
+                        violations.append(Violation(
+                            "ENGINE_BUSINESS_HARDCODE", rel, part.lineno,
+                            "match 不得为恢复确认模板设置特例",
+                        ))
+            text = node.name
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+        elif isinstance(node, ast.alias):
+            text = node.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            text = node.module
+        else:
+            continue
+        if any(term in text.lower() for term in _ENGINE_BUSINESS_TERMS):
+            violations.append(Violation(
+                "ENGINE_BUSINESS_HARDCODE", rel, node.lineno, "通用识别引擎禁止硬编码业务弹窗特例",
+            ))
+    return violations
+
+
+def _ocr_count(tree: ast.AST) -> int:
+    return sum(
+        1 for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _OCR_METHODS
+    )
+
+
+def count_plugin_ocr_calls(root: Path = ROOT) -> dict[str, int]:
+    src_dir = root / "src" / "maaura"
+    counts: Counter[str] = Counter()
+    for path in _iter_py_files(src_dir / "tasks"):
+        plugin = _plugin_name_of(path, src_dir)
+        if plugin is not None:
+            counts[plugin] += _ocr_count(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+    return dict(counts)
+
+
+def _uses_symbol(node: ast.AST, module: str, name: str) -> bool:
+    if isinstance(node, ast.ImportFrom):
+        return node.module == module and any(alias.name == name for alias in node.names)
+    if isinstance(node, ast.Call):
+        return (isinstance(node.func, ast.Name) and node.func.id == name) or (
+            isinstance(node.func, ast.Attribute) and node.func.attr == name
+        )
+    return False
+
+
+def _check_plugin(tree: ast.AST, rel: str, plugin: str, strict: bool) -> list[Violation]:
+    redline = strict or plugin not in _LEGACY_PRIVATE_REDLINE_PLUGINS
+    fallback = strict or plugin not in _LEGACY_DIRECT_FALLBACK_PLUGINS
+    violations = []
+    for node in ast.walk(tree):
+        if redline and _uses_symbol(node, "maaura.vision.redline", "RedlineVerdict"):
+            violations.append(Violation(
+                "NO_PRIVATE_REDLINE_FABRICATION", rel, node.lineno,
+                "插件禁止自行构造红线判定，请使用 Navigator.probe_unknown",
+            ))
+        if fallback and _uses_symbol(node, "maaura.vision.fallback", "classify_unknown_screen"):
+            violations.append(Violation(
+                "NO_DIRECT_FALLBACK_IN_PLUGIN", rel, node.lineno,
+                "插件禁止直接兜底，请使用 Navigator.ui_loop 或 Navigator.probe_unknown",
+            ))
+    return violations
+
+
+def check_workspace(root: Path = ROOT, *, strict_plugins: bool = False) -> list[Violation]:
     violations: list[Violation] = []
     src_dir = root / "src" / "maaura"
     tests_dir = root / "tests"
@@ -117,6 +219,7 @@ def check_workspace(root: Path = ROOT) -> list[Violation]:
     # 2. 扫描 src/maaura 业务源码
     src_files = _iter_py_files(src_dir)
     plugin_file_counts: dict[str, int] = {}
+    ocr_counts: Counter[str] = Counter()
 
     for py_file in src_files:
         rel = _rel(py_file, root)
@@ -178,6 +281,12 @@ def check_workspace(root: Path = ROOT) -> list[Violation]:
                 Violation("SYNTAX_ERROR", rel, exc.lineno or 0, f"Python 语法错误: {exc.msg}")
             )
             continue
+
+        if rel == "src/maaura/vision/engine.py":
+            violations.extend(_check_engine(tree, rel))
+        if plugin is not None:
+            ocr_counts[plugin] += _ocr_count(tree)
+            violations.extend(_check_plugin(tree, rel, plugin, strict_plugins))
 
         # 2a. 禁止 sys.path.insert/append 与裸 except:
         for node in ast.walk(tree):
@@ -246,6 +355,14 @@ def check_workspace(root: Path = ROOT) -> list[Violation]:
                             f"核心层 {layer} 禁止直接导入具体插件 tasks.{target}，只能通过 tasks._base / tasks.registry 交互",
                         )
                     )
+
+    for plugin, count in sorted(ocr_counts.items()):
+        limit = PLUGIN_OCR_BUDGET.get(plugin, DEFAULT_NEW_PLUGIN_OCR_BUDGET)
+        if count > limit:
+            violations.append(Violation(
+                "OCR_CALL_RATCHET", f"src/maaura/tasks/{plugin}", 0,
+                f"插件直接 OCR 调用 {count} 次超过棘轮上限 {limit} 次（只准降不准涨；认固定页面/按钮请用彩色模板）",
+            ))
 
     for plugin, count in sorted(plugin_file_counts.items()):
         if count > MAX_FILES_PER_PLUGIN:

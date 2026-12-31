@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from maaura.cli.hygiene import check_workspace
+from maaura.cli.hygiene import check_workspace, count_plugin_ocr_calls
 from maaura.tasks._base import RiskLevel, TaskCategory, get_plugin_category
 from maaura.tasks.registry import get_plugin, plugin_ids
 
@@ -53,6 +53,77 @@ class HygieneGateTests(unittest.TestCase):
             rules = {v.rule for v in check_workspace(root)}
             self.assertIn("WORKSPACE_TRASH", rules)
             self.assertIn("AST_EXEC_TEST", rules)
+
+    def test_blocks_engine_business_hardcode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / 'src/maaura/vision/engine.py'
+            engine.parent.mkdir(parents=True)
+            for code in (
+                'from maaura.vision.popup import continue_career_cancel as cancel',
+                'import maaura.vision.continue_career_cancel',
+                'def _is_continue_career_false_positive(): pass',
+                'def match(key): return key == "common.refill_confirm"',
+                *(f'title = {word!r}' for word in (
+                    '继续培育', '繼續培育', '再次参赛', '再次參賽', '巡演完成', '殿堂赛马娘', '最後確認',
+                )),
+            ):
+                with self.subTest(code=code):
+                    engine.write_text(code, encoding='utf-8')
+                    self.assertEqual([v.rule for v in check_workspace(root)], ['ENGINE_BUSINESS_HARDCODE'])
+            engine.write_text('# 继续培育\ndef match(key): return templates[key]', encoding='utf-8')
+            self.assertEqual(check_workspace(root), [])
+
+    def test_ocr_call_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tasks = root / 'src/maaura/tasks'
+            demo = tasks / 'demo/runner.py'
+            demo.parent.mkdir(parents=True)
+            call = 'ctx.engine.ocr_roi(frame)\n'
+            demo.write_text(call * 4, encoding='utf-8')
+            violation, = check_workspace(root)
+            self.assertEqual((violation.rule, violation.path, violation.line),
+                             ('OCR_CALL_RATCHET', 'src/maaura/tasks/demo', 0))
+            demo.write_text(call * 3 + 'ref = ctx.engine.ocr_roi_text\n# engine.ocr_roi()', encoding='utf-8')
+            self.assertEqual(count_plugin_ocr_calls(root), {'demo': 3})
+            self.assertEqual(check_workspace(root), [])
+            gifts = tasks / 'daily_gifts'
+            gifts.mkdir()
+            (gifts / 'runner.py').write_text('engine.ocr_roi_text(frame)', encoding='utf-8')
+            self.assertEqual(check_workspace(root), [])
+            (gifts / 'extra.py').write_text('engine.fullscreen_ocr_fallback()', encoding='utf-8')
+            self.assertEqual(count_plugin_ocr_calls(root), {'demo': 3, 'daily_gifts': 2})
+            violation, = check_workspace(root)
+            self.assertEqual((violation.rule, violation.path), ('OCR_CALL_RATCHET', 'src/maaura/tasks/daily_gifts'))
+
+    def test_blocks_private_redline_fabrication(self) -> None:
+        self._check_plugin_gate(
+            'NO_PRIVATE_REDLINE_FABRICATION', ('alpha', 'arena', 'daily_race', 'home'), 'story',
+            ('raise RedlineViolationError(RedlineVerdict(...))', 'redline.RedlineVerdict()',
+             'from maaura.vision.redline import RedlineVerdict as Verdict'),
+        )
+
+    def test_blocks_direct_fallback_in_plugin(self) -> None:
+        self._check_plugin_gate(
+            'NO_DIRECT_FALLBACK_IN_PLUGIN', ('alpha', 'home'), 'arena',
+            ('from maaura.vision.fallback import classify_unknown_screen',
+             'classify_unknown_screen(frame)', 'fallback.classify_unknown_screen(frame)'),
+        )
+
+    def _check_plugin_gate(self, rule, plugins, legacy, samples) -> None:
+        for plugin in (*plugins, legacy):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                runner = root / 'src/maaura/tasks' / plugin / 'runner.py'
+                runner.parent.mkdir(parents=True)
+                for code in samples:
+                    with self.subTest(plugin=plugin, code=code):
+                        runner.write_text(code, encoding='utf-8')
+                        violations = check_workspace(root, strict_plugins=plugin == legacy)
+                        self.assertEqual([v.rule for v in violations], [rule])
+                runner.write_text('navigator.probe_unknown(frame)', encoding='utf-8')
+                self.assertEqual(check_workspace(root, strict_plugins=True), [])
 
     def test_registry_order_and_safe_defaults(self) -> None:
         self.assertEqual(plugin_ids(), (
