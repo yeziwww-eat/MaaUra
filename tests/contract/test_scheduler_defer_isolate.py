@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from threading import Event
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock
@@ -36,6 +38,40 @@ class DeferContract(TestCase):
         self.runs = []
         self.runner = SchedulerRunner(self.store, Mock(return_value=self.ctx), Mock(), self.runs,
                                       on_event=self.events, notifier=self.notify, hard_recovery_fn=self.recover)
+
+    def test_late_settlement_persists_disable(self):
+        started, release = Event(), Event()
+
+        def slow(ctx):
+            started.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError('未收到释放信号')
+            return TaskResult(S.SUCCESS, payload={'stage': 2})
+
+        self.bad.run.side_effect = slow
+        self.store.save = Mock(wraps=self.store.save)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self.runner.tick_once, self.at)
+            try:
+                self.assertTrue(started.wait(timeout=3))
+                self.assertFalse(self.runner.stop_and_disable(timeout_s=.01))
+                self.assertTrue(self.runner.pending_disable)
+            finally:
+                release.set()
+            self.assertEqual(future.result(timeout=3).status, S.SUCCESS)
+        self.store.save.assert_called_once()
+        cfg = self.store.load()
+        self.assertFalse(cfg.enabled)
+        self.assertFalse(self.runner.pending_disable)
+        self.assertEqual(cfg.task_states[self.bad.id].payload, {'stage': 2})
+
+    def test_stop_revokes_accepted_generation(self):
+        generation = self.runner.stop_generation
+        self.runner.stop()
+        self.assertEqual(self.runner.stop_generation, generation + 1)
+        self.assertEqual(self.runner.run_task_now(self.good.id, generation=generation).status, S.SKIPPED)
+        self.good.run.assert_not_called()
+        self.assertEqual(self.runner.run_task_now(self.good.id).status, S.SUCCESS)
 
     def test_due_healthy_first_then_retry_success(self):
         self.bad.run.side_effect = [TaskResult(S.FAILED), TaskResult(S.SUCCESS)]

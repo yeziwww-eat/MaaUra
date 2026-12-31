@@ -1,10 +1,11 @@
 import logging
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from threading import Event, Lock, Thread, current_thread
 from time import monotonic
 from uuid import uuid4
-from maaura.core.clock import game_day_key, now_local
+from maaura.core.clock import game_day_key, next_game_day_reset, now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.core.device_lease import DeviceLease
 from maaura.runtime.context import TaskContext
@@ -13,7 +14,7 @@ from maaura.runtime.server_probe import ProbeState, ServerStatusProbe, safe_prob
 from maaura.core.paths import runtime_paths
 from maaura.scheduler.models import TaskRuntimeState
 from maaura.scheduler.policy import (HARD_RECOVERY_MAX_PER_TASK, PAUSED, RETRYABLE, clear_maintenance, compute_next_state,
-                                     enter_or_advance_maintenance, needs_daily_reset_restart,
+                                     PRE_RESET_QUIET_S, enter_or_advance_maintenance, needs_daily_reset_restart,
                                      pick_next_due_task, pre_reset_quiet_until, refusal)
 from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS
 from maaura.vision.frame_buffer import FrameRingBuffer
@@ -60,6 +61,8 @@ class SchedulerRunner:
         self.on_event, self.notifier = on_event, notifier
         self._serial, self._control, self._stop = Lock(), Lock(), Event()
         self._thread, self._delay = None, 1
+        self._pending_disable: bool = False
+        self._stop_generation: int = 0
         self._needs_home_reset: bool = False
         self._game_closed_idle = self._has_touched_game = False
         self._last_business_id: str | None = None
@@ -73,6 +76,36 @@ class SchedulerRunner:
     @property
     def current_task_id(self) -> str | None:
         return self._current
+
+    @property
+    def pending_disable(self) -> bool:
+        with self._control:
+            return self._pending_disable
+
+    @property
+    def stop_generation(self) -> int:
+        with self._control:
+            return self._stop_generation
+
+    def _save(self, cfg):
+        with self._control:
+            if self._pending_disable:
+                cfg.enabled = False
+        self.store.save(cfg)
+        # 落盘期间不能阻塞取消，写失败也不能提前清除关闭意图。
+        if not cfg.enabled:
+            with self._control:
+                self._pending_disable = False
+
+    @contextmanager
+    def _serialized(self):
+        with self._serial:
+            try:
+                yield
+            finally:
+                # 兼顾没有业务结算的提前返回，以及落盘后才收到的急停。
+                if self.pending_disable:
+                    self._save(self.store.load())
 
     def cancel_current(self):
         with self._control:
@@ -90,7 +123,7 @@ class SchedulerRunner:
         cfg.alerts = [a for a in cfg.alerts if a['task_id'] != key]
 
     def reset_task_on_enable(self, task_id: str):
-        with self._serial:
+        with self._serialized():
             cfg = self.store.load()
             if cfg.task_states[task_id].last_status in (*PAUSED, *RETRYABLE):
                 self._needs_home_reset = True
@@ -99,7 +132,7 @@ class SchedulerRunner:
             state.last_status = state.next_run = None
             state.last_reason = ''
             cfg.wake_at = cfg.maintenance_next_probe
-            self.store.save(cfg)
+            self._save(cfg)
             self._wake.set()
 
     reset_task = reset_task_on_enable
@@ -121,19 +154,19 @@ class SchedulerRunner:
     def _alert(self, cfg, task_id, level, message):
         alert = dict(id=uuid4().hex, task_id=task_id, level=level, message=message, created_at=now_local().isoformat())
         cfg.alerts.append(alert)
-        self.store.save(cfg)
+        self._save(cfg)
         self._emit(level, alert, cfg.notify_enabled)
         return alert
 
     def push_alert(self, task_id, level, message):
-        with self._serial:
+        with self._serialized():
             return self._alert(self.store.load(), task_id, level, message)
 
     def dismiss_alert(self, alert_id):
-        with self._serial:
+        with self._serialized():
             cfg = self.store.load()
             cfg.alerts = [a for a in cfg.alerts if a['id'] != alert_id]
-            self.store.save(cfg)
+            self._save(cfg)
 
     def _emit(self, kind, payload, notify=False):
         for hook in (self.on_event, self.notifier if notify else None):
@@ -143,13 +176,15 @@ class SchedulerRunner:
                 except Exception:
                     logging.exception('非关键通知失败: %s', kind)
 
-    def run_task_now(self, task_id, *, allow_unverified=False):
-        with self._serial:
-            return self._run(task_id, self.store.load(), None, allow_unverified, manual=True)
+    def run_task_now(self, task_id, *, allow_unverified=False, generation: int | None = None):
+        with self._serialized():
+            if generation is not None and generation != self.stop_generation:
+                return TaskResult(TaskStatus.SKIPPED, '手动请求已被急停取消')
+            return self._run(task_id, self.store.load(), None, allow_unverified, manual=True, generation=generation)
 
     def _advance_maintenance(self, cfg, at, reason):
         self._delay = enter_or_advance_maintenance(cfg, at, reason or '官服维护中')
-        self.store.save(cfg)
+        self._save(cfg)
         self._log(None, f'官服维护中：{cfg.maintenance_reason}，下次探测 {cfg.wake_at:%H:%M}', level='WARNING')
         self._emit('maintenance', _maintenance_snapshot(cfg), cfg.notify_enabled)
 
@@ -169,7 +204,7 @@ class SchedulerRunner:
         self._wake.set()
         hint = '请前往应用商店更新客户端后再恢复挂机'
         if any(a['level'] == 'error' and a['message'].endswith(hint) for a in cfg.alerts):
-            self.store.save(cfg)
+            self._save(cfg)
         else:
             self._alert(cfg, key, 'error', f'{reason or "客户端强制更新"}；{hint}')
 
@@ -196,7 +231,7 @@ class SchedulerRunner:
                     self._current = self._cancel = None
         if result.status == TaskStatus.SUCCESS:
             clear_maintenance(cfg)
-            self.store.save(cfg)
+            self._save(cfg)
             self._delay = 0.1
             self._log(None, '维护结束，恢复调度')
             self._emit('maintenance_cleared', _maintenance_snapshot(cfg), cfg.notify_enabled)
@@ -209,7 +244,7 @@ class SchedulerRunner:
         return result
 
     def probe_maintenance_now(self, now=None) -> dict:
-        with self._serial:
+        with self._serialized():
             cfg = self.store.load()
             if cfg.maintenance_mode:
                 self._probe_maintenance(cfg, now or now_local())
@@ -271,7 +306,7 @@ class SchedulerRunner:
                 return
         self._daily_restart_retries.clear()
         cfg.last_daily_restart_day, cfg.wake_at = day, None
-        self.store.save(cfg)
+        self._save(cfg)
         self._delay = 0.1
         if outcome.ok:
             self._log(None, '跨日重启完成')
@@ -296,7 +331,7 @@ class SchedulerRunner:
         self._log(None, f'队列空闲，已关闭游戏省电{wake}')
 
     def tick_once(self, now=None):
-        with self._serial:
+        with self._serialized():
             cfg, at = self.store.load(), now or now_local()
             if cfg.maintenance_mode:
                 if not cfg.enabled:
@@ -309,10 +344,10 @@ class SchedulerRunner:
             if cfg.enabled and cfg.daily_reset_restart:
                 if not cfg.last_daily_restart_day:
                     cfg.last_daily_restart_day = game_day_key(at)
-                    self.store.save(cfg)
+                    self._save(cfg)
                 if resume_at := pre_reset_quiet_until(at):
                     cfg.wake_at = resume_at
-                    self.store.save(cfg)
+                    self._save(cfg)
                     self._delay = (resume_at - at).total_seconds()
                     return
                 if needs_daily_reset_restart(cfg, at):
@@ -324,13 +359,17 @@ class SchedulerRunner:
             if pick.plugin_id and pick.wake_at <= at:
                 self._delay = 0.1
                 return self._run(pick.plugin_id, cfg, now, False)
-            if changed or cfg.wake_at != pick.wake_at:
-                cfg.wake_at = pick.wake_at
-                self.store.save(cfg)
+            wake = pick.wake_at
+            if cfg.enabled and cfg.daily_reset_restart:
+                quiet = next_game_day_reset(at) - timedelta(seconds=PRE_RESET_QUIET_S)
+                wake = min(wake, quiet) if wake else quiet
+            if changed or cfg.wake_at != wake:
+                cfg.wake_at = wake
+                self._save(cfg)
             self._close_idle(cfg, at)
             self._delay = cfg.poll_interval_s
-            if pick.wake_at:
-                self._delay = min(self._delay, (pick.wake_at - at).total_seconds())
+            if wake:
+                self._delay = min(self._delay, (wake - at).total_seconds())
 
     def _at_home(self, engine):
         frame = engine.capture(tag='scheduler.isolation')
@@ -375,14 +414,17 @@ class SchedulerRunner:
             if self._at_home(ctx.engine):
                 return None
             reason = outcome.reason
-        except (DeviceConnectionError, JobTimeoutError) as exc:
+        except RedlineViolationError:
+            raise
+        except Exception as exc:
+            logging.exception('前置清场异常，未启动任务：%s', plugin.id)
             reason = str(exc)
         # 尚未重入任务，不能把清场失败当成业务跳过清零连败。
         status = TaskStatus.WAITING if cfg.task_states[plugin.id].consecutive_failures else TaskStatus.SKIPPED
         return TaskResult(status, f'隔离未确认主页，暂缓启动：{reason}',
                           (now or now_local()) + timedelta(seconds=30))
 
-    def _execute(self, plugin, ctx, cfg, now, cancel, manual):
+    def _prepare(self, plugin, ctx, cfg, now, cancel):
         baseline = self._is_baseline(plugin)
         # 业务成功也可能停留在子页，同一任务续跑则保留现场。
         switching = self._last_business_id is not None and self._last_business_id != plugin.id
@@ -391,8 +433,10 @@ class SchedulerRunner:
                 and hasattr(ctx.engine, 'capture') and hasattr(ctx.engine, 'match')):
             if cancel.is_set():
                 raise TaskCancelledError(plugin.id)
-            if stop := self._isolate(plugin, ctx, cfg, now, cancel):
-                return stop
+            return self._isolate(plugin, ctx, cfg, now, cancel)
+
+    def _execute(self, plugin, ctx, cfg, now, cancel, manual):
+        baseline = self._is_baseline(plugin)
         recover = self._recover or perform_hard_recovery
         ready = True
         for attempt in range(HARD_RECOVERY_MAX_PER_TASK + 1):
@@ -515,7 +559,7 @@ class SchedulerRunner:
                             return
         if error:
             return self._alert(cfg, key, 'error', error)
-        self.store.save(cfg)
+        self._save(cfg)
 
     def _record_run(self, run_id, key, start, end, result, updated):
         from maaura.runtime.runs_store import RunRecord
@@ -528,7 +572,7 @@ class SchedulerRunner:
         self._record_metrics(run_id, key, end, result)
         return wake
 
-    def _run(self, key, cfg, now, allow, *, manual=False):
+    def _run(self, key, cfg, now, allow, *, manual=False, generation=None):
         plugin = self.store.plugins[key]
         if reason := refusal(plugin, allow):
             raise PermissionError(reason)
@@ -536,13 +580,13 @@ class SchedulerRunner:
         with DeviceLease('scheduler', runtime_root=self.store.runtime_root, task_id=key):
             cancel = Event()
             with self._control:
+                if generation is not None and generation != self._stop_generation:
+                    return TaskResult(TaskStatus.SKIPPED, '手动请求已被急停取消')
                 if current_thread() is self._thread and self._stop.is_set():
                     return
                 self._current, self._cancel = key, cancel
-            if manual:
-                self._clear_task_errors(cfg, key)
             state = cfg.task_states[key].for_day(start)
-            ctx = None
+            ctx = deferred = None
             try:
                 cold = self._game_closed_idle
                 self._game_closed_idle, self._has_touched_game = False, True
@@ -553,7 +597,14 @@ class SchedulerRunner:
                 ctx = self._bind_context(ctx, cancel, allow_unverified=allow is True)
                 if cold and not cancel.is_set() and hasattr(ctx.engine, 'start_app'):
                     ctx.engine.start_app()
-                result = self._execute(plugin, ctx, cfg, now, cancel, manual)
+                result = self._prepare(plugin, ctx, cfg, now, cancel)
+                if result is None:
+                    if manual:
+                        self._clear_task_errors(cfg, key)
+                        state = cfg.task_states[key].for_day(start)
+                    result = self._execute(plugin, ctx, cfg, now, cancel, manual)
+                elif result.status in (TaskStatus.SKIPPED, TaskStatus.WAITING):
+                    deferred = result
             except RedlineViolationError as exc:
                 result = TaskResult(TaskStatus.BLOCKED_REDLINE, str(exc))
             except TaskCancelledError:
@@ -564,6 +615,14 @@ class SchedulerRunner:
             finally:
                 with self._control:
                     self._current = self._cancel = None
+            if deferred is not None:
+                self._needs_home_reset = True
+                cfg.task_states[key].next_run = deferred.next_run
+                self._save(cfg)
+                self._log(key, deferred.reason, level='WARNING')
+                self._emit('finished', dict(task_id=key, run_id=run_id, status=deferred.status,
+                                            reason=deferred.reason, next_run=deferred.next_run.isoformat()))
+                return deferred
             if result.status == TaskStatus.SUCCESS or (result.status == TaskStatus.WAITING and not state.consecutive_failures):
                 self._needs_home_reset = False
             elif result.status in (TaskStatus.FAILED, TaskStatus.NEEDS_REVIEW, TaskStatus.RECOVERABLE):
@@ -623,9 +682,13 @@ class SchedulerRunner:
                 self._thread.start()
 
     def request_stop(self):
-        self._stop.set()
-        self._wake.set()
-        self.cancel_current()
+        with self._control:
+            self._pending_disable = True
+            self._stop_generation += 1
+            self._stop.set()
+            self._wake.set()
+            if self._cancel is not None:
+                self._cancel.set()
 
     def stop_and_disable(self, *, timeout_s: float = 15.0, **fields) -> bool:
         deadline = monotonic() + timeout_s
@@ -635,18 +698,26 @@ class SchedulerRunner:
         try:
             # 必须等旧任务用旧快照完成结算，再从最新状态合并关闭请求。
             fields['enabled'] = False
-            self.store.save(replace(self.store.load(), **fields))
+            self._save(replace(self.store.load(), **fields))
         finally:
             self._serial.release()
         # 后台线程可能还在排队进入 tick_once，持锁 join 会互等。
-        self.stop(timeout_s=max(0, deadline - monotonic()))
+        self._join(max(0, deadline - monotonic()))
         self._emit('scheduler', fields)
         return not self.is_running
 
     def stop(self, *, timeout_s: float = 15.0):
+        self.request_stop()
+        if self._serial.acquire(blocking=False):
+            try:
+                if self.pending_disable:
+                    self._save(self.store.load())
+            finally:
+                self._serial.release()
+        self._join(timeout_s)
+
+    def _join(self, timeout_s):
         with self._control:
-            self._stop.set()
-            self._wake.set()
             thread = self._thread
         if thread and thread is not current_thread():
             thread.join(timeout=timeout_s)

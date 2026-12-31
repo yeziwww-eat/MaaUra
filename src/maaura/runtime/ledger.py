@@ -54,17 +54,27 @@ class ResourceLedger:
         self.path = path if path is not None else ledger_path(runtime_root)
 
     def load(self, *, fallback_to_backup: bool = True) -> LedgerSnapshot:
+        return self._read(fallback_to_backup)[0]
+
+    def _read(self, fallback_to_backup: bool) -> tuple[LedgerSnapshot, bool]:
         try:
-            data, _ = read_json_with_backup(self.path, fallback_to_backup=fallback_to_backup)
+            data, from_backup = read_json_with_backup(self.path, fallback_to_backup=fallback_to_backup)
         except FileNotFoundError:
-            return LedgerSnapshot(None, TP_MAX, None, None, RP_MAX, None)
+            return LedgerSnapshot(None, TP_MAX, None, None, RP_MAX, None), False
         try:
             for key in ('tp_at', 'rp_at'):
                 if data[key] is not None:
                     data[key] = parse_iso(data[key])
-            return LedgerSnapshot(**data)
+            return LedgerSnapshot(**data), from_backup
         except (KeyError, TypeError) as exc:
             raise ValueError(f'{self.path} 账本结构错误：{exc}') from exc
+
+    def _for_update(self) -> LedgerSnapshot:
+        snapshot, from_backup = self._read(True)
+        # 备份可能早于扣款，局部观测不能恢复其他余额的消费授权。
+        if from_backup:
+            return replace(snapshot, tp=None, tp_at=None, rp=None, rp_at=None, gold=None, gems=None)
+        return snapshot
 
     def save(self, snapshot: LedgerSnapshot) -> LedgerSnapshot:
         data = asdict(snapshot)
@@ -75,15 +85,15 @@ class ResourceLedger:
         return snapshot
 
     def observe_tp(self, tp: int, *, now: datetime, maximum: int = TP_MAX) -> LedgerSnapshot:
-        return self.save(replace(self.load(), tp=tp, tp_at=now, tp_max=maximum))
+        return self.save(replace(self._for_update(), tp=tp, tp_at=now, tp_max=maximum))
 
     def observe_rp(self, rp: int, *, now: datetime, maximum: int = RP_MAX) -> LedgerSnapshot:
-        return self.save(replace(self.load(), rp=rp, rp_at=now, rp_max=maximum))
+        return self.save(replace(self._for_update(), rp=rp, rp_at=now, rp_max=maximum))
 
     def observe_assets(self, *, gold: int | None = None, gems: int | None = None,
                        exp_gain: int = 0) -> LedgerSnapshot:
         _check(exp_gain=exp_gain)
-        snapshot = self.load()
+        snapshot = self._for_update()
         return self.save(replace(snapshot, gold=snapshot.gold if gold is None else gold,
                                  gems=snapshot.gems if gems is None else gems,
                                  exp_total=snapshot.exp_total + exp_gain))
@@ -96,7 +106,7 @@ class ResourceLedger:
 
     def record_spend(self, *, now: datetime, spent_tp: int = 0, spent_rp: int = 0) -> LedgerSnapshot:
         _check(spent_tp=spent_tp, spent_rp=spent_rp)
-        snapshot = self.load()
+        snapshot = self._for_update()
         for key, spent in [('tp', spent_tp), ('rp', spent_rp)]:
             if spent and (estimate := snapshot._estimate(key, now)) is not None:
                 value, anchor = estimate
@@ -108,11 +118,11 @@ class ResourceLedger:
         # 备份可能早于最近一次扣款，不能据此授权消费。
         try:
             snapshot = self.load(fallback_to_backup=False)
+            for key, need in [('tp', need_tp), ('rp', need_rp)]:
+                if need and ((estimate := snapshot._estimate(key, now)) is None or estimate[0] < need):
+                    return False
         except (ValueError, OSError):
             return False
-        for key, need in [('tp', need_tp), ('rp', need_rp)]:
-            if need and ((estimate := snapshot._estimate(key, now)) is None or estimate[0] < need):
-                return False
         return True
 
     def has_enough_tp(self, need: int, *, now: datetime) -> bool:

@@ -1,3 +1,4 @@
+import logging
 import sqlite3
 from bisect import bisect_right
 from contextlib import closing, contextmanager
@@ -87,6 +88,14 @@ class StatsStore:
         with closing(sqlite3.connect(self.path, timeout=5.0)) as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(_SCHEMA)
+
+    @classmethod
+    def open_safe(cls, runtime_root=None, logger=None) -> 'StatsStore | None':
+        try:
+            return cls(runtime_root)
+        except sqlite3.DatabaseError as exc:
+            (logger or logging.getLogger(__name__)).warning('统计库打开失败，已停用统计并保留原文件：%s', exc)
+            return None
 
     @contextmanager
     def _transaction(self, *, write=False):

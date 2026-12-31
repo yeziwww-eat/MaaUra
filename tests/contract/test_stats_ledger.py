@@ -13,6 +13,14 @@ class StatsTests(unittest.TestCase):
         self.store = StatsStore(runtime_root=self.root)
         self.now = datetime(2026, 3, 3, 5)
 
+    def test_safe_open_preserves_corrupt_database(self):
+        self.assertIsInstance(StatsStore.open_safe(self.root), StatsStore)
+        damaged = b'not a sqlite database'
+        self.store.path.write_bytes(damaged)
+        with self.assertLogs('maaura.runtime.stats_store', level='WARNING'):
+            self.assertIsNone(StatsStore.open_safe(self.root))
+        self.assertEqual(self.store.path.read_bytes(), damaged)
+
     def test_periods(self):
         for i, when in enumerate((datetime(2026, 2, 24, 5), datetime(2026, 2, 25, 5),
                                   datetime(2026, 3, 1, 5), self.now - timedelta(seconds=1), self.now)):

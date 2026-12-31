@@ -23,8 +23,12 @@ class RaceSelectorTests(unittest.TestCase):
         self.engine = self.ctx.engine
         self.engine.match.return_value = None
         self.cards = frame()
-        self.engine.capture.side_effect = [frame(), frame(), frame('草地'), frame('沙地', '一哩'),
-                                           frame('草地', '沙地', '一哩'), frame('草地', '一哩'), frame(), self.cards, frame()]
+        self.frames = [frame(), frame(), frame('草地'), frame('沙地', '一哩'),
+                       frame('草地', '沙地', '一哩'), frame('草地', '一哩'), frame(), self.cards, self.cards]
+        selected = frame()
+        selected[730:750, 30:689] = (40, 210, 90)
+        self.frames.append(selected)
+        self.engine.capture.side_effect = self.frames
         delay = unittest.mock.patch.object(rs, 'sleep')
         self.engine.attach_mock(delay.start(), 'delay')
         self.addCleanup(delay.stop)
@@ -76,7 +80,30 @@ class RaceSelectorTests(unittest.TestCase):
             call(641, 992, asserted_screen='race.select'), call(120, 750, asserted_screen='race.select')])
 
         self.assertEqual(self.engine.mock_calls[-4:-1], [call.tap(120, 750, asserted_screen='race.select'),
-                         call.delay(.45), call.capture(tag='race.select')])
+                         call.delay(.1), call.capture(tag='race.select')])
+
+    def test_waits_for_stable_row_before_reading_score(self):
+        moving = frame()
+        moving[730:750, 30:689] = 255
+        self.frames.insert(7, moving)
+        self.engine.capture.side_effect = self.frames
+        self.assertEqual(rs.select_best_runner(self.ctx).status, rs.SelectorStatus.SELECTED)
+        self.assertEqual(self.engine.capture.call_count, 11)
+        reads = [c.args[0] for c in self.engine.ocr_roi_text.call_args_list if c.args[1] == rs.FIRST_CARD_SCORE_ROI]
+        self.assertEqual(len(reads), 1)
+        self.assertIs(reads[0], self.cards)
+
+    def test_unstable_row_and_swallowed_tap(self):
+        moving = self.frames[-1]
+        self.engine.capture.side_effect = self.frames[:8] + [moving, self.cards] * 4
+        self.assertEqual(rs.select_best_runner(self.ctx).status, rs.SelectorStatus.FILTER_FAILED)
+        self.assertEqual(self.engine.tap.call_count, 7)
+        self.assertNotIn(rs.FIRST_CARD_SCORE_ROI, [c.args[1] for c in self.engine.ocr_roi_text.call_args_list])
+
+    def test_swallowed_tap(self):
+        self.engine.capture.side_effect = self.frames[:9] + [self.cards] * 8
+        self.assertEqual(rs.select_best_runner(self.ctx).status, rs.SelectorStatus.FILTER_FAILED)
+        self.assertEqual(self.engine.tap.call_count, 8)
 
     def select_after_gray(self, count, expected_reads):
         for i, x in enumerate((30, 166, 302, 438, 574)):
@@ -106,11 +133,12 @@ class RaceSelectorTests(unittest.TestCase):
         self.assertEqual(result.reason, '首行候选赛马娘均不可出赛（灰卡禁用）')
         self.assertEqual(self.engine.tap.call_count, 7)
 
-    def test_empty_slot_after_gray(self):
+    def test_unreadable_score_after_gray(self):
         second = (166, 788, 115, 24)
         self.text[second] = ''
         result = self.select_after_gray(1, [second])
-        self.assertEqual(result.status, rs.SelectorStatus.NO_QUALIFIED_RUNNER)
+        self.assertEqual(result.status, rs.SelectorStatus.FILTER_FAILED)
+        self.assertEqual(result.reason, '首卡评价不可读')
         self.assertEqual(self.engine.tap.call_count, 7)
 
     def test_gray_requires_neutral_wings_and_low_white_ratio(self):
@@ -123,7 +151,7 @@ class RaceSelectorTests(unittest.TestCase):
         self.assertFalse(rs.is_card_grayed(self.cards, rs.FIRST_CARD_SCORE_ROI))
 
     def test_redline_after_selection(self):
-        self.engine.match.side_effect = [None] * 8 + [COMMON_REDLINE_SPECS[1]]
+        self.engine.match.side_effect = [None] * 9 + [COMMON_REDLINE_SPECS[1]]
         with self.assertRaises(RedlineViolationError):
             rs.select_best_runner(self.ctx)
         self.assertEqual(self.engine.tap.call_count, 8)

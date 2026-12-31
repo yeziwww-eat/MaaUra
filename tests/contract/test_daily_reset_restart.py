@@ -73,6 +73,15 @@ class DailyResetContract(TestCase):
         self.plugin.run.assert_called_once()
         self.recover.assert_not_called()
 
+    def test_long_poll_wakes_at_quiet_start(self):
+        self.cfg.poll_interval_s = 3600
+        self.cfg.tasks[self.plugin.id]['enabled'] = False
+        self.store.save(self.cfg)
+        self.runner.tick_once(RESET - timedelta(minutes=3))
+        self.assertEqual(self.store.load().wake_at, RESET - timedelta(minutes=2))
+        self.plugin.run.assert_not_called()
+        self.recover.assert_not_called()
+
     def test_quiet_restart_and_dispatch(self):
         for seconds in (120, 30):
             self.runner.tick_once(RESET - timedelta(seconds=seconds))

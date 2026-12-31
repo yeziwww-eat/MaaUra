@@ -11,11 +11,11 @@ from maaura.runtime.power import AwakeGuard as AwakeGuard
 from maaura.tasks._base import TaskStatus
 from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
                                           COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS)
-from maaura.vision.fallback import classify_unknown_screen
+from maaura.vision.navigator import Navigator
 from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
                                        is_download_progress_screen, is_title_screen, unsafe_download)
 from maaura.core.text_norm import normalize_for_match
-from maaura.vision.redline import (DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineKind, RedlineVerdict, RedlineViolationError,
+from maaura.vision.redline import (DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineViolationError,
                                    check_redline_screen, check_spend_guard)
 
 T = TypeVar('T')
@@ -157,20 +157,6 @@ def login_reward_allowed(items, text) -> bool | None:
                  or any(i.score >= .9 and i.text in ('登入獎勵', '登录奖励') and i.box[1] < 260 for i in items)))
 
 
-def classify_recovery_frame(engine, frame, items, redline_specs, runtime_root=None):
-    # 缓存只存活到本次分类结束，不能把上帧文字用于新帧的消费判断。
-    class FrameView:
-        match = staticmethod(engine.match)
-
-        @staticmethod
-        def fullscreen_ocr_fallback(current, *, reason):
-            if current is not frame:
-                raise ValueError('恢复复核帧不一致')
-            return items
-
-    return classify_unknown_screen(frame, engine=FrameView(), redline_specs=redline_specs, runtime_root=runtime_root)
-
-
 def login_close_point(items, text):
     # 只有单独关闭、奖励结算或纯跳过公告能直接关闭；其余文案须经过完整危险词检查。
     if not re.fullmatch(r'(?:公告)?skip|(?:获得宝石[×x]?\d+)?关闭', normalize_for_match(text)):
@@ -182,7 +168,7 @@ def login_close_point(items, text):
             return x+w//2, y+h//2
 
 
-def _dismiss_login(engine, frame, items, text, redline_specs, check, runtime_root):
+def _dismiss_login(engine, frame, items, text, redline_specs, cancel_event, runtime_root):
     if (allowed := login_reward_allowed(items, text)) is not None:
         if allowed:
             engine.tap(360, 640, asserted_screen='common.login_reward', allow_danger_band=False)
@@ -204,19 +190,14 @@ def _dismiss_login(engine, frame, items, text, redline_specs, check, runtime_roo
     elif point := login_close_point(items, text):
         engine.tap(*point, asserted_screen='common.login_dismiss', allow_danger_band=False)
     elif isinstance(frame, np.ndarray):
-        decision = classify_recovery_frame(engine, frame, items, redline_specs, runtime_root)
-        if decision.action == 'abort_redline':
-            raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN,
-                                                        (decision.reason,), decision.reason))
+        decision = Navigator(engine, redline_specs=redline_specs).probe_unknown(
+            frame, items=items, asserted_prefix='common', redline_specs=redline_specs,
+            allow_danger_band=False, cancel_event=cancel_event, runtime_root=runtime_root)
         if decision.action == 'service_notice':
             if decision.service_kind == COMMON_MAINTENANCE:
                 return RecoveryOutcome(False, '官服维护中', status=TaskStatus.MAINTENANCE)
             if decision.service_kind == COMMON_APP_UPDATE:
                 return RecoveryOutcome(False, '客户端需要前往商店更新', status=TaskStatus.APP_UPDATE_REQUIRED)
-        if decision.action == 'tap_dismiss' and decision.target_pos is not None:
-            check()
-            engine.tap(*decision.target_pos, asserted_screen=f'common.fallback.{decision.matched_label}',
-                       allow_danger_band=decision.allow_danger_band)
 
 
 def _restart(engine, check, restart_pause_s, stop_wait_s, sleep_fn):
@@ -236,7 +217,7 @@ def _recovery_text(items):
     if any('loading' in i.text.lower() and i.score >= .9 and i.box[1] >= 1180 for i in items):
         return None
     text = ''.join(''.join(item.text for item in items).split()).upper()
-    if (guard := check_spend_guard(text)).blocked:
+    if (guard := check_spend_guard(text, strict_currency=False)).blocked:
         raise RedlineViolationError(guard)
     return text
 
@@ -297,7 +278,7 @@ def perform_hard_recovery(engine, ledger, *, redline_specs=COMMON_REDLINE_SPECS,
                     if not title_extended:
                         deadline = min(start + home_timeout_s + 30.0, max(deadline, monotonic_fn() + 45.0))
                         title_extended = True
-                elif outcome := _dismiss_login(engine, frame, items, text, redline_specs, check, runtime_root):
+                elif outcome := _dismiss_login(engine, frame, items, text, redline_specs, cancel_event, runtime_root):
                     return outcome
             fallback = monotonic_fn() + 1.5
         sleep_fn(max(0, min(poll_s, 0.25, deadline - monotonic_fn())))

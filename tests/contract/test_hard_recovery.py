@@ -160,6 +160,23 @@ class RecoveryContract(TestCase):
         self.assertEqual(store.load().tasks[home.id], cfg.tasks[home.id])
         self.recover.assert_not_called()
 
+    def test_isolation_does_not_settle_unstarted_task(self):
+        self.safe.tier = TaskTier.STANDARD
+        self.p.run.return_value = TaskResult(S.SUCCESS)
+        self.runner.run_task_now(self.p.id)
+        self.engine.match.return_value = None
+        self.recover.side_effect = [HardRecoveryResult(False, '未归位'), RuntimeError('清场异常')]
+        for failures, status in ((0, S.SKIPPED), (1, S.WAITING)):
+            cfg = self.store.load()
+            state = cfg.task_states[self.safe.id].for_day(self.now)
+            state.daily_runs, state.consecutive_failures, state.payload = 2, failures, {'stage': 3}
+            cfg.task_states[self.safe.id] = state
+            self.store.save(cfg)
+            self.assertEqual(self.runner.run_task_now(self.safe.id).status, status)
+            state.next_run = self.now + timedelta(seconds=30)
+            self.assertEqual(self.store.load().task_states[self.safe.id], state)
+            self.safe.run.assert_not_called()
+
     def test_isolation_restarts_before_next_task(self):
         self.safe.tier = TaskTier.STANDARD
         self.p.run.return_value = TaskResult(S.NEEDS_REVIEW)

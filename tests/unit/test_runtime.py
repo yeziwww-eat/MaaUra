@@ -55,6 +55,30 @@ class RuntimeTests(TestCase):
         self.assertEqual(ledger.load(), first)
         self.assertFalse(ledger.has_enough_tp(1, now=now))
 
+    def test_partial_update_never_reauthorizes_backup(self):
+        ledger, now = self.ledger, self.start
+        for update, tp, rp in ((lambda: ledger.observe_tp(4, now=now), 4, None),
+                               (lambda: ledger.observe_rp(1, now=now), None, 1),
+                               (lambda: ledger.observe_assets(gold=12), None, None),
+                               (lambda: ledger.record_spend(now=now, spent_tp=1), None, None)):
+            with self.subTest(tp=tp, rp=rp):
+                ledger.observe_tp(30, now=now)
+                ledger.observe_rp(5, now=now)
+                ledger.record_spend(now=now, spent_tp=30, spent_rp=5)
+                ledger.path.write_bytes(b'{')
+                backup = ledger.load()
+                self.assertEqual((backup.tp, backup.rp), (30, 5))
+                update()
+                state = ledger.load(fallback_to_backup=False)
+                self.assertEqual((state.tp, state.rp), (tp, rp))
+                self.assertEqual((state.tp_at, state.rp_at), (now if tp else None, now if rp else None))
+                self.assertFalse(ledger.has_enough_tp(30, now=now))
+                self.assertFalse(ledger.has_enough_rp(5, now=now))
+
+    def test_naive_anchor_denies_aware_request(self):
+        self.ledger.observe_tp(30, now=self.start)
+        self.assertFalse(self.ledger.has_enough_tp(1, now=self.start.astimezone()))
+
     def test_runs(self):
         store = RunsStore(runtime_root=self.root, max_records=2)
         rows = [RunRecord(k, k, 'a', 'b', 'success', '', None, 0, 0) for k in 'abc']

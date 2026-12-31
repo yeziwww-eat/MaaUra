@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import StrEnum
-from time import sleep
+from time import monotonic, sleep
 
 import numpy as np
 
@@ -125,13 +125,32 @@ class _Selection:
         else:
             engine.tap(*pos, asserted_screen=screen or self.screen)
 
-    def wait(self, predicate):
+    def wait(self, predicate, *, timeout=None):
+        deadline = monotonic() + timeout if timeout is not None else None
         for _ in range(8):
-            sleep(.15)
+            if deadline is not None and monotonic() >= deadline:
+                break
+            sleep(.15 if deadline is None else .1)
             self.frame = self.capture()
+            if deadline is not None and monotonic() > deadline:
+                break
             if predicate():
                 return True
         return False
+
+    def wait_cards(self, *, card_x=None):
+        left, right = (30, 689) if card_x is None else (card_x, card_x + 115)
+        previous = self.frame[710:812, left:right].astype(np.int16)
+
+        def ready():
+            current = self.frame[710:812, left:right]
+            delta = np.abs(current - previous).mean() / 255
+            if card_x is not None:
+                return delta >= .008
+            previous[:] = current
+            return delta < .008
+
+        return self.wait(ready, timeout=1.2)
 
 
 def select_best_runner(ctx: TaskContext, *, condition: TrackCondition | None = None,
@@ -178,25 +197,21 @@ def select_best_runner(ctx: TaskContext, *, condition: TrackCondition | None = N
 
 
 def _select_card(ui, condition):
+    if not ui.wait_cards():
+        return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='排序后首行未稳定')
     engine, frame = ui.ctx.engine, ui.frame
     if has_no_qualified_runner(engine.ocr_roi_text(frame, LIST_NOTICE_ROI)):
         return SelectionOutcome(SelectorStatus.NO_QUALIFIED_RUNNER, condition, reason='当前赛道无符合资质的候补赛马娘')
     if _norm(engine.ocr_roi_text(frame, SORT_ROI)) != '降序':
         return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='未确认评价降序')
-    saw_gray = saw_unreadable = False
     for score_roi, pos in FIRST_ROW_CARDS:
         if is_card_grayed(frame, score_roi):
-            saw_gray = True
             continue
-        score = parse_first_card_score(engine.ocr_roi_text(frame, score_roi))
+        score = parse_first_card_score(engine.ocr_roi_text(frame, score_roi, only_rec=True))
         if score is None:
-            saw_unreadable = True
-            break
+            return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='首卡评价不可读')
         ui.tap(pos)
-        # 选中动画期间决定按钮已亮，但客户端仍会吞点。
-        sleep(.45)
-        ui.capture()
+        if not ui.wait_cards(card_x=score_roi[0]):
+            return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='未确认候选卡选中')
         return SelectionOutcome(SelectorStatus.SELECTED, condition, score, f'已选最高评分候补({score})')
-    if saw_unreadable and not saw_gray:
-        return SelectionOutcome(SelectorStatus.FILTER_FAILED, condition, reason='首卡评价不可读')
     return SelectionOutcome(SelectorStatus.NO_QUALIFIED_RUNNER, condition, reason='首行候选赛马娘均不可出赛（灰卡禁用）')
