@@ -7,7 +7,9 @@ from maaura.core.text_norm import normalize_for_match, normalize_text, parse_rem
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.nationwide_tour import NationwideTourPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.redline import check_spend_guard
+from maaura.vision.fallback import classify_unknown_screen
+from maaura.vision.matcher import match_color_points
+from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard
 
 
 class Stop(Exception):
@@ -15,9 +17,29 @@ class Stop(Exception):
         self.result = status, reason, next_run
 
 
+class Probe:
+    def __init__(self, timeout):
+        self.timeout = timeout
+        self.deadline = time.monotonic() + timeout
+        self.limit = self.deadline + 2 * timeout
+        self.reset()
+
+    def reset(self):
+        self.misses = 0
+        self.after = time.monotonic() + 1.5
+
+    def unknown(self, tour):
+        self.misses += 1
+        if self.misses < 3 or time.monotonic() < self.after:
+            return
+        if tour.fallback():
+            self.deadline = min(self.limit, time.monotonic() + self.timeout)
+        self.reset()
+
+
 class Tour:
     def __init__(self, ctx):
-        self.started = False
+        self.committed = False
         self.ctx, self.engine = ctx, ctx.engine
         self.cfg = NationwideTourPlugin().validate_settings(ctx.settings)
         self.cursor = self.cfg['venue_seq_index']
@@ -29,10 +51,8 @@ class Tour:
         raw = ''.join(i.text for i in sorted(items, key=lambda i: i.box[0]))
         # 时钟图标会被读作①，必须在 NFKC 把它变成数字 1 之前剔除。
         line = normalize_text(re.sub(r'^\s*①(?=\s*[還还]有)', '', raw))
-        if '缩短时间' in normalize_for_match(line).replace('縮', '缩'):
-            raise Stop('禁止缩时：' + line, Status.BLOCKED_REDLINE)
-        for item in items:
-            text = normalize_for_match(item.text).replace('縮', '缩')
+        for raw_text in [line, *(i.text for i in items if len(items) > 1)]:
+            text = normalize_for_match(raw_text).replace('縮', '缩')
             if check_spend_guard(text).blocked or any(w in text for w in ('缩短时间', '消耗tp', '使用tp')):
                 raise Stop('禁止缩时或消费：' + text, Status.BLOCKED_REDLINE)
         if (detect or len(items) == 1) and all(.90 <= i.score <= 1 for i in items):
@@ -49,34 +69,93 @@ class Tour:
             self.read(roi)
         return hit
 
-    def observe(self, expected=None, detail=None, *, timeout_s=25.0):
+    def fallback(self):
+        # 通用词库不认识巡演缩时；异常弹窗先补查巡演专属禁词及遮住标题的确认面板。
+        dialog = self.read((40, 90, 640, 1035), detect=True)
+        if (s.CONFIRM in dialog or '開始巡演' in dialog or '開始巡演' in self.read(s.QUESTION)
+                or self.read(s.START) in ('開始', '開始!') or '賽場】' in self.read(s.NAME)):
+            raise Stop('疑似巡演确认页，禁止兜底')
+        result = classify_unknown_screen(self.frame, engine=self.engine, redline_specs=COMMON_REDLINE_SPECS,
+                                         runtime_root=self.ctx.runtime_root)
+        if result.action == 'abort_redline':
+            verdict = check_spend_guard(result.reason)
+            if verdict.blocked:
+                raise RedlineViolationError(verdict)
+            raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, reason=result.reason))
+        if result.action == 'service_notice':
+            status = {'common.maintenance': Status.MAINTENANCE, 'common.app_update': Status.APP_UPDATE_REQUIRED}
+            raise Stop(result.reason, status.get(result.service_kind, Status.RECOVERABLE))
+        if result.action != 'tap_dismiss' or not result.target_pos:
+            return result.action == 'wait'
+        x, y = result.target_pos
+        if y >= 1090 or (352 <= x < 519 and 1042 <= y < 1122):
+            return False
+        self.ctx.check_cancelled()
+        self.ctx.log(f'巡演清障 {result.reason} sample={result.sample_path}')
+        self.engine.tap(x, y, asserted_screen='nationwide_tour.safe_popup', allow_danger_band=False)
+        self.ctx.navigator.record_step()
+        return True
+
+    def retry(self, source, roi):
+        if source == 'home':
+            icon = self.engine.match(self.frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
+            if icon and icon.is_redline:
+                raise Stop(icon.screen_id, Status.BLOCKED_REDLINE)
+            if icon and icon.screen_id == s.TOUR_HOME_ENTRY.screen_id:
+                self.tap(icon.matched_roi)
+        elif source == s.HUB and self.read(roi) == '請選擇巡演':
+            slots = self.read_slots()
+            if slots and roi in slots[1]:
+                self.tap(roi)
+        elif source == s.MAP and roi in s.CARDS:
+            light = s.CARD_LIGHTS[s.CARDS.index(roi)]
+            if match_color_points(self.frame, (light,)) and self.read(roi).removesuffix('賽場') == self.venue:
+                self.tap(roi)
+        elif source == s.MAP and roi == s.NEXT and self.read(s.DETAIL) == self.venue and self.read(roi) == '繼續':
+            self.tap(roi)
+        elif (source == s.OPTIONS and self.read(s.OPTION) == self.name and self.read(roi) == '前往選擇賽馬娘'
+              and parse_remaining_seconds(self.read(s.DURATION)) == self.duration):
+            self.tap(roi)
+        elif source == s.TEAM and self.read(roi) == '繼續' and self.read(s.TUTORIAL) != '繼續':
+            if self.read(s.SELECTED) == self.read(s.CAPACITY) == self.count:
+                self.tap(roi)
+
+    def observe(self, expected=None, detail=None, *, timeout_s=25.0, retry_roi=None, click_interval_s=4):
         # 实测进巡演的连接与漫画加载耗时 7～15 秒，旧的 6 秒上限会误判超时。
-        start = time.monotonic()
-        deadline = start + timeout_s
-        retry_entry = expected == s.HUB and self.page == 'home' and not self.started
-        while time.monotonic() < deadline:
+        probe = Probe(timeout_s)
+        source = self.page if retry_roi else None
+        retry_at = time.monotonic() + click_interval_s
+        strict = expected is not None and not retry_roi
+        while time.monotonic() < probe.deadline:
             hit = self.capture()
-            if (hit and hit.screen_id == COMMON_HOME.screen_id
-                    and (not expected or (retry_entry and time.monotonic() - start >= 4.0))):
+            if hit and hit.screen_id == COMMON_HOME.screen_id and not expected:
                 icon = self.engine.match(self.frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
                 if icon and icon.is_redline:
                     raise Stop(icon.screen_id, Status.BLOCKED_REDLINE)
                 if icon and icon.screen_id == s.TOUR_HOME_ENTRY.screen_id:
                     self.page, self.entry = 'home', icon.matched_roi
-                    if not expected:
-                        return
-                    self.tap(self.entry)
-                    retry_entry = False
-                elif not expected:
-                    raise Stop('未核实主页巡演入口', Status.RECOVERABLE)
-            self.page = self.read(s.HEADER)
+                    return
+                raise Stop('未核实主页巡演入口', Status.RECOVERABLE)
+            self.page = 'home' if hit and hit.screen_id == COMMON_HOME.screen_id else self.read(s.HEADER)
             if expected == s.MAP and not self.page:
                 self.page = self.read(s.MAP_HEADER)
-            if not expected or (self.page == expected and (not detail or self.read(s.DETAIL) == detail)):
+            if not expected and (self.page in (s.HUB, s.CONFIRM) or self.reward_action()):
                 return
+            if self.page == expected and (not detail or self.read(s.DETAIL) == detail):
+                return
+            if self.page == s.CONFIRM and not strict:
+                raise Stop('意外进入巡演确认页')
+            if self.page == source:
+                probe.reset()
+                if retry_roi and time.monotonic() >= retry_at:
+                    self.retry(source, retry_roi)
+                    retry_roi = None
+            elif not strict:
+                retry_roi = None
+                probe.unknown(self)
             time.sleep(.15)
-        status = Status.NEEDS_REVIEW if expected == s.HUB and self.started else Status.RECOVERABLE
-        raise Stop(f'等待 {expected} 超时，不重放输入', status)
+        reason = f'等待 {expected} 超时，不重放输入' if expected else '缺少巡演目录上下文'
+        raise Stop(reason, Status.NEEDS_REVIEW if strict else Status.RECOVERABLE)
 
     def tap(self, roi):
         self.ctx.check_cancelled()
@@ -88,17 +167,13 @@ class Tour:
 
     def advance(self, roi, target, detail=None):
         self.tap(roi)
-        self.observe(target, detail)
+        self.observe(target, detail, retry_roi=roi)
 
     def reward_action(self):
-        for title, body, close, green, white in (
-            (s.STORY_TITLE, s.STORY_BODY, s.STORY_CLOSE, (410, 190), (830, 260)),
-            (s.STORY_TALL_TITLE, s.STORY_TALL_BODY, s.CLOSE, (65, 190), (1180, 260)),
-        ):
+        for title, body, close, green, white in s.STORIES:
             if self.read(title) != '開放賽馬娘故事':
                 continue
-            b, g, r = map(int, self.frame[green])
-            if (g > 145 and g > max(b, r) + 40 and min(self.frame[white]) > 215
+            if (s.story_green(self.frame, green) and match_color_points(self.frame, (white,))
                     and self.read(body) in ('已可開放賽馬娘故事', '已開放賽馬娘故事',
                                             '已可開放多個故事內容', '已開放多個故事內容')
                     and self.read(close).replace(' ', '') == '關閉'):
@@ -113,25 +188,32 @@ class Tour:
         return None
 
     def rewards(self, *, resume=False):
-        deadline = time.monotonic() + 15
+        probe = Probe(15)
         previous = None
-        while time.monotonic() < deadline:
+        while time.monotonic() < probe.deadline:
             if not resume:
                 self.capture()
             resume = False
             action = self.reward_action()
+            header = self.read(s.HEADER)
+            if header == s.CONFIRM:
+                raise Stop('结算误入巡演确认页')
             if action and action != previous:
                 self.page, roi = action
                 self.tap(roi)
                 previous = action
-                if self.page == '故事通知':
-                    deadline = time.monotonic() + 15
-            elif not action and previous and self.read(s.HEADER) == s.HUB:
+                probe.reset()
+                probe.deadline = min(probe.limit, time.monotonic() + 15)
+            elif not action and previous and header == s.HUB:
                 self.page = s.HUB
                 return
             else:
+                if not action and header != s.HUB:
+                    probe.unknown(self)
+                else:
+                    probe.reset()
                 time.sleep(.15)
-        raise Stop('巡演结算动画或按钮等待超时，不重放输入')
+        raise Stop('巡演结算动画或按钮等待超时，不重放输入', Status.RECOVERABLE if previous else Status.NEEDS_REVIEW)
 
     def commit_guard(self):
         if self.cfg['dry_run']:
@@ -141,16 +223,18 @@ class Tour:
 
     def slots(self):
         deadline = time.monotonic() + 5.0
+        status = Status.NEEDS_REVIEW if self.committed else Status.RECOVERABLE
         while True:
             self.ctx.check_cancelled()
             if self.page == s.HUB and (slots := self.read_slots()) is not None:
+                self.committed = False
                 return slots
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise Stop('槽位或倒计时无法核实')
+                raise Stop('槽位或倒计时无法核实', status)
             time.sleep(min(.2, remaining))
             if time.monotonic() >= deadline:
-                raise Stop('槽位或倒计时无法核实')
+                raise Stop('槽位或倒计时无法核实', status)
             self.capture()
             self.page = self.read(s.HEADER)
 
@@ -197,8 +281,7 @@ class Tour:
             index = (start + offset) % len(s.CARDS)
             card = s.CARDS[index]
             # 已派遣场地会灰掉，但仍能准确读出名称。
-            x, y, _, _ = card
-            if min(self.frame[y+5, x+130]) < 220:
+            if not match_color_points(self.frame, (s.CARD_LIGHTS[index],)):
                 continue
             venue = self.read(card).removesuffix('賽場')
             if venue not in s.VENUES:
@@ -206,7 +289,7 @@ class Tour:
             if mode == 'specific' and venue not in self.targets:
                 continue
             return index, card, venue
-        raise Stop('未识别目标场地')
+        raise Stop('未识别目标场地', Status.RECOVERABLE)
 
     def check_bond_order(self):
         # 只信任游戏内亲密度升序且列表在顶端的实帧；同等级进度条无法靠等级数字区分。
@@ -250,17 +333,18 @@ class Tour:
     def start(self, blank):
         self.advance(blank, s.MAP)
         index, card, venue = self.choose_venue()
+        self.venue = venue
         self.advance(card, s.MAP, venue)
         if self.read(s.NEXT) != '繼續':
             raise Stop('场地未确认')
         self.advance(s.NEXT, s.OPTIONS)
-        name = self.read(s.OPTION)
-        duration = parse_remaining_seconds(self.read(s.DURATION))
+        self.name = name = self.read(s.OPTION)
+        self.duration = duration = parse_remaining_seconds(self.read(s.DURATION))
         if not name.startswith(f'【{venue}賽場】') or not duration or self.read(s.PICK) != '前往選擇賽馬娘':
             raise Stop('场地、选项或时长不明')
         self.ctx.log(f'{name} duration_s={duration}')
         self.advance(s.PICK, s.TEAM)
-        count = self.read(s.SELECTED)
+        self.count = count = self.read(s.SELECTED)
         if not re.fullmatch('[1-9]', count) or count != self.read(s.CAPACITY):
             raise Stop('人数未满或不清')
         if self.read(s.TUTORIAL) == '繼續' or self.read(s.NEXT) != '繼續':
@@ -279,8 +363,9 @@ class Tour:
         if question != '要以此內容開始巡演嗎?' or selected != name or button not in ('開始', '開始!'):
             raise Stop(f'确认页与所选巡演不符：{question!r} {selected!r} {button!r}')
         self.commit_guard()
-        self.started = True
-        self.advance(s.START, s.HUB)
+        self.committed = True
+        self.tap(s.START)
+        self.observe(s.HUB)
         if self.cfg['venue_mode'] != 'auto':
             self.pending = blank, venue, index
 
@@ -288,8 +373,9 @@ class Tour:
         self.observe()
         if self.page == 'home':
             self.advance(self.entry, s.HUB)
-        if self.page == s.CONFIRM and self.cfg['dry_run']:
+        if self.page == s.CONFIRM:
             self.commit_guard()
+            raise Stop('确认页缺少所选巡演上下文')
         if self.page != s.HUB:
             if not self.cfg['auto_claim'] or not self.reward_action():
                 raise Stop('缺少巡演目录上下文', Status.RECOVERABLE)
@@ -304,6 +390,7 @@ class Tour:
                 if done[0] in claimed:
                     raise Stop('领取未生效')
                 claimed.add(done[0])
+                self.committed = True
                 self.tap(done[0])
                 self.rewards()
             elif empty and self.cfg['auto_start']:
@@ -320,8 +407,8 @@ def run_nationwide_tour(ctx):
     started = ctx.navigator.reset_perf()
     try:
         tour.run()
-    except Stop as stop:
-        status, reason, next_run = stop.result
+    except (Stop, RedlineViolationError) as stop:
+        status, reason, next_run = stop.result if isinstance(stop, Stop) else (Status.BLOCKED_REDLINE, str(stop), None)
         if status in (Status.NEEDS_REVIEW, Status.RECOVERABLE, Status.BLOCKED_REDLINE):
             try:
                 ctx.engine.dump_failure_frames('tour_stop', runtime_root=ctx.runtime_root)

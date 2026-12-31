@@ -8,6 +8,7 @@ from maaura.tasks.nationwide_tour import NationwideTourPlugin as Plugin, screens
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import MatchResult
 from maaura.vision.engine import PerfCounter
+from maaura.vision.fallback import FallbackCategory as Category, FallbackDecision
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 
@@ -23,11 +24,16 @@ TEAM = {s.HEADER: s.TEAM, s.SELECTED: '5', s.CAPACITY: '5', s.NEXT: '繼續'}
 CONFIRM = {s.HEADER: s.CONFIRM, s.NAME: NAME, s.QUESTION: '要以此內容開始巡演嗎？', s.START: '開始'}
 
 
+class Frame(dict):
+    ndim = 3
+    shape = (1280, 720, 3)
+
+
 class TourTests(TestCase):
     def play(self, *frames, hit=None, icon=None, manual=False, **settings):
         plugin = Plugin()
         engine = Mock(spec=['capture', 'match', 'tap', 'ocr_roi', 'dump_failure_frames'], perf=PerfCounter())
-        engine.capture.side_effect = frames
+        engine.capture.side_effect = map(Frame, frames)
         engine.match.return_value = hit
         if hit == COMMON_HOME:
             engine.match.side_effect = [hit, icon] + [None]*(len(frames)-1)
@@ -79,14 +85,25 @@ class TourTests(TestCase):
         self.assertEqual(plugin.run(ctx).status, S.WAITING)
         self.assertEqual(taps, [(0, 330, 1089, COMMON_HOME.screen_id), (4.05, 330, 1089, COMMON_HOME.screen_id)])
 
+    def probe_clock(self, decision=None):
+        timer = self.enterContext(patch('maaura.tasks.nationwide_tour.runner.time'))
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .5
+        return self.enterContext(patch('maaura.tasks.nationwide_tour.runner.classify_unknown_screen',
+                                       return_value=decision or FallbackDecision(Category.UNKNOWN_UNSAFE,
+                                                                                 'unknown_stop', '未知')))
+
     def test_unknown_entry(self):
-        result = self.play({})
+        fallback = self.probe_clock()
+        result = self.play(*([{}]*50))
+        self.assertTrue(fallback.called)
         self.assertEqual((result.status, result.reason), (S.RECOVERABLE, '缺少巡演目录上下文'))
         self.assertFalse(self.taps)
 
     @patch('maaura.tasks.nationwide_tour.runner.time')
     def test_slow_loading(self, timer):
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * .15
+        self.enterContext(patch('maaura.tasks.nationwide_tour.runner.classify_unknown_screen',
+                                return_value=FallbackDecision(Category.LOADING_OR_TRANSITION, 'wait', '加载')))
         icon = MatchResult(s.TOUR_HOME_ENTRY.screen_id, 1, (312, 1067, 39, 49), 1, False)
         result = self.play({}, *([{}]*60), BUSY, hit=COMMON_HOME, icon=icon)
         self.assertEqual((result.status, timer.monotonic()), (S.WAITING, 9))
@@ -106,8 +123,68 @@ class TourTests(TestCase):
     def test_hub_fade_timeout(self, timer):
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * .2
         result = self.play(*([{s.HEADER: s.HUB}] * 25))
-        self.assertEqual((result.status, result.reason, timer.monotonic()), (S.NEEDS_REVIEW, '槽位或倒计时无法核实', 5))
+        self.assertEqual((result.status, result.reason, timer.monotonic()), (S.RECOVERABLE, '槽位或倒计时无法核实', 5))
         self.assertFalse(self.taps)
+
+    def test_popup_dismiss_navigation_and_reward(self):
+        fallback = self.probe_clock(FallbackDecision(Category.SAFE_POPUP, 'tap_dismiss', '活动', (360, 850)))
+        popup = [{}]*4
+        result = self.play(EMPTY, *popup, *PATH[1:], TEAM, CONFIRM, BUSY)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(self.taps[1], (360, 850))
+        reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}
+        result = self.play(DUE, reward, *popup, EMPTY, auto_start=False)
+        self.assertEqual(result.status, S.SUCCESS)
+        self.assertEqual(self.taps, [(132, 609), (360, 1170), (360, 850)])
+        self.assertEqual(fallback.call_count, 2)
+
+    def test_unknown_redline(self):
+        fallback = self.probe_clock(FallbackDecision(Category.REDLINE_SPEND, 'abort_redline', '使用寶石'))
+        self.assertEqual(self.play(*([{}]*4)).status, S.BLOCKED_REDLINE)
+        fallback.assert_called_once()
+        self.assertFalse(self.taps)
+        for word in ('一起縮短時間', '使用寶石', '回復TP'):
+            self.assertEqual(self.play({s.POPUP[0]: word}).status, S.BLOCKED_REDLINE)
+            self.assertFalse(self.taps)
+
+    def test_no_fallback_confirmation_or_commit(self):
+        fallback = self.probe_clock()
+        for tail, count in (([CONFIRM | {s.NAME: '错误场地'}], 5), ([CONFIRM] + [{}]*50, 6),
+                            ([{s.QUESTION: CONFIRM[s.QUESTION]}]*4, 5),
+                            ([{s.HEADER: s.CONFIRM}] + [{}]*6, 5)):
+            self.assertEqual(self.play(*PATH, TEAM, *tail).status, S.NEEDS_REVIEW)
+            self.assertEqual(len(self.taps), count)
+        fallback.assert_not_called()
+
+    def test_service_and_forbidden_dismiss(self):
+        fallback = self.probe_clock()
+        for kind, status in [('common.maintenance', S.MAINTENANCE), ('common.app_update', S.APP_UPDATE_REQUIRED),
+                             ('common.date_changed', S.RECOVERABLE)]:
+            fallback.return_value = FallbackDecision(Category.SERVICE_NOTICE, 'service_notice', kind, service_kind=kind)
+            self.assertEqual(self.play(*([{}]*4)).status, status)
+            self.assertFalse(self.taps)
+        for pos in ((410, 1060), (360, 1170)):
+            fallback.return_value = FallbackDecision(Category.SAFE_POPUP, 'tap_dismiss', '关闭', pos)
+            self.assertEqual(self.play(*([{}]*50)).status, S.RECOVERABLE)
+            self.assertFalse(self.taps)
+
+    def test_navigation_timeout_and_retry(self):
+        fallback = self.probe_clock()
+        self.assertEqual(self.play(EMPTY, *([{}]*50)).status, S.RECOVERABLE)
+        self.assertEqual(self.taps, [(360, 644)])
+        self.assertTrue(fallback.called)
+        fallback.reset_mock()
+        self.assertEqual(self.play(*PATH, TEAM, *([TEAM]*50)).status, S.RECOVERABLE)
+        self.assertEqual(self.taps[4:], [(365, 1080)]*2)
+        fallback.assert_not_called()
+
+    def test_reward_timeout_boundary(self):
+        self.probe_clock()
+        self.assertEqual(self.play(DUE, *([DUE]*30)).status, S.NEEDS_REVIEW)
+        self.assertEqual(self.taps, [(132, 609)])
+        reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}
+        self.assertEqual(self.play(DUE, reward, *([{}]*30)).status, S.RECOVERABLE)
+        self.assertEqual(self.taps, [(132, 609), (360, 1170)])
 
     def test_success_without_dump(self):
         reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}

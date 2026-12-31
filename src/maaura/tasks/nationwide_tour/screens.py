@@ -1,7 +1,7 @@
-from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.tasks._base import ColorPoint, ScreenAnchor, ScreenSpec
 
 TOUR_HOME_ENTRY = ScreenSpec('nationwide_tour.home_entry', (
-    ScreenAnchor('nationwide_tour/home_tour_icon.png', (303, 1057, 55, 65)),))
+    ScreenAnchor('nationwide_tour/home_tour_icon.png', (303, 1057, 55, 65), offset=(6, 6)),))
 TEMPLATES = (TOUR_HOME_ENTRY,)
 VENUES = ('札幌', '函館', '盛岡', '新潟', '福島', '中山')
 HUB, MAP, OPTIONS, TEAM, CONFIRM = '全國巡演', '選擇賽場', '選擇巡演', '選擇參加的賽馬娘', '巡演開始確認'
@@ -21,3 +21,13 @@ RESULT, CLOSE, RETURN = (200, 60, 320, 75), (280, 1140, 160, 60), (65, 1140, 255
 ITEMS = (240, 955, 240, 55)
 STORY_TITLE, STORY_BODY, STORY_CLOSE = (225, 394, 270, 42), (230, 693, 260, 40), (313, 813, 94, 44)
 STORY_TALL_TITLE, STORY_TALL_BODY = (225, 40, 270, 50), (240, 1085, 240, 45)
+CARD_LIGHTS = tuple(ColorPoint(x+130, y+5, (255,)*3, 35) for x, y, _, _ in CARDS)
+STORIES = (
+    (STORY_TITLE, STORY_BODY, STORY_CLOSE, (410, 190), ColorPoint(260, 830, (255,)*3, 39)),
+    (STORY_TALL_TITLE, STORY_TALL_BODY, CLOSE, (65, 190), ColorPoint(260, 1180, (255,)*3, 39)),
+)
+
+
+def story_green(frame, position):
+    b, g, r = map(int, frame[position])
+    return g > 145 and g > max(b, r) + 40
