@@ -174,6 +174,27 @@ class MonthlyShopTest(unittest.TestCase):
         self.engine.swipe.side_effect = lambda *a, **kw: self.row.update({s.BALANCE:'299'})
         self.assertEqual(self.plugin.run(self.ctx).reason, '翻页余额变化')
 
+    def test_clipped_sold_card_rechecked_after_scroll(self):
+        first = self.engine.capture.return_value
+        first[910:955, 565:658] = 155
+        second = first.copy()
+        second[620:760] = 155
+        self.engine.capture.side_effect = [first] * 3 + [second] * 3
+
+        def read(frame, roi, *, only_rec):
+            if roi == s.LIST:
+                y = 890 if frame is first else 620
+                return [Obj(text='彩虹結晶片', score=.99, box=(155, y, 120, 32))]
+            if frame is second and roi == (265, 695, 260, 33):
+                return [Obj(text='已兌換', score=.99)]
+            return self.ocr(frame, roi, only_rec=only_rec)
+
+        self.engine.ocr_roi.side_effect = read
+        result = self.plugin.run(self.ctx)
+        self.assertEqual((result.status, result.reason), (S.SUCCESS, '本月已兑清'))
+        self.engine.swipe.assert_called_once()
+        self.assertEqual(self.engine.tap.call_count, 2)
+
     def test_preview_crystal(self):
         result = self.plugin.run(self.ctx)
         self.assertIsNotNone(result.perf)

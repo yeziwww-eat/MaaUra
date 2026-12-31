@@ -230,7 +230,7 @@ class _Shop:
         offers = []
         for item in self.engine.ocr_roi(self.frame, s.LIST, only_rec=False):
             y, name = item.box[1], norm(item.text)
-            if name not in names or item.score < .90 or not 460 <= y <= 915 or not 145 <= item.box[0] <= 180:
+            if name not in names or item.score < .90 or not 460 <= y <= 845 or not 145 <= item.box[0] <= 180:
                 continue
             names.remove(name)
             button = (556, y+12, 110, 60)
