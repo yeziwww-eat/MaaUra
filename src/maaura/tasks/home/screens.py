@@ -25,12 +25,24 @@ STORY_TAB = ScreenSpec('home.story_tab', (
 BACK_GREEN = ScreenSpec('home.back_green', (
     ScreenAnchor('home/common_btn_back_green.png', (55, 1020, 165, 140), offset=(6, 6), color_tolerance=25.),
 ))
-# 转籍弹窗会压暗底栏，必须同帧确认选中态和未选中的主页图标。
+# 屋顶上方会透出不同大厅的背景，右侧还会叠加徽章；只取校舍主体，保留遮罩验色。
+HOME_TAB_UNSELECTED_ANCHOR = ScreenAnchor(
+    'home/home_tab_unselected.png', (321, 1202, 68, 34), offset=(6, 6), color_tolerance=25.)
 ENHANCE_TAB = ScreenSpec('home.enhance_tab', (
     ScreenAnchor('home/enhance_tab_active.png', (14, 1158, 124, 116), offset=(6, 6), color_tolerance=25.),
-    ScreenAnchor('home/home_tab_unselected.png', (315, 1170, 84, 66), offset=(6, 6), color_tolerance=25.),
+    HOME_TAB_UNSELECTED_ANCHOR,
 ))
-SCREENS = (CLOSE, BACK, LOGIN_SKIP, CONTINUE, TRAIN, GACHA_LEAVE, STORY_TAB, ENHANCE_TAB, BACK_GREEN)
+RACE_TAB = ScreenSpec('home.race_tab', (
+    ScreenAnchor('home/race_tab_heading.png', (4, 161, 134, 45), offset=(6, 6), color_tolerance=30.),
+    HOME_TAB_UNSELECTED_ANCHOR,
+))
+DAILY_CHALLENGE_HUB = ScreenSpec('home.daily_challenge_hub', (
+    ScreenAnchor('home/daily_challenge_heading.png', (327, 769, 168, 27), offset=(6, 6), color_tolerance=30.),
+    HOME_TAB_UNSELECTED_ANCHOR,
+))
+# 每日挑战也有绿色返回键，优先直达主页，避免多退一层。
+HOME_TAB_SCREENS = (STORY_TAB, ENHANCE_TAB, RACE_TAB, DAILY_CHALLENGE_HUB)
+SCREENS = (CLOSE, BACK, LOGIN_SKIP, CONTINUE, TRAIN, GACHA_LEAVE, *HOME_TAB_SCREENS, BACK_GREEN)
 # 恢复框可能覆盖转蛋背景，优先停手；培育卡可能被气泡遮挡，不用于断言主页。
 REDLINES = tuple(sorted(COMMON_REDLINE_SPECS, key=lambda s: s == COMMON_GACHA))
 # 「繼續」不能单独证明登录奖励页，不作为通用点击目标。

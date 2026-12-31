@@ -13,7 +13,8 @@ from maaura.runtime.recovery import AwakeGuard as LegacyGuard
 from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.home import HomePlugin
 from maaura.tasks.home.runner import run_home
-from maaura.tasks.home.screens import BACK, BACK_GREEN, ENHANCE_TAB, HOME_TAB, STORY_TAB
+from maaura.tasks.home.screens import (BACK, BACK_GREEN, DAILY_CHALLENGE_HUB, ENHANCE_TAB, HOME_TAB,
+                                       HOME_TAB_UNSELECTED_ANCHOR, RACE_TAB, STORY_TAB)
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import MatchResult, TemplateMatcher
@@ -50,8 +51,9 @@ class HomeTests(unittest.TestCase):
             self.assertCountEqual(redline_specs, COMMON_REDLINE_SPECS)
             if isinstance(frame, np.ndarray):
                 return matcher.match_candidates(frame, candidates, redline_specs=redline_specs) if matcher else None
-            if frame in ('race', 'challenge') and len(candidates) == 1 and candidates[0].anchors == (ENHANCE_TAB.anchors[1],):
-                return MatchResult(candidates[0].screen_id, .99, (315, 1170, 84, 66), 1, False)
+            if (frame in ('race', 'challenge') and len(candidates) == 1
+                    and candidates[0].anchors == (HOME_TAB_UNSELECTED_ANCHOR,)):
+                return MatchResult(candidates[0].screen_id, .99, HOME_TAB_UNSELECTED_ANCHOR.roi, 1, False)
             for spec in (*redline_specs, *candidates):
                 if frame == spec.screen_id:
                     engine.perf.template_hits += 1
@@ -542,6 +544,30 @@ class HomeTests(unittest.TestCase):
             self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
             self.engine.tap.assert_called_once_with(*target, asserted_screen=screen.screen_id,
                                                     allow_danger_band=screen == ENHANCE_TAB)
+
+    def test_race_and_daily_color_navigation(self):
+        matcher = TemplateMatcher()
+        for screen in (RACE_TAB, DAILY_CHALLENGE_HUB):
+            with self.subTest(screen=screen.screen_id):
+                frame = np.zeros((1280, 720, 3), np.uint8)
+                for anchor in (*screen.anchors, *BACK_GREEN.anchors):
+                    x, y = anchor.roi[:2]
+                    with Image.open(matcher.templates_root / anchor.template) as image:
+                        frame[y:y+image.height, x:x+image.width] = np.asarray(image.convert('RGB'))[:, :, ::-1]
+                self.assertIsNotNone(matcher.match_screen(frame, BACK_GREEN))
+                self.assertGreaterEqual(matcher.match_screen(frame, screen).score, .95)
+                for anchor in screen.anchors:
+                    covered = frame.copy()
+                    x, y, w, h = anchor.roi
+                    covered[y:y+h, x:x+w] //= 2
+                    self.assertIsNone(matcher.match_screen(covered, screen))
+                result = self.simulate([frame, HOME], matcher=matcher, sync_resources=False)
+                self.assertEqual(result.status, TaskStatus.SUCCESS)
+                self.assertEqual(self.engine.capture.call_count, 2)
+                self.engine.tap.assert_called_once_with(355, 1215, asserted_screen=screen.screen_id,
+                                                        allow_danger_band=True)
+                self.engine.ocr_roi.assert_not_called()
+                self.engine.fullscreen_ocr_fallback.assert_not_called()
 
     def test_story_color_pair(self):
         matcher = TemplateMatcher()

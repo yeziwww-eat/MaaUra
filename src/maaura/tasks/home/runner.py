@@ -9,9 +9,9 @@ from maaura.runtime.apk_updater import perform_official_apk_update
 from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.runtime.recovery import login_close_point, login_reward_allowed, wait_data_download
-from maaura.tasks._base import TaskResult, TaskStatus
-from maaura.tasks.home.screens import (BACK, BACK_GREEN, BACK_KEY, CLOSE, ENHANCE_TAB, EXPECTED,
-                                       HOME_TAB, LOGIN_SKIP, REDLINES, STORY_TAB)
+from maaura.tasks._base import ScreenSpec, TaskResult, TaskStatus
+from maaura.tasks.home.screens import (BACK, BACK_GREEN, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, HOME_TAB_SCREENS,
+                                       HOME_TAB_UNSELECTED_ANCHOR, LOGIN_SKIP, REDLINES)
 from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
                                           COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE, continue_career_cancel)
 from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
@@ -78,7 +78,7 @@ def _read_roi(ctx, frame, roi):
     return ctx.engine.ocr_roi(frame, roi, only_rec=True)
 
 
-HOME_TAB_ICON = replace(ENHANCE_TAB, screen_id='home.tab_unselected', anchors=(ENHANCE_TAB.anchors[1],))
+HOME_TAB_ICON = ScreenSpec('home.tab_unselected', (HOME_TAB_UNSELECTED_ANCHOR,))
 
 
 def _home_tab_ready(ctx, frame, items):
@@ -330,7 +330,7 @@ def _expected(ctx):
     if not root.joinpath(template).is_file():
         ctx.log(f'缺少 {template}，本轮禁用登录奖励图标跳过')
         expected = tuple(spec for spec in expected if spec != LOGIN_SKIP)
-    for spec in (STORY_TAB, ENHANCE_TAB, BACK_GREEN):
+    for spec in (*HOME_TAB_SCREENS, BACK_GREEN):
         if all(root.joinpath(a.template).is_file() for a in spec.anchors):
             expected += (spec,)
     return expected
@@ -356,7 +356,7 @@ def _known(ctx, frame, hit, escaping, sleep_fn):
         if ctx.settings['sync_resources']:
             return _refresh(ctx, frame, sleep_fn=sleep_fn)
         return TaskStatus.SUCCESS, '已回主页'
-    elif sid in (STORY_TAB.screen_id, ENHANCE_TAB.screen_id):
+    elif any(sid == spec.screen_id for spec in HOME_TAB_SCREENS):
         ctx.engine.tap(*HOME_TAB, asserted_screen=sid, allow_danger_band=True)
     elif sid in (CLOSE.screen_id, BACK.screen_id, BACK_GREEN.screen_id, LOGIN_SKIP.screen_id):
         x, y, w, h = hit.matched_roi
