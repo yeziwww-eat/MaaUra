@@ -83,8 +83,7 @@ def match_color_points(frame: np.ndarray, points: Sequence[ColorPoint]) -> bool:
     return matched
 
 
-def match_template_zncc(patch_gray: np.ndarray, tpl_zero_mean: np.ndarray,
-                        tpl_norm: float) -> tuple[float, int, int]:
+def _zncc_scores(patch_gray: np.ndarray, tpl_zero_mean: np.ndarray, tpl_norm: float) -> np.ndarray:
     h, w = tpl_zero_mean.shape
     height, width = patch_gray.shape
     if height < h or width < w:
@@ -108,24 +107,43 @@ def match_template_zncc(patch_gray: np.ndarray, tpl_zero_mean: np.ndarray,
     # 积分图相减可能给纯色窗留下舍入残差，不能放大为相关峰。
     energy[energy <= squares * 1e-12] = 0
     denom = np.sqrt(energy) * tpl_norm
-    scores = np.divide(corr, denom, out=np.zeros_like(corr), where=denom >= 1e-6)
+    return np.divide(corr, denom, out=np.zeros_like(corr), where=denom >= 1e-6)
+
+
+def _peak(scores: np.ndarray) -> tuple[float, int, int]:
     y, x = np.unravel_index(scores.argmax(), scores.shape)
     return float(np.clip(scores[y, x], -1, 1)), int(x), int(y)
+
+
+def match_template_zncc(patch_gray: np.ndarray, tpl_zero_mean: np.ndarray,
+                        tpl_norm: float) -> tuple[float, int, int]:
+    return _peak(_zncc_scores(patch_gray, tpl_zero_mean, tpl_norm))
 
 
 def match_template_color(patch_bgr: np.ndarray, patch_gray: np.ndarray,
                          tpl_zero_mean: np.ndarray, tpl_norm: float,
                          tpl_mean_rgb: tuple[float, float, float], *,
-                         color_tolerance: float) -> tuple[float, int, int, float]:
+                         color_tolerance: float, threshold: float = .85) -> tuple[float, int, int, float]:
     """返回原始结构分和色距，由调用方同时判定两项阈值。"""
     if not isfinite(color_tolerance) or color_tolerance < 0:
         raise ValueError(f"color_tolerance={color_tolerance}，期望有限非负数")
     if patch_bgr.shape != (*patch_gray.shape, 3):
         raise ValueError(f"patch_bgr.shape={patch_bgr.shape}，期望 {(*patch_gray.shape, 3)}")
-    score, x, y = match_template_zncc(patch_gray, tpl_zero_mean, tpl_norm)
+    scores = _zncc_scores(patch_gray, tpl_zero_mean, tpl_norm)
     h, w = tpl_zero_mean.shape
-    rgb = patch_bgr[y:y+h, x:x+w].mean(axis=(0, 1), dtype=np.float64)[::-1]
-    return score, x, y, float(np.linalg.norm(rgb - tpl_mean_rgb))
+    for attempt in range(4):
+        score, x, y = _peak(scores)
+        if attempt and score < threshold:
+            break
+        rgb = patch_bgr[y:y+h, x:x+w].mean(axis=(0, 1), dtype=np.float64)[::-1]
+        dist = float(np.linalg.norm(rgb - tpl_mean_rgb))
+        if dist <= color_tolerance or score < threshold:
+            return score, x, y, dist
+        if not attempt:
+            first = score, x, y, dist
+        # 灰钮可能占据最高结构峰，屏蔽相邻位移而不重复计算整张相关图。
+        scores[max(0, y-h//2):y+h//2+1, max(0, x-w//2):x+w//2+1] = -np.inf
+    return first
 
 
 class TemplateMatcher:
@@ -181,7 +199,7 @@ class TemplateMatcher:
                 if mean is None:
                     raise ValueError(f"template={key!r}，颜色校验需要三通道 BGR 模板")
                 score, u, v, dist = match_template_color(
-                    color_patch, patch, tpl, norm, mean, color_tolerance=tolerance)
+                    color_patch, patch, tpl, norm, mean, color_tolerance=tolerance, threshold=anchor.threshold)
                 if not dist <= tolerance:
                     continue
             hit = score, (left + u, top + v, w, h)

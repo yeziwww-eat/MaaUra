@@ -130,6 +130,7 @@ class Navigator:
         targets = tuple(s.screen_id for s in expected)
         loading = {s.screen_id for s in self.loading_specs}
         candidates = (*expected, *self.loading_specs)
+        redline_specs = self.redline_specs or COMMON_REDLINE_SPECS
         started = self._now()
         deadline = started + timeout_s
         attempts = 0
@@ -138,7 +139,7 @@ class Navigator:
         while self._now() < deadline:
             attempts += 1
             frame = self.engine.capture(tag='wait')
-            match = self.engine.match(frame, candidates, redline_specs=self.redline_specs)
+            match = self.engine.match(frame, candidates, redline_specs=redline_specs)
             interval = poll_ms
             if match is not None:
                 sid = match.screen_id
@@ -247,6 +248,9 @@ class Navigator:
         if decision.action == 'abort_redline':
             self._fallback_guard(decision, state.root)
         if decision.action in ('tap_target', 'tap_dismiss') and decision.target_pos is not None:
+            if state.cancelled() or (decision.target_pos[1] >= DANGER_Y_MIN and not (
+                    decision.allow_danger_band and any(s.screen_id == decision.matched_label for s in extras))):
+                return None
             sid = f'fallback.{decision.matched_label}'
             if self._loop_tap(state, sid, decision.target_pos, decision.allow_danger_band):
                 state.fallback_hits += 1
@@ -261,6 +265,7 @@ class Navigator:
         expected_semantics: Sequence[str] = (), extra_templates: Sequence[ScreenSpec] = (),
         redline_specs: Sequence[ScreenSpec] | None = None, allow_danger_band: bool = False,
         forbid_labels: Sequence[str] = (), forbid_words: Sequence[str] = (),
+        forbid_boxes: Sequence[tuple[int, int, int, int]] = (),
         forbid_cancel_with_confirm: bool = False,
         extra_guard: Callable[[str, Sequence[OcrItem]], RedlineVerdict | None] | None = None,
         cancel_event: Any = None, runtime_root: Root = None, save_sample: bool = True,
@@ -269,18 +274,21 @@ class Navigator:
             redline_specs = self.redline_specs or COMMON_REDLINE_SPECS
         text = ''
         labels = set()
-        if extra_guard or forbid_words or forbid_cancel_with_confirm:
-            if items is None and frame.ndim == 3 and frame.shape[0] >= frame.shape[1] and frame.size and not is_black_frame(frame):
-                items = self.engine.fullscreen_ocr_fallback(frame, reason='fallback_classify')
-            if items is not None:
-                normalized = [normalize_fallback_text(i.text) for i in items]
-                text, labels = ''.join(normalized), set(normalized)
-                if extra_guard is not None and (verdict := extra_guard(text, items)) is not None:
-                    self._guard(verdict, 'fallback', runtime_root)
+        if cancel_event is not None and cancel_event.is_set():
+            return ProbeOutcome('unknown', '取消请求')
+
+        # 复用分类器模板未命中后的唯一一次识别，避免业务守卫抢在红线模板之前触发 OCR。
+        def inspect_items(rows):
+            nonlocal text, labels
+            normalized = [normalize_fallback_text(i.text) for i in rows]
+            text, labels = ''.join(normalized), set(normalized)
+            if extra_guard is not None and (verdict := extra_guard(text, rows)) is not None:
+                self._guard(verdict, 'fallback', runtime_root)
+
         decision = classify_unknown_screen(
             frame, engine=self.engine, items=items, expected_semantics=expected_semantics,
             extra_templates=extra_templates, redline_specs=redline_specs, runtime_root=runtime_root,
-            save_sample=save_sample,
+            save_sample=save_sample, on_items=inspect_items if extra_guard or forbid_words or forbid_cancel_with_confirm else None,
         )
         if decision.action == 'abort_redline':
             self._fallback_guard(decision, runtime_root)
@@ -292,7 +300,9 @@ class Navigator:
         if decision.action not in ('tap_target', 'tap_dismiss') or pos is None:
             return ProbeOutcome('unknown', decision.reason)
         label = normalize_fallback_text(decision.matched_label)
-        if decision.allow_danger_band and not allow_danger_band:
+        if any(x <= pos[0] < x+w and y <= pos[1] < y+h for x, y, w, h in forbid_boxes):
+            return ProbeOutcome('unknown', '命中禁点区域')
+        if pos[1] >= DANGER_Y_MIN and not (allow_danger_band and decision.allow_danger_band):
             return ProbeOutcome('unknown', '危险带未授权')
         if label in map(normalize_fallback_text, forbid_labels) or any(normalize_fallback_text(w) in text for w in forbid_words):
             return ProbeOutcome('unknown', '命中禁点标签或页面词')

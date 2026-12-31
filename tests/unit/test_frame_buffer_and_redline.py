@@ -55,6 +55,15 @@ class BufferTests(unittest.TestCase):
 
 
 class RedlineTests(unittest.TestCase):
+    def test_currency_modes_and_refill(self):
+        self.assertTrue(check_spend_guard('寶石 1234').blocked)
+        self.assertFalse(check_spend_guard('寶石 1234', strict_currency=False).blocked)
+        for strict in (True, False):
+            for text in ('使用能量飲料回復30TP', '補充 2 RP', '恢复30TP', '體力藥', '能量飲料'):
+                self.assertIs(check_spend_guard(text, strict_currency=strict).kind, RedlineKind.REFILL_ASK_USER)
+            for text in ('花費彩虹結晶', '消耗寶石', '抽卡'):
+                self.assertTrue(check_spend_guard(text, strict_currency=strict).blocked)
+
     def test_screen(self):
         self.assertFalse(check_redline_screen('common.home').blocked)
         for screen in ('common.gacha', 'common.refill_panel', 'common.refill_confirm'):

@@ -125,6 +125,17 @@ class VisionTests(unittest.TestCase):
                 self.result.return_value = SimpleNamespace(nodes=nodes)
                 self.assertEqual(self.engine.ocr_roi(self.frame, (1, 1, 10, 10)), ())
 
+    def test_ratio_requires_confidence_and_agreement(self):
+        def rows(*texts, score=.85):
+            return SimpleNamespace(all_results=[OcrItem(t, score, (0, 0, 32, 16)) for t in texts])
+
+        for unreliable in (rows('5/5', score=.2), rows('5/5', '1/5'), rows('5/5 1/5')):
+            self.result.side_effect = [unreliable, unreliable]
+            self.assertIsNone(self.engine.read_rp(self.frame))
+            self.result.side_effect = [unreliable, rows('2/5')]
+            self.assertEqual(self.engine.read_rp(self.frame), (2, 5))
+            self.assertFalse(self.post.call_args.args[1].only_rec)
+
     def test_gold_gems(self):
         def read(*boxes):
             self.result.return_value.all_results = [OcrItem(t, .99, (x, 5, 50, 20)) for t, x in boxes]

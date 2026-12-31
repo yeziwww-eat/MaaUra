@@ -10,6 +10,7 @@ from PIL import Image
 from maaura.tasks._base import ScreenSpec
 from maaura.vision import FrameRingBuffer, MatchResult, Navigator, OcrItem, RedlineViolationError
 from maaura.vision.fallback import FallbackCategory as Category, classify_unknown_screen
+from maaura.vision.maintenance import is_title_screen
 from maaura.vision.redline import RedlineKind, check_spend_guard
 
 
@@ -133,9 +134,41 @@ class FallbackTests(unittest.TestCase):
                 self.assertEqual((result.category, result.action, result.target_pos),
                                  (Category.UNKNOWN_UNSAFE, 'unknown_stop', None))
         self.frame[1130:1140, 225:275] = 255
-        self.assertTrue(self.classify(item('關閉', y=1120)).allow_danger_band)
+        self.assertEqual(self.classify(item('關閉', y=1120)).action, 'unknown_stop')
         self.assertIsNone(self.classify(item('返回', y=1120)).target_pos)
         self.engine.tap.assert_not_called()
+
+    def test_danger_band_partial_ocr(self):
+        for cy in (1090, 1140, 1224):
+            self.frame[cy-5:cy+5, 225:275] = 255
+            for word in ('OK', '继续'):
+                with self.subTest(cy=cy, word=word):
+                    button = item(word, y=cy-20)
+                    decision = self.classify(button, expected_semantics=[word])
+                    self.assertEqual((decision.category, decision.action, decision.target_pos, decision.allow_danger_band),
+                                     (Category.UNKNOWN_UNSAFE, 'unknown_stop', None, False))
+                    self.assertEqual(self.probe(allow_danger_band=True).action, 'unknown')
+                    self.engine.match.side_effect = [None, None, hit(DONE)]
+                    result = self.loop(fallback_after_frames=1, fallback_after_s=0)
+                    self.engine.match.side_effect = None
+                    self.assertEqual((result.status, result.steps, result.fallback_hits, self.nav.steps),
+                                     ('matched', 0, 0, 0))
+                    self.engine.tap.assert_not_called()
+
+    def test_balance_and_consumption(self):
+        decision = self.classify(item('寶石 1234'), item('OK'))
+        self.assertEqual((decision.category, decision.action), (Category.UNKNOWN_UNSAFE, 'unknown_stop'))
+        self.assertEqual(self.probe().action, 'unknown')
+        for text in ('使用能量飲料回復30TP', '花費彩虹結晶'):
+            self.assertEqual(self.classify(item(text), item('OK')).action, 'abort_redline')
+        self.engine.tap.assert_not_called()
+        self.assertEqual(self.nav.steps, 0)
+
+    def test_launch_excludes_title(self):
+        prompt = [item('Tap to start')]
+        self.assertTrue(is_title_screen(prompt, 'Tap to start'))
+        for text in ('遊戲啟動中', '游戏启动中'):
+            self.assertFalse(is_title_screen(prompt, text))
 
     def test_loop_redline(self):
         for match in (hit(DONE, True), hit(RED), None):
@@ -182,9 +215,51 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(self.probe(items=items).action, 'unknown')
         self.engine.tap.assert_not_called()
         self.assertEqual(self.nav.steps, 0)
-        self.assertEqual(self.probe(items=items, allow_danger_band=True).action, 'dismissed')
+        self.assertEqual(self.probe(items=items, allow_danger_band=True).action, 'unknown')
+        self.engine.match.return_value = MatchResult(POP.screen_id, .98, items[0].box, 1.)
+        self.assertEqual(self.probe(extra_templates=[POP]).action, 'unknown')
+        self.assertEqual(self.probe(extra_templates=[POP], allow_danger_band=True).action, 'dismissed')
         self.engine.tap.assert_called_once_with(250, 1140, asserted_screen='test.fallback', allow_danger_band=True)
         self.ocr.assert_not_called()
+
+    def test_probe_forbid_boxes(self):
+        boxes = ((534, 459, 136, 63), (352, 1042, 167, 80))
+
+        def probe(x, y):
+            button = OcrItem('OK', .99, (x-15, y-10, 30, 20))
+            return self.probe(items=[button], forbid_boxes=boxes, save_sample=False)
+
+        for x, y, w, h in boxes:
+            for pos in ((x, y), (x+w-1, min(y+h-1, 1089))):
+                result = probe(*pos)
+                self.assertEqual((result.action, result.reason), ('unknown', '命中禁点区域'))
+        self.engine.tap.assert_not_called()
+        self.assertEqual(self.nav.steps, 0)
+        for pos in ((670, 459), (534, 522), (519, 1042), (351, 1042)):
+            self.assertEqual(probe(*pos).action, 'dismissed')
+            self.engine.tap.assert_called_with(*pos, asserted_screen='test.fallback', allow_danger_band=False)
+        self.assertEqual(self.nav.steps, 4)
+
+    def test_ocr_cancellation(self):
+        cancel = Event()
+        self.ocr.side_effect = lambda *a, **kw: cancel.set() or [item('OK')]
+        self.assertEqual(self.probe(cancel_event=cancel).action, 'unknown')
+        cancel.clear()
+        result = self.loop(cancel_event=cancel, fallback_after_frames=1, fallback_after_s=0)
+        self.assertEqual((result.status, result.steps, self.nav.steps), ('stopped', 0, 0))
+        self.assertEqual(self.ocr.call_count, 2)
+        self.engine.tap.assert_not_called()
+
+    def test_probe_template_before_guards(self):
+        self.engine.match.return_value = hit(RED)
+        guard = Mock()
+        with self.assertRaises(RedlineViolationError):
+            self.probe(forbid_words=['公告'], extra_guard=guard)
+        self.engine.match.assert_called_once_with(self.frame, (), redline_specs=(RED,))
+        self.ocr.assert_not_called()
+        guard.assert_not_called()
+        self.engine.tap.assert_not_called()
+        self.assertEqual(self.nav.steps, 0)
 
     def test_probe_redlines(self):
         verdict = check_spend_guard('補充RP')

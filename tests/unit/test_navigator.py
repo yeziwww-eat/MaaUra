@@ -6,6 +6,7 @@ from unittest.mock import Mock, call
 import numpy as np
 
 from maaura.tasks._base import ScreenSpec
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS
 from maaura.vision import (
     FrameRingBuffer, MatchResult, NavigationTimeoutError, Navigator, PerfCounter, RedlineViolationError,
 )
@@ -46,6 +47,12 @@ class NavigatorTests(unittest.TestCase):
         self.assertEqual((result.attempts, result.elapsed_s, self.sleeps), (1, 0, []))
         self.engine.match.assert_called_once_with(self.frame, (TARGET, LOADING), redline_specs=(RED,))
         self.engine.dump_failure_frames.assert_not_called()
+
+    def test_default_redlines(self):
+        self.engine.match.return_value = hit(RED)
+        with self.assertRaises(RedlineViolationError):
+            Navigator(self.engine).wait_for_screen([TARGET], runtime_root=self.root)
+        self.engine.match.assert_called_once_with(self.frame, (TARGET,), redline_specs=COMMON_REDLINE_SPECS)
 
     def test_loading(self):
         self.engine.match.side_effect = [hit(LOADING), None, hit(TARGET)]

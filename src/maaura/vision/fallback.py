@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -81,27 +81,23 @@ def _sample(frame, category, root) -> Path | None:
         return None
 
 
-def _tap(frame, label, box, root, save, *, target=False) -> FallbackDecision:
+def _tap(frame, label, box, root, save, *, target=False, exact=False) -> FallbackDecision:
     x, y, w, h = box
     pos = x + w // 2, y + h // 2
     if not (0 <= x < x+w <= frame.shape[1] and 0 <= y < y+h <= frame.shape[0]) or pos[1] >= 1225:
         return _UNKNOWN
     category = FallbackCategory.RESKINNED_TARGET if target else FallbackCategory.SAFE_POPUP
     return FallbackDecision(category, 'tap_target' if target else 'tap_dismiss', f'安全按钮：{label}', pos,
-                            DANGER_Y_MIN <= pos[1] <= DANGER_Y_MAX, matched_label=label,
+                            exact and DANGER_Y_MIN <= pos[1] <= DANGER_Y_MAX, matched_label=label,
                             sample_path=_sample(frame, category, root) if save else None)
 
 
-def _button(frame, item: OcrItem, label: str, *, target: bool) -> bool:
+def _button(frame, item: OcrItem, *, target: bool) -> bool:
     x, y, w, h = item.box
     cy = y + h // 2
     if not ((.85 if target else .88) <= item.score <= 1 and 12 <= h <= 120 and 24 <= w <= 560
-            and 0 <= x <= frame.shape[1]-w and 0 <= y <= frame.shape[0]-h and cy < 1225):
+            and 0 <= x <= frame.shape[1]-w and 0 <= y <= frame.shape[0]-h and cy < DANGER_Y_MIN):
         return False
-    if cy >= DANGER_Y_MIN:
-        # 纯底色上的幻读不能作为危险带放行依据。
-        return (label in ('关闭', '取消', '跳过', '继续', 'ok', '确定')
-                and np.ptp(frame[y:y+h, x:x+w, :3], axis=(0, 1)).max() >= 30)
     return target or cy >= 400
 
 
@@ -116,7 +112,7 @@ def _choose(frame, pairs, semantics, root, save) -> FallbackDecision:
         if len(hits) != 1:
             return _UNKNOWN
         label, item = hits[0]
-        if _button(frame, item, label, target=label not in _EXIT + _ADVANCE):
+        if _button(frame, item, target=label not in _EXIT + _ADVANCE):
             return _tap(frame, label, item.box, root, save, target=True)
         return _UNKNOWN
     else:
@@ -124,7 +120,7 @@ def _choose(frame, pairs, semantics, root, save) -> FallbackDecision:
     for label in choices:
         hits = [i for s, i in pairs if s == label]
         if hits:
-            if len(hits) == 1 and _button(frame, hits[0], label, target=False):
+            if len(hits) == 1 and _button(frame, hits[0], target=False):
                 return _tap(frame, label, hits[0].box, root, save)
             return _UNKNOWN
     return _UNKNOWN
@@ -134,23 +130,29 @@ def classify_unknown_screen(frame: np.ndarray, *, engine: Any, expected_semantic
                             extra_templates: Sequence[ScreenSpec] = (),
                             redline_specs: Sequence[ScreenSpec] = COMMON_REDLINE_SPECS,
                             runtime_root: str | Path | None = None, save_sample: bool = True,
-                            items: Sequence[OcrItem] | None = None) -> FallbackDecision:
+                            items: Sequence[OcrItem] | None = None,
+                            on_items: Callable[[Sequence[OcrItem]], None] | None = None) -> FallbackDecision:
     if frame.ndim != 3 or frame.shape[0] < frame.shape[1] or not frame.size or is_black_frame(frame):
         return FallbackDecision(FallbackCategory.LOADING_OR_TRANSITION, 'wait', '非竖屏或黑屏')
     hit = engine.match(frame, extra_templates, redline_specs=redline_specs)
     if hit is not None:
         sid = hit.screen_id
-        if hit.is_redline or check_redline_screen(sid).blocked:
+        if hit.is_redline or check_redline_screen(sid).blocked or any(s.screen_id == sid for s in redline_specs):
             return FallbackDecision(FallbackCategory.REDLINE_SPEND, 'abort_redline', sid, matched_label=sid,
                                     redline_verdict=verdict_for_fallback(sid))
     if items is None and hit is None:
         items = engine.fullscreen_ocr_fallback(frame, reason='fallback_classify')
+    if items is not None and on_items is not None:
+        on_items(items)
     if items is None:
         items = ()
     pairs = [(normalize_fallback_text(i.text), i) for i in items]
     # 只排除底栏独立页签，不放过正文里的抽卡提示。
     text = ''.join(s for s, i in pairs if not (s == '转蛋' and i.box[1] + i.box[3] // 2 >= 1225))
-    verdict = check_spend_guard(text)
+    labels = {s for s, _ in pairs}
+    # 同屏取消与确认仍按确认框处理，不能因漏读消费动词而放宽。
+    confirmation = '取消' in labels and bool(labels.intersection(('确定', '确认', 'ok', '继续')))
+    verdict = check_spend_guard(text, strict_currency=confirmation)
     if verdict.blocked:
         return FallbackDecision(FallbackCategory.REDLINE_SPEND, 'abort_redline', verdict.reason,
                                 redline_verdict=verdict)
@@ -161,9 +163,8 @@ def classify_unknown_screen(frame: np.ndarray, *, engine: Any, expected_semantic
         return _UNKNOWN
     if hit is not None:
         if any(s.screen_id == hit.screen_id for s in extra_templates):
-            return _tap(frame, hit.screen_id, hit.matched_roi, runtime_root, save_sample)
+            return _tap(frame, hit.screen_id, hit.matched_roi, runtime_root, save_sample, exact=True)
         return _UNKNOWN
-    labels = {s for s, _ in pairs}
     button = next((s for s in ('确定', '确认', 'ok', '返回标题', '下载') if s in labels), '')
     kind = classify_service_notice(text, text, button)
     if not kind and is_date_changed_text(text):

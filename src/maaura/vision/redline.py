@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import wraps
@@ -15,7 +16,7 @@ GEM_STRONG_WORDS = ('转蛋确认', '确认转蛋', '抽转蛋', '抽1次', '抽
 FORBID_CURRENCY_WORDS = ('宝石', '有偿')
 # 结晶仅拦消耗动词，不拦商店买入的结晶或结晶片商品。
 CRYSTAL_WORDS = ('彩虹结晶',)
-CRYSTAL_CONSUME_VERBS = ('将使用', '消耗', '使用')
+CRYSTAL_CONSUME_VERBS = ('将使用', '消耗', '使用', '花费')
 GEM_SPEND_VERBS = ('将使用', '使用', '消耗', '抽取', '购买', '兑换', '花费')
 REWARD_MARKERS = ('获得', '奖励', '報酬', '报酬', '領取', '领取')
 ASK_REFILL_WORDS = ('使用道具', '道具回复', '回复道具', '使用物品', '消耗道具',
@@ -81,14 +82,16 @@ def check_gem_screen(text: str) -> RedlineVerdict:
     return _SAFE
 
 
-def check_spend_guard(text: str) -> RedlineVerdict:
+def check_spend_guard(text: str, *, strict_currency: bool = True) -> RedlineVerdict:
     verdict = check_gem_screen(text)
     if verdict.blocked:
         return verdict
-    text = normalize_for_match(text).replace('藥', '药')
+    text = normalize_for_match(text).translate(str.maketrans('藥飲體', '药饮体'))
     if word := _hit(text, ASK_REFILL_WORDS):
         return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (word,), '恢复需询问用户')
-    if (word := _hit(text, FORBID_CURRENCY_WORDS)) and not _hit(text, REWARD_MARKERS):
+    if match := re.search(r'(?:恢复|回复|补充)\s*\d+\s*(?:tp|rp)|能量饮料|体力药', text):
+        return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (match[0],), '恢复需询问用户')
+    if strict_currency and (word := _hit(text, FORBID_CURRENCY_WORDS)) and not _hit(text, REWARD_MARKERS):
         return RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (word,), '疑似付费确认')
     return _SAFE
 

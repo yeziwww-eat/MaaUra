@@ -48,7 +48,8 @@ def is_date_changed_text(text: str) -> bool:
 
 def is_title_screen(items, text):
     if _has(_norm(text), ('确定', '确认', '取消', '前往商店', '更新应用程式', '公告', '维护', '日期',
-                          '删除', '放弃', '消耗', '购买', '宝石', '道具', 'loading', 'connecting', '下载中', '遊戲啟動中')):
+                          '删除', '放弃', '消耗', '购买', '宝石', '道具', 'loading', 'connecting', '下载中',
+                          _norm('遊戲啟動中'), _norm('游戏启动中'))):
         return False
     prompt = ''.join(normalize_for_match(i.text) for i in items if i.score >= .9)
     if _has(prompt, map(normalize_for_match, ('tap to start', '點選畫面', '点选画面', '點擊畫面', '点击画面', '遊戲開始', '游戏开始'))):

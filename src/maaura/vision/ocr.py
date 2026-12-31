@@ -89,7 +89,9 @@ class OcrRunner:
             x, y, w, h = roi
             image = Image.fromarray(self._crop(frame, roi)).resize((w * 2, h * 2), Image.Resampling.BICUBIC)
             items = self._run(np.ascontiguousarray(image), x, y, only_rec=only_rec, fullscreen=False, scale=2)
-            text = ' '.join(item.text for item in items)
+            text = ' '.join(item.text for item in items if item.score >= .85)
+            if len(re.findall(r'\d+\s*[/／]\s*\d+', text)) > 1:
+                continue
             if ratio := parse_ratio(text, min_denominator=cap, max_denominator=cap):
                 return ratio
         return None

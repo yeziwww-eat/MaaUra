@@ -34,6 +34,22 @@ class MatcherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.frame_diff_score(dark, frame[:2])
 
+    def test_gray_peak_does_not_hide_green(self):
+        gray = np.repeat(self.tpl[:, :, None], 3, axis=2)
+        green = gray.copy()
+        green[:, :, 1] += 110
+        self.matcher.register_template_array('green', green)
+        frame = np.hstack((gray, green))
+        frame[0, 3] += 12
+        anchor = ScreenAnchor('green', (0, 0, 6, 2), .85, color_tolerance=10)
+        mono = m.to_gray_f32(frame)
+        self.assertEqual(self.matcher.match_anchor(mono, replace(anchor, color_tolerance=None))[1], (0, 0, 3, 2))
+        score, roi = self.matcher.match_anchor(mono, anchor, frame_bgr=frame)
+        self.assertGreaterEqual(score, .85)
+        self.assertEqual(roi, (3, 0, 3, 2))
+        strict = replace(anchor, threshold=1.)
+        self.assertIsNone(self.matcher.match_screen(frame, ScreenSpec('strict', (strict,))))
+
     def test_skill_green(self):
         frame = np.zeros((4, 4, 3), dtype=np.uint8)
         frame[1] = (20, 200, 40)
