@@ -48,6 +48,24 @@ COMMON_HOME = ScreenSpec(
 COMMON_REDLINE_SPECS = (COMMON_GACHA, COMMON_REFILL_PANEL)
 
 
+def _story_unlock(suffix: str, title_y: int, close_y: int) -> ScreenSpec:
+    return ScreenSpec(f'common.story_unlock{suffix}', anchors=(
+        ScreenAnchor(f'common/story_unlock_title{suffix}.png', (246, title_y, 228, 36),
+                     threshold=.90, offset=(6, 6), color_tolerance=28.0),
+        ScreenAnchor(f'common/story_unlock_close{suffix}.png', (321, close_y, 78, 34),
+                     threshold=.90, offset=(6, 6), color_tolerance=28.0),
+    ))
+
+
+COMMON_STORY_UNLOCK_TALL = _story_unlock('_tall', 48, 1165)
+COMMON_STORY_UNLOCK = _story_unlock('', 396, 817)
+# 多锚返回最弱匹配，可能是标题；危险带关闭钮必须明确指定中心。
+COMMON_SAFE_POPUPS: tuple[tuple[ScreenSpec, tuple[int, int] | None], ...] = (
+    (COMMON_STORY_UNLOCK_TALL, (360, 1182)),
+    (COMMON_STORY_UNLOCK, (360, 834)),
+)
+
+
 def continue_career_cancel(frame, text, items):
     # 灰显的删除入口与继续存档同屏，只允许白色取消和右侧继续同时存在。
     text = normalize_for_match(text)

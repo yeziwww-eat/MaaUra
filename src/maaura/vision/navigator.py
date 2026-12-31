@@ -9,7 +9,7 @@ from typing import Any, Literal, Protocol
 import numpy as np
 
 from maaura.tasks._base import PerfMetrics, ScreenSpec
-from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS
 from maaura.vision.fallback import FallbackDecision, classify_unknown_screen, normalize_fallback_text
 from maaura.vision.matcher import MatchResult, is_black_frame
 from maaura.vision.ocr import OcrItem
@@ -200,12 +200,16 @@ class Navigator:
             return True
         return False
 
-    def _known(self, state, hit, targets, popups, callbacks, redlines):
+    def _guard_hit(self, hit, redlines, root):
         sid = hit.screen_id
         verdict = check_redline_screen(sid)
         if not verdict.blocked and (hit.is_redline or any(s.screen_id == sid for s in redlines)):
             verdict = RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (sid,), f'红线屏 {sid}')
-        self._guard(verdict, sid, state.root)
+        self._guard(verdict, sid, root)
+
+    def _known(self, state, hit, targets, popups, callbacks, redlines):
+        self._guard_hit(hit, redlines, state.root)
+        sid = hit.screen_id
         state.unknown_frames = 0
         if sid in targets:
             return True
@@ -260,6 +264,32 @@ class Navigator:
         verdict = decision.redline_verdict or verdict_for_fallback(decision.reason)
         self._guard(verdict, 'fallback', root)
 
+    def _probe_popup(self, frame, redlines, boxes, cancel, root):
+        if not isinstance(frame, np.ndarray) or frame.shape != (1280, 720, 3):
+            return None
+        # 抽样像素的亮度总和已超过整帧黑屏上限时，无需再转一次全帧灰度。
+        sample = frame[::3, ::3]
+        if is_black_frame(sample, mean_threshold=12 * frame.size / sample.size) and is_black_frame(frame):
+            return None
+        specs = tuple(spec for spec, _ in COMMON_SAFE_POPUPS)
+        hit = self.engine.match(frame, specs, redline_specs=redlines)
+        if hit is None:
+            return None
+        self._guard_hit(hit, redlines, root)
+        for spec, point in COMMON_SAFE_POPUPS:
+            if hit.screen_id != spec.screen_id:
+                continue
+            x, y, w, h = spec.anchors[-1].roi
+            px, py = point or (x + w // 2, y + h // 2)
+            if any(x <= px < x+w and y <= py < y+h for x, y, w, h in boxes):
+                return ProbeOutcome('unknown', '命中禁点区域')
+            if cancel is not None and cancel.is_set():
+                return ProbeOutcome('unknown', '取消请求')
+            self.engine.tap(px, py, asserted_screen=hit.screen_id, allow_danger_band=DANGER_Y_MIN <= py <= DANGER_Y_MAX)
+            self.record_step()
+            return ProbeOutcome('dismissed', f'安全弹窗模板：{hit.screen_id}', matched_label=hit.screen_id)
+        return None
+
     def probe_unknown(
         self, frame: np.ndarray, *, asserted_prefix: str, items: Sequence[OcrItem] | None = None,
         expected_semantics: Sequence[str] = (), extra_templates: Sequence[ScreenSpec] = (),
@@ -276,6 +306,10 @@ class Navigator:
         labels = set()
         if cancel_event is not None and cancel_event.is_set():
             return ProbeOutcome('unknown', '取消请求')
+        if items is None:
+            popup = self._probe_popup(frame, redline_specs, forbid_boxes, cancel_event, runtime_root)
+            if popup is not None:
+                return popup
 
         # 复用分类器模板未命中后的唯一一次识别，避免业务守卫抢在红线模板之前触发 OCR。
         def inspect_items(rows):
@@ -317,6 +351,7 @@ class Navigator:
 
     def ui_loop(self, expected: Sequence[ScreenSpec], handlers: Sequence[tuple[ScreenSpec, Handler]] = (), *,
                 safe_popups: Sequence[tuple[ScreenSpec, tuple[int, int] | None]] = (),
+                use_common_safe_popups: bool = True,
                 gentle_recover: Callable[[np.ndarray], bool] | None = None, max_gentle_attempts: int = 1,
                 expected_semantics: Sequence[str] = (), extra_fallback_templates: Sequence[ScreenSpec] = (),
                 click_interval_s: float = 2.0, fallback_after_frames: int = 3, fallback_after_s: float = 3.0,
@@ -331,7 +366,8 @@ class Navigator:
             if type(value) is not int or value < low:
                 raise ValueError(f'{name}={value!r}，期望整数 >= {low}')
         targets = {s.screen_id for s in expected}
-        popups = {s.screen_id: p for s, p in safe_popups}
+        safe_popups = (*safe_popups, *(COMMON_SAFE_POPUPS if use_common_safe_popups else ()))
+        popups = {s.screen_id: p for s, p in reversed(safe_popups)}
         callbacks = {s.screen_id: fn for s, fn in handlers}
         candidates = (*expected, *(s for s, _ in safe_popups), *(s for s, _ in handlers), *self.loading_specs)
         redlines = self.redline_specs or COMMON_REDLINE_SPECS

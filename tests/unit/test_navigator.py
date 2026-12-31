@@ -6,7 +6,9 @@ from unittest.mock import Mock, call
 import numpy as np
 
 from maaura.tasks._base import ScreenSpec
-from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS
+from maaura.vision.matcher import TemplateMatcher
+from tests.unit.test_common_screens import story_frame
 from maaura.vision import (
     FrameRingBuffer, MatchResult, NavigationTimeoutError, Navigator, PerfCounter, RedlineViolationError,
 )
@@ -35,6 +37,26 @@ class NavigatorTests(unittest.TestCase):
         self.sleeps = []
         self.nav = Navigator(self.engine, redline_specs=[RED], loading_specs=[LOADING],
                              sleep_fn=self.sleeps.append, monotonic_fn=lambda: sum(self.sleeps))
+
+    def test_probe_common_popup_guards_and_no_ocr(self):
+        self.engine.match.side_effect = TemplateMatcher().match_candidates
+        for spec, point in COMMON_SAFE_POPUPS:
+            frame = story_frame(spec)
+            probe = lambda **kw: self.nav.probe_unknown(frame, asserted_prefix='test', **kw)
+            self.assertEqual(probe(forbid_boxes=[(*point, 1, 1)]).action, 'unknown')
+            cancel = Mock()
+            cancel.is_set.side_effect = [False, True]
+            self.assertEqual(probe(cancel_event=cancel).action, 'unknown')
+            with self.assertRaises(RedlineViolationError):
+                probe(redline_specs=(spec,))
+            self.engine.tap.assert_not_called()
+            result = probe()
+            self.assertEqual((result.action, result.matched_label, result.sample_path), ('dismissed', spec.screen_id, None))
+            self.engine.tap.assert_called_once_with(*point, asserted_screen=spec.screen_id, allow_danger_band=point[1] == 1182)
+            self.engine.tap.reset_mock()
+        self.assertEqual(self.nav.steps, 2)
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+        self.engine.ocr_roi.assert_not_called()
 
     def capture(self, *, tag):
         self.engine.perf.captures += 1

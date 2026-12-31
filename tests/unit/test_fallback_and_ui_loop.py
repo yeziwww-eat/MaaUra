@@ -11,6 +11,9 @@ from maaura.tasks._base import ScreenSpec
 from maaura.vision import FrameRingBuffer, MatchResult, Navigator, OcrItem, RedlineViolationError
 from maaura.vision.fallback import FallbackCategory as Category, classify_unknown_screen
 from maaura.vision.maintenance import is_title_screen
+from maaura.vision.common_screens import COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK_TALL
+from maaura.vision.matcher import TemplateMatcher
+from tests.unit.test_common_screens import story_frame
 from maaura.vision.redline import RedlineKind, check_spend_guard
 
 
@@ -255,7 +258,8 @@ class FallbackTests(unittest.TestCase):
         guard = Mock()
         with self.assertRaises(RedlineViolationError):
             self.probe(forbid_words=['公告'], extra_guard=guard)
-        self.engine.match.assert_called_once_with(self.frame, (), redline_specs=(RED,))
+        specs = tuple(spec for spec, _ in COMMON_SAFE_POPUPS)
+        self.engine.match.assert_called_once_with(self.frame, specs, redline_specs=(RED,))
         self.ocr.assert_not_called()
         guard.assert_not_called()
         self.engine.tap.assert_not_called()
@@ -285,6 +289,24 @@ class FallbackTests(unittest.TestCase):
         result = self.probe(extra_guard=lambda text, items: None, forbid_words=['公告'], save_sample=False)
         self.assertEqual((result.action, result.sample_path), ('dismissed', None))
         self.ocr.assert_called_once_with(self.frame, reason='fallback_classify')
+
+    def test_common_popup_before_handler_with_retry_and_opt_out(self):
+        spec = COMMON_STORY_UNLOCK_TALL
+        frame = story_frame()
+        matcher = TemplateMatcher()
+        handler = Mock(return_value=False)
+        self.engine.capture.side_effect = [frame, frame, self.frame]
+        self.engine.match.side_effect = lambda f, candidates, **kw: (
+            hit(DONE) if f is self.frame else matcher.match_candidates(f, candidates, **kw))
+        result = self.loop(handlers=[(spec, handler)], fallback_after_frames=1, fallback_after_s=0)
+        self.assertEqual((result.status, result.steps, result.fallback_hits), ('matched', 1, 0))
+        handler.assert_not_called()
+        self.engine.tap.assert_called_once_with(360, 1182, asserted_screen=spec.screen_id, allow_danger_band=True)
+        self.engine.capture.side_effect = [frame, self.frame]
+        self.assertEqual(self.loop(handlers=[(spec, handler)], use_common_safe_popups=False).steps, 0)
+        handler.assert_called_once()
+        self.ocr.assert_not_called()
+        self.engine.ocr_roi.assert_not_called()
 
     def test_popup_and_retry(self):
         self.engine.match.side_effect = [hit(POP), *[hit(STEP)]*5, hit(DONE)]

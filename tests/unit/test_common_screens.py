@@ -1,16 +1,51 @@
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 from maaura.vision.common_screens import (
     COMMON_GACHA, COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_CONFIRM, COMMON_REFILL_PANEL,
+    COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK, COMMON_STORY_UNLOCK_TALL,
 )
 from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.redline import RedlineKind, check_redline_screen
 
 
+def story_frame(spec=COMMON_STORY_UNLOCK_TALL, *, replay=True):
+    path = Path(__file__).resolve().parents[2] / '.runtime/tmp/dumps/20270101_032058_149974_arena_stop/000565.png'
+    if replay and spec == COMMON_STORY_UNLOCK_TALL and path.is_file():
+        with Image.open(path) as image:
+            return np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+    frame = np.full((1280, 720, 3), 160, np.uint8)
+    root = TemplateMatcher().templates_root
+    for anchor in spec.anchors:
+        x, y, w, h = anchor.roi
+        with Image.open(root / anchor.template) as image:
+            frame[y:y+h, x:x+w] = np.asarray(image.convert('RGB'))[:, :, ::-1]
+    return frame
+
+
 class CommonScreensTest(unittest.TestCase):
+    def test_story_requires_two_bright_anchors(self):
+        matcher = TemplateMatcher()
+        self.assertEqual(COMMON_SAFE_POPUPS, ((COMMON_STORY_UNLOCK_TALL, (360, 1182)),
+                                              (COMMON_STORY_UNLOCK, (360, 834))))
+        for spec, point in COMMON_SAFE_POPUPS:
+            frame = story_frame(spec, replay=False)
+            self.assertGreaterEqual(matcher.match_screen(frame, spec).score, .96)
+            self.assertEqual(len(spec.anchors), 2)
+            for anchor in spec.anchors:
+                self.assertTrue((matcher.templates_root / anchor.template).is_file())
+                self.assertEqual((anchor.threshold, anchor.offset, anchor.color_tolerance), (.90, (6, 6), 28.0))
+                x, y, w, h = anchor.roi
+                for factor in (0, .5):
+                    masked = frame.copy()
+                    masked[y:y+h, x:x+w] = frame[y:y+h, x:x+w] * factor
+                    self.assertIsNone(matcher.match_screen(masked, spec))
+            self.assertEqual(point, (x+w//2, y+h//2))
+
     def test_refill_rejects_similar_gray_buttons(self):
         anchor, = COMMON_REFILL_CONFIRM.anchors
         self.assertGreaterEqual(anchor.threshold, .95)
