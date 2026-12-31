@@ -27,9 +27,9 @@ STORIES = (
 )
 
 
-def anchor(name, roi, *skins, threshold=.94):
+def anchor(name, roi, *skins, threshold=.94, tolerance=38.):
     # 「選擇巡演」与「選擇賽場」实测相关性达 .903。
-    return ScreenAnchor(f'nationwide_tour/{name}.png', roi, threshold=threshold, offset=(6, 6), color_tolerance=38.,
+    return ScreenAnchor(f'nationwide_tour/{name}.png', roi, threshold=threshold, offset=(6, 6), color_tolerance=tolerance,
                         alternates=tuple(f'nationwide_tour/{skin}.png' for skin in skins))
 
 
@@ -43,6 +43,10 @@ CONTINUE = anchor('next', (317, 1062, 86, 40))
 TOUR_DETAIL = screen('detail', *TOUR_MAP.anchors, CONTINUE)
 TOUR_OPTIONS = screen('options', anchor('options', (20, 14, 91, 29)), anchor('pick', (250, 1062, 220, 40)))
 TOUR_TEAM = screen('team', anchor('team', (20, 14, 168, 29)), CONTINUE)
+# 白底棕字灰化后平均色差较小，不能沿用大面积绿钮的容差。
+BOND_ORDER = screen('bond_order', anchor('bond', (420, 896, 61, 20), tolerance=12.),
+                    anchor('ascending', (610, 897, 63, 20), tolerance=12.))
+TEAM_RESET = screen('team_reset', anchor('reset', (177, 978, 49, 21), tolerance=12.))
 TOUR_CONFIRM = screen('confirm', anchor('confirm', (20, 14, 132, 29)),
                       anchor('question', (225, 1001, 267, 31)), anchor('start', (309, 1062, 96, 40)))
 # 顶部成就通知可能盖住标题上半部；底部必须同时命中左侧返回按钮，不能点到再次巡演。
@@ -52,6 +56,7 @@ TOUR_STORY = screen('story', anchor('story', (240, 391, 240, 43)), anchor('body'
 TOUR_STORY_TALL = screen('story_tall', anchor('story_tall', (240, 43, 240, 43)),
                          anchor('body_tall', (260, 1094, 200, 34), 'body_multi'), anchor('close', (319, 1162, 82, 40)))
 TOUR_LOADING = screen('loading', anchor('loading', (389, 1219, 218, 37)))
+REWARD_BANNER = screen('reward_banner', anchor('reward_banner', (26, 534, 96, 23)))
 # 盛冈底图较亮，横幅实测 .9023；另须同帧倒计时为零。
 DONE = tuple(screen(f'done_{i}', anchor('done', (68, 594+144*i, 152, 34), threshold=.88)) for i in range(3))
 EMPTY = tuple(screen(f'empty_{i}', anchor('empty', (302, 630+144*i, 114, 31))) for i in range(3))
@@ -59,7 +64,8 @@ PAGES = {HUB: TOUR_HUB, MAP: TOUR_MAP, OPTIONS: TOUR_OPTIONS, TEAM: TOUR_TEAM, C
 INCOMPLETE = tuple(screen('pending_' + spec.screen_id.split('.')[-1], spec.anchors[0])
                    for spec in (TOUR_CONFIRM, TOUR_OPTIONS, TOUR_TEAM, TOUR_RESULT, TOUR_STORY, TOUR_STORY_TALL))
 REWARDS = (TOUR_STORY, TOUR_STORY_TALL, TOUR_RESULT)
-TEMPLATES = (TOUR_HOME_ENTRY, *PAGES.values(), TOUR_DETAIL, *REWARDS, TOUR_LOADING, *DONE, *EMPTY)
+TEMPLATES = (TOUR_HOME_ENTRY, *PAGES.values(), TOUR_DETAIL, *REWARDS, TOUR_LOADING, REWARD_BANNER,
+             BOND_ORDER, TEAM_RESET, *DONE, *EMPTY)
 
 
 def story_green(frame, position):

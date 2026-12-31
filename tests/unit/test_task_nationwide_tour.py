@@ -76,7 +76,7 @@ class TourTests(TestCase):
         for spec in s.TEMPLATES[1:]:
             for anchor in spec.anchors:
                 self.assertEqual(anchor.offset, (6, 6))
-                self.assertEqual(anchor.color_tolerance, 38.)
+                self.assertEqual(anchor.color_tolerance, 12. if spec in (s.BOND_ORDER, s.TEAM_RESET) else 38.)
                 files.update((anchor.template, *anchor.alternates))
             for variant in (0, 1) if spec == s.TOUR_STORY_TALL else (0,):
                 with self.subTest(spec=spec.screen_id, variant=variant):
@@ -98,13 +98,22 @@ class TourTests(TestCase):
                 frame[y:y+h, x:x+w] = np.asarray(image)[:, :, ::-1]
         return frame
 
+    def test_auxiliary_templates_reject_gray(self):
+        matcher = TemplateMatcher()
+        for spec in (s.REWARD_BANNER, s.BOND_ORDER, s.TEAM_RESET):
+            frame = self.frame_for(matcher, spec)
+            gray = np.repeat(frame.mean(axis=2, keepdims=True).astype(np.uint8), 3, axis=2)
+            for anchor in spec.anchors:
+                self.assertIsNone(matcher.match_screen(gray, s.screen('single', anchor)))
+
     def test_color_navigation(self):
         matcher = TemplateMatcher()
         plugin = Plugin()
         engine = Mock(perf=PerfCounter())
         engine.match.side_effect = matcher.match_candidates
         engine.capture.side_effect = [self.frame_for(matcher, spec) for spec in
-                                      (s.TOUR_RESULT, s.TOUR_LOADING, s.TOUR_HUB)]
+                                      (s.REWARD_BANNER, s.REWARD_BANNER, s.REWARD_BANNER,
+                                       s.TOUR_RESULT, s.TOUR_LOADING, s.TOUR_HUB)]
 
         def read(frame, roi, only_rec):
             engine.perf.roi_ocr_calls += 1

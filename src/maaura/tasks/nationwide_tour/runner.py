@@ -95,12 +95,15 @@ class Tour:
 
         def wait_animation(hit, frame):
             self.ctx.check_cancelled()
-            if hit.screen_id != s.TOUR_LOADING.screen_id:
+            if hit.screen_id not in (s.TOUR_LOADING.screen_id, s.REWARD_BANNER.screen_id):
                 self.frame = frame
                 for roi in s.POPUP:
                     self.read(roi)
 
         handlers = [(s.TOUR_LOADING, wait_animation)]
+        # 结算放大动画先出现报酬栏与赛场名，标题和返回键尚未就绪；此时只等，不走确认页兜底。
+        if s.TOUR_RESULT in targets:
+            handlers.append((s.REWARD_BANNER, wait_animation))
         if entry and not self.home_taps:
             handlers.append((COMMON_HOME, self.enter_home))
         handlers.extend((spec, wait_animation) for spec in s.INCOMPLETE
@@ -359,7 +362,9 @@ class Tour:
 
     def check_bond_order(self):
         # 只信任游戏内亲密度升序且列表在顶端的实帧；同等级进度条无法靠等级数字区分。
-        if (self.read((414, 889, 78, 34)) != '親密度' or self.read((603, 889, 51, 34)) != '升序'
+        ordered = (self.spec == s.TOUR_TEAM and self.slot_hit(s.BOND_ORDER)) or (
+            self.read((414, 889, 78, 34)) == '親密度' and self.read((603, 889, 51, 34)) == '升序')
+        if (not ordered
                 or max(self.frame[490, 697]) > 165 or self.read(s.CAPACITY) != '5'
                 or self.read(s.TUTORIAL) == '繼續'):
             raise Stop('选人页需亲密度升序、列表置顶且容量为 5')
@@ -378,7 +383,7 @@ class Tour:
     def select_lowest(self):
         self.check_bond_order()
         reset = (168, 969, 68, 39)
-        if self.read(reset).replace(' ', '') != '重置':
+        if not (self.spec == s.TOUR_TEAM and self.slot_hit(s.TEAM_RESET)) and self.read(reset).replace(' ', '') != '重置':
             raise Stop('未核实重置按钮')
         self.change_selection(reset, 0)
         # 第三排被筛选栏遮挡；前两排按升序扫描，灰色爱心为不可派遣。
