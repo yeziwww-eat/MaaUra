@@ -13,7 +13,7 @@ from maaura.tasks.daily_gifts.screens import (
     GIFT_ICON, GIFT_CLAIM_ALL, GIFT_CLOSE, GIFT_RESULT_CLOSE, MISSION_ICON, MISSION_BACK,
 )
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.matcher import MatchResult
+from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 
@@ -23,6 +23,18 @@ MISSIONS = [MISSION_ICON, MISSION_BACK] + [MISSION_BACK, GIFT_RESULT_CLOSE, MISS
 
 
 class DailyGiftsTests(TestCase):
+    def test_masked_buttons(self):
+        matcher = TemplateMatcher()
+        tile = np.random.default_rng(1).integers(90, 255, (20, 70, 3), dtype=np.uint8)
+        for spec in (GIFT_CLAIM_ALL, GIFT_CLOSE, GIFT_RESULT_CLOSE, MISSION_BACK):
+            anchor, = spec.anchors
+            matcher.register_template_array(anchor.template, tile)
+            frame = np.zeros((1280, 720, 3), np.uint8)
+            x, y, _, _ = anchor.roi
+            frame[y:y+20, x:x+70] = tile
+            self.assertGreater(matcher.match_screen(frame, spec).score, .99)
+            self.assertIsNone(matcher.match_screen(frame // 2, spec))
+
     def setUp(self):
         self.plugin = DailyGiftsPlugin()
         self.settings = self.plugin.default_settings()

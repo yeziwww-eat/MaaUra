@@ -10,6 +10,7 @@ from maaura.tasks._base import TaskPlugin, TaskStatus as Status
 from maaura.tasks.story import StoryPlugin, screens as s
 from maaura.vision.common_screens import COMMON_GACHA, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
+from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 
@@ -25,6 +26,21 @@ REGIONS = {(520, 1215, 80, 45): ('拍摄',), (450, 1227, 47, 20): ('拍攝',), (
 
 
 class StoryTests(unittest.TestCase):
+    def test_dim_controls(self):
+        matcher = TemplateMatcher()
+        rng = np.random.default_rng(2)
+        for spec, index in ((s.PLAY_DIALOG, -1), (s.CONNECTION_LOST, -1), (s.EPISODES_LIST, 1)):
+            frame = np.zeros((1280, 720, 3), np.uint8)
+            for anchor in spec.anchors:
+                x, y, w, h = anchor.roi
+                tile = rng.integers(90, 255, (h, w, 3), dtype=np.uint8)
+                matcher.register_template_array(anchor.template, tile)
+                frame[y:y+h, x:x+w] = tile
+            self.assertGreater(matcher.match_screen(frame, spec).score, .99)
+            x, y, w, h = spec.anchors[index].roi
+            frame[y:y+h, x:x+w] //= 2
+            self.assertIsNone(matcher.match_screen(frame, spec))
+
     def setUp(self):
         self.plugin = StoryPlugin()
         self.cfg = self.plugin.default_settings()

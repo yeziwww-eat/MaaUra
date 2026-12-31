@@ -11,11 +11,26 @@ from maaura.tasks._base import RecoveryMode, TaskStatus as S, TaskTier
 from maaura.tasks.monthly_shop import MonthlyShopPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
+from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 
 
 class MonthlyShopTest(unittest.TestCase):
+    def test_wrong_icon_color(self):
+        matcher = TemplateMatcher()
+        rng = np.random.default_rng(3)
+        for spec in s.SPECS.values():
+            anchor, = spec.anchors
+            x, y, w, h = anchor.roi
+            tile = rng.integers(20, 145, (h, w, 3), dtype=np.uint8)
+            matcher.register_template_array(anchor.template, tile)
+            frame = np.zeros((1280, 720, 3), np.uint8)
+            frame[y:y+h, x:x+w] = tile
+            self.assertGreater(matcher.match_screen(frame, spec).score, .99)
+            frame[y:y+h, x:x+w, 2] += 95
+            self.assertIsNone(matcher.match_screen(frame, spec))
+
     def setUp(self):
         self.plugin = MonthlyShopPlugin()
         self.engine = e = Mock(perf=PerfCounter())

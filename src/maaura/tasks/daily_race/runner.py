@@ -55,9 +55,12 @@ def _tickets(ctx, frame, settings, plugin):
 
 
 def _entry_button(ctx, nav, frame):
-    hit = ctx.engine.match(frame, (s.ENTRY_RACE_BUTTON,), redline_specs=COMMON_REDLINE_SPECS)
+    hit = ctx.engine.match(frame, (s.ENTRY_RACE_BUTTON, s.ENTRY_BUTTON_LAYOUT), redline_specs=nav.redline_specs)
     if hit:
         _guard_match(ctx, nav, hit)
+        # 灰化按钮仍能读出参赛文字，不能让文字旁路绕过颜色否决。
+        if hit.screen_id == s.ENTRY_BUTTON_LAYOUT.screen_id:
+            return None
         return s.center(hit.matched_roi)
     label = normalize_for_match(_read(ctx, frame, ENTRY_BUTTON)).translate(ENTRY_CHARS)
     if label.rstrip('!！') in ('参赛', '一并参赛', '选择赛马娘'):
@@ -101,7 +104,8 @@ def _route(settings):
                    s.DAILY_ENTRY: (None, (s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)),
                    s.DAILY_SELECT: (None, (s.DAILY_BATCH_CONFIRM, s.DAILY_ENTRY)),
                    s.DAILY_BATCH_CONFIRM: (s.center(FINAL_BUTTON), (s.DAILY_SUMMARY,)),
-                   s.DAILY_SUMMARY: (None, (s.DAILY_DIFFICULTY, s.DAILY_EVENTS, s.DAILY_HUB, COMMON_HOME))}
+                   s.DAILY_SUMMARY: (None, (s.DAILY_DIFFICULTY, s.DIFFICULTY_LAYOUT, s.DAILY_EVENTS,
+                                            s.DAILY_HUB, COMMON_HOME))}
     return difficulty, transitions
 
 
@@ -129,6 +133,10 @@ def _wait(ctx, nav, expected, current=None, pos=None):
     retry = current in (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB, s.DAILY_EVENTS, s.DAILY_SELECT) or (
         current is not None and current.screen_id == s.DAILY_DIFFICULTY.screen_id and pos[1] < 929)
     candidates = (*expected, current) if retry else expected
+    check_layout = s.DIFFICULTY_LAYOUT not in expected and (
+        s.DAILY_HUB in expected or any(t.screen_id == s.DAILY_DIFFICULTY.screen_id for t in candidates))
+    if check_layout:
+        candidates = (*candidates, s.DIFFICULTY_LAYOUT)
     started = time.monotonic()
     deadline = started + 8
     misses = attempts = dismissals = 0
@@ -140,6 +148,12 @@ def _wait(ctx, nav, expected, current=None, pos=None):
         now = time.monotonic()
         if hit:
             _guard_match(ctx, nav, hit)
+            if check_layout and hit.screen_id == s.DIFFICULTY_LAYOUT.screen_id:
+                _check_empty(ctx, frame, s.DIFFICULTY_TICKETS)
+                hit = None
+            elif hit.screen_id == s.DAILY_HUB.screen_id and s.DIFFICULTY_LAYOUT not in expected:
+                _check_empty(ctx, frame, s.HUB_TICKETS)
+        if hit:
             if not current or hit.screen_id != current.screen_id:
                 return WaitOutcome(hit, frame, attempts, now-started)
             misses = 0
@@ -169,6 +183,11 @@ def _wait(ctx, nav, expected, current=None, pos=None):
         time.sleep(.15)
     paths = ctx.engine.dump_failure_frames('timeout', runtime_root=ctx.runtime_root)
     raise NavigationTimeoutError(tuple(t.screen_id for t in expected), tuple(paths))
+
+
+def _check_empty(ctx, frame, roi):
+    if re.fullmatch(r'0\s*[/／]\s*6', _read(ctx, frame, roi)):
+        raise _NoTickets
 
 
 def _advance(ctx, nav, current, pos, expected):
@@ -207,7 +226,7 @@ def _navigate(ctx, nav, settings, plugin, payload):
             pos = s.center(current.anchors[-1].roi)
             if current == s.DAILY_SALE_POPUP and not settled and not payload['spend_attempted']:
                 no_tickets = True
-                targets = (s.DAILY_DIFFICULTY,)
+                targets = (s.DAILY_DIFFICULTY, s.DIFFICULTY_LAYOUT)
         elif no_tickets:
             raise _NoTickets
         elif settled:

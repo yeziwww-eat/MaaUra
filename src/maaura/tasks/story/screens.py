@@ -27,8 +27,9 @@ EX_RESULT = (40, 110, 640, 480)
 EX_CLOSE = (220, 1120, 280, 100)
 
 
-def _anchor(name, x, y, w, h):
-    return ScreenAnchor(f'story/{name}.png', (x-6, y-6, w+12, h+12), 0.92, offset=(6, 6))
+def _anchor(name, x, y, w, h, *, color_tolerance=None):
+    return ScreenAnchor(f'story/{name}.png', (x-6, y-6, w+12, h+12), 0.92,
+                        offset=(6, 6), color_tolerance=color_tolerance)
 
 
 STORY_CATEGORIES = ScreenSpec('story.categories', (
@@ -41,16 +42,17 @@ MAIN_CHAPTERS = ScreenSpec('story.chapters', (
     _anchor('chapter_part_heading', 15, 12, 82, 33), _anchor('chapter_first', 477, 441, 168, 41),
     _anchor('chapter_first_title', 468, 497, 176, 27)))
 EPISODES_LIST = ScreenSpec('story.episodes', (
-    _anchor('episodes_heading', 21, 17, 128, 27), _anchor('episodes_back', 51, 1066, 62, 28),
+    _anchor('episodes_heading', 21, 17, 128, 27),
+    _anchor('episodes_back', 51, 1066, 62, 28, color_tolerance=35.0),
     _anchor('episodes_book_settings', 570, 1068, 102, 27)))
 # 主线标题包含具体章号，角色故事只能复用底栏。
 CHARACTER_LIST = ScreenSpec('story.character', EPISODES_LIST.anchors[1:])
 PLAY_DIALOG = ScreenSpec('story.play', (
     _anchor('play_title', 264, 398, 193, 35), _anchor('voice_heading', 32, 618, 94, 29),
-    _anchor('play_ok', 481, 815, 75, 38)))
+    _anchor('play_ok', 481, 815, 75, 38, color_tolerance=35.0)))
 CONNECTION_LOST = ScreenSpec('story.connection', (
     _anchor('connection_title', 295, 398, 132, 34), _anchor('connection_message', 230, 597, 251, 28),
-    _anchor('return_title', 301, 816, 119, 36)))
+    _anchor('return_title', 301, 816, 119, 36, color_tolerance=35.0)))
 SCREENS = (CONNECTION_LOST, PLAY_DIALOG, STORY_CATEGORIES, MAIN_PARTS, MAIN_CHAPTERS, EPISODES_LIST, CHARACTER_LIST)
 
 

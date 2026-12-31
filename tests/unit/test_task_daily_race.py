@@ -13,7 +13,7 @@ from maaura.tasks.daily_race.plugin import DIFFICULTIES, downgrade_difficulty
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.daily_race import DailyRacePlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.matcher import MatchResult
+from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.navigator import Navigator
 
 PATH = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB, s.DAILY_EVENTS, s.DAILY_DIFFICULTY,
@@ -23,7 +23,8 @@ RESET = datetime(2026, 12, 27, 5)
 
 class DailyRaceTest(unittest.TestCase):
     def play(self, frames=PATH, tickets=('3', '3'), verified=False, entry='一併參賽', button=False,
-             manual=False, result='WIN', selected=SelectorStatus.SELECTED, dialog=None, popup=(), row_misses=0, **settings):
+             manual=False, result='WIN', selected=SelectorStatus.SELECTED, dialog=None, popup=(), row_misses=0,
+             hub_count='6/6', top_count=None, **settings):
         plugin = DailyRacePlugin()
         engine = self.engine = Mock()
         engine.capture.side_effect = frames
@@ -41,7 +42,15 @@ class DailyRaceTest(unittest.TestCase):
 
         engine.ocr_roi.side_effect = ocr
         labels = entry if isinstance(entry, tuple) else (entry,)
-        engine.ocr_roi_text.side_effect = (*tickets, '確認') if button else (*labels, *tickets, '確認')
+        answers = iter((*tickets, '確認') if button else (*labels, *tickets, '確認'))
+        def read(frame, roi, *, only_rec):
+            self.assertTrue(only_rec)
+            if roi == s.HUB_TICKETS:
+                return hub_count
+            if roi == s.DIFFICULTY_TICKETS:
+                return top_count
+            return next(answers)
+        engine.ocr_roi_text.side_effect = read
         self.clicks = []
         engine.tap.side_effect = lambda x, y, **kw: self.clicks.append((x, y))
 
@@ -49,8 +58,10 @@ class DailyRaceTest(unittest.TestCase):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
             if frame is None or isinstance(frame, np.ndarray) or (frame == s.DAILY_SELECT and frame not in candidates):
                 return None
-            if candidates == (s.ENTRY_RACE_BUTTON,):
+            if candidates == (s.ENTRY_RACE_BUTTON, s.ENTRY_BUTTON_LAYOUT):
                 self.assertIs(frame, s.DAILY_ENTRY)
+                if button == 'dim':
+                    return MatchResult(candidates[1].screen_id, 1, (468, 1163, 100, 38), 1, False)
                 return MatchResult(candidates[0].screen_id, 1, (468, 1163, 100, 38), 1, False) if button else None
             spec = next(t for t in (*redline_specs, *candidates) if t.screen_id == frame.screen_id)
             return MatchResult(spec.screen_id, 1, spec.anchors[0].roi, 1, spec.is_redline)
@@ -75,6 +86,42 @@ class DailyRaceTest(unittest.TestCase):
                 selector as self.select, patch.object(DailyRacePlugin, 'verified', verified), patch('maaura.tasks.daily_race.runner.now_local',
                                                              return_value=datetime(2026, 12, 26, 12)):
             return plugin.run(ctx)
+
+    def test_empty_tickets_before_tap(self):
+        for frames, clicks in [((s.DAILY_HUB,), 0), ((s.DIFFICULTY_LAYOUT,), 0),
+                               ((*PATH[:4], s.DIFFICULTY_LAYOUT), 4)]:
+            result = self.play(frames, hub_count='0 / 6' if len(frames) == 1 else None, top_count='0／6')
+            self.assertEqual((result.status, result.next_run), (Status.SKIPPED, RESET))
+            self.assertFalse(result.payload['spend_attempted'])
+            self.assertEqual(len(self.clicks), clicks)
+            self.engine.fullscreen_ocr_fallback.assert_not_called()
+            self.engine.dump_failure_frames.assert_not_called()
+        for text in ('016', '10/6', '0/60', None):
+            self.assertIn('dry_run', self.play((s.DIFFICULTY_LAYOUT, *PATH), top_count=text, hub_count=text).reason)
+
+    def test_dim_after_summary_and_entry(self):
+        result = self.play((*PATH, s.DAILY_SUMMARY, s.DIFFICULTY_LAYOUT, COMMON_HOME),
+                           manual=True, enabled=True, dry_run=False)
+        self.assertEqual(result.status, Status.SUCCESS)
+        self.assertEqual(self.clicks[-1], (355, 1215))
+        result = self.play((*PATH[:5], *([s.DAILY_ENTRY] * 20)), button='dim')
+        self.assertEqual(result.status, Status.RECOVERABLE)
+        self.assertEqual(len(self.clicks), 5)
+
+    def test_dim_difficulty_is_layout_only(self):
+        matcher = TemplateMatcher()
+        spec = s.DAILY_DIFFICULTY
+        rng = np.random.default_rng(12)
+        for anchor in spec.anchors + spec.alternatives:
+            frame = np.zeros((1280, 720, 3), np.uint8)
+            x, y, w, h = anchor.roi
+            tile = rng.integers(80, 255, (h-10, w-10, 3), dtype=np.uint8)
+            matcher.register_template_array(anchor.template, tile)
+            frame[y+5:y+h-5, x+5:x+w-5] = tile
+            self.assertGreater(matcher.match_screen(frame, spec).score, .99)
+            dim = (frame * .63).astype(np.uint8)
+            self.assertIsNone(matcher.match_screen(dim, spec))
+            self.assertGreater(matcher.match_screen(dim, s.DIFFICULTY_LAYOUT).score, .99)
 
     def test_fallback_sample_and_continue(self):
         frame = np.full((1280, 720, 3), 125, np.uint8)
@@ -214,8 +261,9 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(result.reason, 'dry_run 拦截：已核验每日免费票，参赛确认前停手')
         self.assertEqual(len(self.clicks), 7)
-        self.assertEqual([c.args for c in self.engine.ocr_roi_text.call_args_list[1:]],
-                         [(s.DAILY_BATCH_CONFIRM, roi) for roi in s.TICKET_ROIS])
+        self.assertEqual([c.args for c in self.engine.ocr_roi_text.call_args_list],
+                         [(s.DAILY_HUB, s.HUB_TICKETS), (s.DAILY_ENTRY, (410, 1145, 220, 72)),
+                          *((s.DAILY_BATCH_CONFIRM, roi) for roi in s.TICKET_ROIS)])
 
     def test_difficulty_resamples_without_tapping(self):
         result = self.play((*PATH[:5], *PATH[4:]), difficulty='hard', row_misses=1)
@@ -228,7 +276,8 @@ class DailyRaceTest(unittest.TestCase):
     def test_entry_template(self):
         self.assertIn('dry_run', self.play(button=True).reason)
         self.engine.tap.assert_any_call(518, 1182, asserted_screen=s.DAILY_ENTRY.screen_id, allow_danger_band=True)
-        self.assertEqual(self.engine.ocr_roi_text.call_count, 2)
+        self.assertEqual([c.args for c in self.engine.ocr_roi_text.call_args_list],
+                         [(s.DAILY_HUB, s.HUB_TICKETS), *((s.DAILY_BATCH_CONFIRM, roi) for roi in s.TICKET_ROIS)])
 
     def test_entry_button(self):
         for label in ('參賽！', '选择赛马娘', '一併參賽!'):

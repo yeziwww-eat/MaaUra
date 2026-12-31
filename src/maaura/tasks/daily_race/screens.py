@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from maaura.tasks._base import ScreenAnchor, ScreenSpec
 
 
@@ -18,8 +20,9 @@ def probe_dialog(ctx, nav, frame):
     return 'wait'
 
 
-def _anchor(name, x, y, w, h):
-    return ScreenAnchor(f'daily_race/{name}.png', (x-5, y-5, w+10, h+10), 0.92, offset=(6, 6))
+def _anchor(name, x, y, w, h, *, color_tolerance=None):
+    return ScreenAnchor(f'daily_race/{name}.png', (x-5, y-5, w+10, h+10), 0.92,
+                        offset=(6, 6), color_tolerance=color_tolerance)
 
 
 def center(roi):
@@ -34,12 +37,24 @@ DAILY_HUB = ScreenSpec('daily_race.hub', (
 DAILY_EVENTS = ScreenSpec('daily_race.events', (
     _anchor('events_moon', 267, 645, 78, 30), _anchor('events_jupiter', 268, 786, 76, 30)))
 DAILY_DIFFICULTY = ScreenSpec('daily_race.difficulty', (
-    _anchor('difficulty_extreme_available', 89, 680, 109, 28),), (
-    _anchor('difficulty_extreme', 93, 726, 106, 22), _anchor('difficulty_very_hard', 84, 870, 121, 24)))
+    _anchor('difficulty_extreme_available', 89, 680, 109, 28, color_tolerance=25.0),), (
+    _anchor('difficulty_extreme', 93, 726, 106, 22, color_tolerance=25.0),
+    _anchor('difficulty_very_hard', 84, 870, 121, 24, color_tolerance=25.0)))
+# 无券灰卡的相关度仍达 0.9999，结构只用于读券或结算后离场，不能授权点卡。
+DIFFICULTY_LAYOUT = ScreenSpec('daily_race.difficulty_layout', (
+    replace(DAILY_DIFFICULTY.anchors[0], color_tolerance=None),),
+    tuple(replace(a, color_tolerance=None) for a in DAILY_DIFFICULTY.alternatives))
+# 宽框包含券图标，斜杠易被误读成 1。
+HUB_TICKETS = (275, 835, 60, 18)
+DIFFICULTY_TICKETS = (610, 14, 72, 20)
 DAILY_ENTRY = ScreenSpec('daily_race.entry', (_anchor('entry_title', 296, 50, 128, 32),))
-ENTRY_RACE_BUTTON = ScreenSpec('daily_race.entry_button', (_anchor('entry_race_btn', 468, 1163, 100, 38),))
+ENTRY_RACE_BUTTON = ScreenSpec('daily_race.entry_button', (
+    _anchor('entry_race_btn', 468, 1163, 100, 38, color_tolerance=25.0),))
+ENTRY_BUTTON_LAYOUT = ScreenSpec('daily_race.entry_layout', (
+    replace(ENTRY_RACE_BUTTON.anchors[0], color_tolerance=None),))
 DAILY_SELECT = ScreenSpec('daily_race.select', (
-    _anchor('selection_instruction', 40, 90, 450, 28), _anchor('selection_decide', 238, 1062, 245, 37)))
+    _anchor('selection_instruction', 40, 90, 450, 28),
+    _anchor('selection_decide', 238, 1062, 245, 37, color_tolerance=25.0)))
 DAILY_BATCH_CONFIRM = ScreenSpec('daily_race.batch_confirm', (
     _anchor('batch_confirm_heading', 295, 393, 132, 41),
     _anchor('batch_confirm_instruction', 253, 749, 212, 23),
@@ -50,7 +65,7 @@ LOWER_ROWS = (50, 929, 210, 260)
 SUMMARY_RANKS = (50, 110, 620, 395)
 DAILY_SUMMARY = ScreenSpec('daily_race.summary', (
     _anchor('summary_heading', 265, 42, 193, 48), _anchor('summary_rewards', 317, 524, 75, 27),
-    _anchor('summary_close', 320, 1160, 80, 41)))
+    _anchor('summary_close', 320, 1160, 80, 41, color_tolerance=25.0)))
 DAILY_SALE_POPUP = ScreenSpec('daily_race.sale', (
     _anchor('sale_heading', 264, 396, 191, 37), _anchor('sale_cancel', 161, 814, 77, 35)))
 DATE_CHANGED = ScreenSpec('daily_race.date_changed', (
