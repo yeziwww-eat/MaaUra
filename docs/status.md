@@ -23,6 +23,7 @@
 | **M11-1** | 交互/调度/配置/日志全面 ALAS 化（废除全局降级 + 四栏瘦身 + 视口固定） | ~700 | ✅ 已完成 | 单任务容错/空闲省电/人话日志 + 9 插件 `TaskCategory` & `advanced` 隐藏 + 1320/1440 浅深色 22 图 0 报错/0 溢出/0 位移 + `498/498` 全绿 | 无 |
 | **M11-2** | 4 插件小功能补齐 + 技能购物车结账 + 9/9 全员实机满编 | ~650 | ✅ 已完成 | 巡演轮换/多选/亲密度最低 + 传奇三模式/预设下拉 + 多店勾选白名单 + 自主方针 + 剧情 `all` + 抽屉勾选组 + 技能购物车(`Pt<60`) + 9/9 满编 + `509/509` 全绿 | 无 |
 | **M12-1** | 四层高韧性稳态底座（彩色模板+找色+联合分类兜底+`ui_loop`+错任务排后隔离） | ~600 | ✅ 已完成 | `match_template_color`/多皮肤/`offset`/`ColorPoint`(6.5μs) + `vision/fallback.py` 6类故障导向安全分类 + `ui_loop` + 错任务让位/连败3次单点隔离 + `544/544` 全绿 | 无 |
+| **M12-2** | 首批核心插件迁移四层防线（`home`/`recovery` + `nationwide_tour` + `train`） | ~560 | 🔄 第一批离线完工 | `home`/`recovery`、`tour`、`train` 非消费导航与过场全面接入 `fallback`+`offset`+`ColorPoint`+非消费转`RECOVERABLE`，4项消费红线100% Fail-Closed，564/564 全绿 | 待第二批（`story`/`arena`/`daily_race`/`legend_race`/`daily_gifts`/`monthly_shop`）及实机联调 |
 
 ## 二、可插拔业务功能进度（M5 起逐个迁活）
 
