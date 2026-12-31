@@ -20,6 +20,7 @@ class EventHub:
             raise ValueError(f'capacity={capacity!r} 应为正整数')
         self.capacity, self.clients, self.lock = capacity, set(), Lock()
         self._logs = deque(maxlen=200)
+        self._closed = False
 
     def logs(self):
         with self.lock:
@@ -29,6 +30,9 @@ class EventHub:
         client = Queue(self.capacity)
         # 回放与注册在同一临界区，避免历史请求和实时事件之间漏行或重复。
         with self.lock:
+            if self._closed:
+                client.put_nowait(None)
+                return client
             for entry in list(self._logs)[-self.capacity:]:
                 client.put_nowait(format_sse('log', entry))
             self.clients.add(client)
@@ -36,6 +40,16 @@ class EventHub:
 
     def unsubscribe(self, client):
         with self.lock: self.clients.discard(client)
+
+    def close(self):
+        with self.lock:
+            self._closed = True
+            for client in self.clients:
+                with suppress(Empty):
+                    while not client.empty():
+                        client.get_nowait()
+                client.put_nowait(None)
+            self.clients.clear()
 
     def publish(self, event_type, data):
         message = format_sse(event_type, data)

@@ -1,4 +1,7 @@
 [v-cloak] { display: none; }
+.card.notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; background: var(--warn-soft); border-left: 4px solid var(--warn); color: var(--ink); margin-bottom: 10px; }
+.card.notice.urgent { background: var(--danger-soft); border-color: var(--danger); }
+.notice button { flex-shrink: 0; }
 :root {
   --bg: #f6f7f5;
   --surface: #ffffff;

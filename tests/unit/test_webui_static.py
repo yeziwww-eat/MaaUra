@@ -77,6 +77,8 @@ class WebUIStaticTests(unittest.TestCase):
         vm.draft.count = 3;
         vm.applyTask(p, true, false);
         assert.equal(saved.count, 3);
+        assert.deepEqual(saved.expected_settings, settings);
+        assert.notEqual(saved.expected_settings.items, settings.items);
         vm.draft.count = 0;
         vm.applyTask(p, true, false);
         assert.equal(saved.count, 2);
@@ -109,9 +111,24 @@ class WebUIStaticTests(unittest.TestCase):
         self.assertEqual([s.split('"')[0] for s in html.split('<el-table-column label="')[1:]],
                          ['时间', '任务', '终态', '耗时'])
         self.assertEqual(html.count('<el-table-column'), 4)
-        for token in ('scheduler.alerts', 'degraded', '今日运行概览', '最近执行', '复位', 'railOpen',
+        for token in ('degraded', '今日运行概览', '最近执行', '复位', 'railOpen',
                       'drawer-head-info', 'card-desc', 'field-help', '详情说明', '已知晓', '解除降级'):
             self.assertNotIn(token, html)
+
+    def test_overview_controls(self):
+        html = (STATIC / 'index.html').read_text(encoding='utf-8')
+        app = (STATIC / 'app.js').read_text(encoding='utf-8')
+        overview = html.split("<template v-if=\"page==='overview'\">")[1].split('</template>')[0]
+        for token in ('a in scheduler.alerts', 'label(a.task_id)', 'shortTime(a.created_at)', 'a.message',
+                      '@click="dismiss(a)"', 'stopping || (!scheduler.enabled && busy)'):
+            self.assertIn(token, overview)
+        self.assertIn('MaaApi.dismiss(a.id)', app)
+        self.assertIn("if (!v && this.level === 'DEBUG') this.level = ''", app)
+        self.assertIn('@click="edit(latest)"', html)
+        self.assertIn('settings.expected_settings = this.originalDraft', app)
+        self.assertIn("tp_runs: 'TP 消耗场次'", app)
+        self.assertIn("rp_runs: 'RP 消耗场次'", app)
+        self.assertNotRegex(app, '育成|竞技场')
 
     def test_api_and_events(self):
         api = (STATIC / 'api.js').read_text(encoding='utf-8')

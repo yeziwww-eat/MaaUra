@@ -3,6 +3,7 @@ import os
 import unittest
 from datetime import datetime
 from tempfile import TemporaryDirectory
+from time import monotonic
 from threading import Event
 from unittest.mock import Mock, patch
 from maaura import __version__
@@ -124,6 +125,19 @@ class Contract(unittest.TestCase):
             self.assertNotIn(value, str((saved, result, self.request('/api/state'))))
         self.assertFalse(self.engine.mock_calls)
 
+    def test_corrupt_stats(self):
+        path = self.api.stats.path
+        path.write_bytes(b'not a database')
+        with self.assertLogs('maaura.webui.routes', level='WARNING'):
+            api = WebApi(runtime_root=self.api.store.runtime_root, plugins=[self.plugin], engine=self.engine)
+        self.server.http.api = api
+        self.assertIsNone(api.stats)
+        self.assertIn('scheduler', self.request('/api/state'))
+        error = {'error': '统计库暂不可用'}
+        self.assertEqual(self.request('/api/ledger/stats', code=503), error)
+        self.assertEqual(self.request('/api/ledger/reveal', {}, 503), error)
+        self.assertEqual(path.read_bytes(), b'not a database')
+
     def test_ledger_stats(self):
         path = '/api/ledger/stats'
         self.assertEqual(self.request(path)['period'], 'day')
@@ -210,6 +224,16 @@ class Contract(unittest.TestCase):
         self.request('/api/tasks/unknown/settings', {}, 404)
         for value in (b'{', [], dict(enabled=1)):
             self.request(path, value, 400)
+
+    def test_settings_conflict(self):
+        path = '/api/tasks/dummy/settings'
+        base = self.request('/api/state')['plugins'][0]['settings']
+        self.assertEqual(self.request(path, dict(enabled=True, expected_settings=base)), dict(enabled=True))
+        error = self.request(path, dict(enabled=False, expected_settings=base), 409)
+        self.assertEqual(error, {'error': '配置已被后台更新，请刷新后重试'})
+        self.request(path, dict(enabled=False, expected_settings=None), 400)
+        self.assertTrue(self.api.store.load().tasks['dummy']['enabled'])
+        self.assertEqual(self.request(path, dict(enabled=False)), dict(enabled=False))
 
     def test_scheduler(self):
         path = '/api/scheduler'
@@ -390,6 +414,30 @@ class Contract(unittest.TestCase):
         self.api.runner.tick_once()
         self.assertFalse(self.api.store.load().enabled)
 
+    def test_timeout_no_implicit_restart(self):
+        path = '/api/scheduler'
+        cfg = self.api.store.load()
+        cfg.enabled = True
+        self.api.store.save(cfg)
+        runner = self.api.runner
+        with patch.object(runner, 'stop_and_disable', return_value=False), patch.object(runner, 'start') as start:
+            self.assertEqual(self.request(path, dict(enabled=False), 202), dict(stopping=True))
+            self.request(path, dict(poll_interval_s=37))
+            self.assertEqual(self.api.store.load().poll_interval_s, 37)
+            self.assertTrue(self.request('/api/state')['scheduler']['stopping'])
+            start.assert_not_called()
+            self.request(path, dict(enabled=True))
+            start.assert_called_once_with()
+
+    def test_stop_invalidates_accepted_run(self):
+        with patch('maaura.webui.routes.Thread') as worker:
+            self.request('/api/tasks/dummy/run', {}, 202)
+            execute = worker.call_args.kwargs['target']
+        self.request('/api/scheduler', dict(enabled=False))
+        with patch.object(self.api.runner, 'run_task_now') as run:
+            execute()
+            run.assert_not_called()
+
     def test_disable_timeout_then_retry(self):
         entered, release = Event(), Event()
 
@@ -449,6 +497,21 @@ class Contract(unittest.TestCase):
         with urlopen(self.server.url + '/api/events', timeout=3) as stream:
             self.event(stream, 'snapshot')
             self.assertEqual(self.event(stream, 'log')['message'], '1')
+
+    def test_stop_wakes_stream(self):
+        hub = EventHub(1)
+        clients = [hub.subscribe(), hub.subscribe()]
+        hub.publish('test', 1)
+        hub.close()
+        hub.publish('test', 2)
+        for client in [*clients, hub.subscribe()]:
+            self.assertIsNone(client.get_nowait())
+        with urlopen(self.server.url + '/api/events', timeout=2) as stream:
+            self.event(stream, 'snapshot')
+            start = monotonic()
+            self.server.stop()
+            self.assertEqual(stream.read(), b'')
+            self.assertLess(monotonic() - start, 0.5)
 
     def test_events(self):
         hub = EventHub(1)

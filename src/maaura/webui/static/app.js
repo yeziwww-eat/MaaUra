@@ -62,7 +62,7 @@ Vue.createApp({
     devMode: localStorage.getItem('dev_mode') === '1',
     reduceMotion: localStorage.getItem('reduce_motion') === '1',
     periods: {day:'今日', week:'近 7 天', month:'本月', all:'总计'}, period: 'day',
-    metrics: {spent_tp:'消耗 TP (PT)', spent_rp:'消耗 RP', tp_runs:'育成场次', rp_runs:'竞技场场次', fans:'获得粉丝数'},
+    metrics: {spent_tp:'消耗 TP (PT)', spent_rp:'消耗 RP', tp_runs: 'TP 消耗场次', rp_runs: 'RP 消耗场次', fans:'获得粉丝数'},
     assets: {gems:'宝石', gold:'金币', exp:'经验'}, summary: null, newer: false, ledgerRev: 0,
     locked: null, rolling: {}, delta: null, revealing: false, tier: 0, banner: '',
     device: null, direct: false, version: null, checking: false,
@@ -70,12 +70,15 @@ Vue.createApp({
     notify: null, hookUrl: '', hookKey: '', clearUrl: false, clearKey: false,
     notifyLabels: {redline:'红线拦停', app_update:'客户端强更',
       maintenance:'维护与开服', race_degrade:'赛事与告警', key_finished:'关键任务完成'},
-    online: false, busy: false, revision: 0, data: null, nowTick: Date.now(),
+    online: false, busy: false, stopping: false, revision: 0, data: null, nowTick: Date.now(),
+    originalDraft: null, conflict: false,
     drawer: false, selected: null, draft: {}, dialog: false, values: {}, limits: {tp: 200, rp: 20},
     logs: [], level: '', task: '', follow: true, historyTask: '', historyStatus: ''
   }),
   computed: {
     scheduler() { return this.data?.scheduler; },
+    latest() { return this.data?.plugins.find(p => p.id === this.selected?.id); },
+    stale() { return this.drawer && (this.conflict || JSON.stringify(this.latest?.settings) !== JSON.stringify(this.originalDraft)); },
     current() { return this.scheduler?.current_task_id; },
     occupied() { return !!(this.data?.lease || this.current); },
     currentNavLabel() { return this.navItems.find(x => x.key === this.page)?.label ?? ''; },
@@ -91,6 +94,7 @@ Vue.createApp({
     runSummary() {
       if (!this.data) return '等待连接';
       if (this.current) return `正在执行 ${this.label(this.current)}`;
+      if (this.scheduler.stopping) return '正在停止，请重试暂停';
       return this.scheduler.running ? '运行中' : '已暂停';
     },
     meters() {
@@ -102,10 +106,10 @@ Vue.createApp({
         return formatDuration((max - val) * perMin * 60000) + '满';
       };
       return [
-        {key: 'tp', label: 'TP 育成体力', val: l.tp, max: l.tp_max, cls: 'mint',
+        {key: 'tp', label: 'TP 体力', val: l.tp, max: l.tp_max, cls: 'mint',
           pct: l.tp == null ? 0 : Math.min(100, Math.round(l.tp / l.tp_max * 100)),
           eta: fullEta(l.tp, l.tp_max, 10)},
-        {key: 'rp', label: 'RP 竞技点', val: l.rp, max: l.rp_max, cls: 'iris',
+        {key: 'rp', label: 'RP 点数', val: l.rp, max: l.rp_max, cls: 'iris',
           pct: l.rp == null ? 0 : Math.min(100, Math.round(l.rp / l.rp_max * 100)),
           eta: fullEta(l.rp, l.rp_max, 120)}
       ];
@@ -143,7 +147,10 @@ Vue.createApp({
     }
   },
   watch: {
-    devMode(v) { localStorage.setItem('dev_mode', v ? '1' : '0'); },
+    devMode(v) {
+      if (!v && this.level === 'DEBUG') this.level = '';
+      localStorage.setItem('dev_mode', v ? '1' : '0');
+    },
     reduceMotion(v) { localStorage.setItem('reduce_motion', v ? '1' : '0'); },
     page(v) {
       if (v === 'overview') this.scroll();
@@ -318,12 +325,13 @@ Vue.createApp({
       } catch (error) { ElMessage.error(error.message); }
     },
     probeMaintenance() { return this.submit(() => MaaApi.probeMaintenance(true), '已发起官服状态重探'); },
-    async submit(action, message = '已更新') {
-      if (this.busy) return;
-      this.busy = true;
+    dismiss(a) { return this.submit(() => MaaApi.dismiss(a.id), '告警已清除'); },
+    async submit(action, message = '已更新', flag = 'busy') {
+      if (this[flag]) return;
+      this[flag] = true;
       try { if ((await action())?.stopping) ElMessage.warning('正在停止，请稍后重试关闭'); else ElMessage.success(message); }
       catch (error) { ElMessage.error(error.message); }
-      finally { await this.refresh(); this.busy = false; }
+      finally { await this.refresh(); this[flag] = false; }
     },
     async cancel() {
       try { ElMessage.info((await MaaApi.cancel()).cancelled ? '已请求停止当前任务' : '当前无运行任务'); }
@@ -332,7 +340,8 @@ Vue.createApp({
     },
     schedule(patch) {
       if ('poll_interval_s' in patch && !Number.isInteger(patch.poll_interval_s)) return ElMessage.error('请输入整数秒');
-      this.submit(() => MaaApi.updateScheduler(patch), patch.enabled === false ? '已停止调度' : '已更新');
+      if (patch.enabled === false) return this.submit(() => MaaApi.updateScheduler(patch), '已停止调度', 'stopping');
+      return this.submit(() => MaaApi.updateScheduler(patch));
     },
     openCalibrate() { this.values = {}; this.dialog = true; },
     calibrate() {
@@ -342,15 +351,19 @@ Vue.createApp({
     },
     edit(p) {
       this.selected = p;
-      this.draft = Object.fromEntries(Object.entries(p.settings).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+      this.originalDraft = JSON.parse(JSON.stringify(p.settings));
+      this.draft = JSON.parse(JSON.stringify(p.settings));
+      this.conflict = false;
       this.drawer = true;
     },
     toggle(p, enabled) {
-      if (!blocked(p)) this.submit(() => MaaApi.saveTaskSettings(p.id, {...p.settings, enabled}));
+      if (!blocked(p)) this.submit(() => MaaApi.saveTaskSettings(p.id, {...p.settings, enabled, expected_settings: p.settings}));
     },
     async applyTask(p, save, run) {
       if (blocked(p) || (run && this.occupied)) return;
       const settings = {...this.draft};
+      if (save && this.stale) return ElMessage.error('配置已被后台更新，请同步最新配置');
+      if (save) settings.expected_settings = this.originalDraft;
       const bad = save && p.settings_schema.find(f => {
         if (valid(f, settings[f.key])) return false;
         // 切换条件时可能留下未填完的输入，隐藏后只保留已保存的合法值。
@@ -361,7 +374,14 @@ Vue.createApp({
       if (bad) return ElMessage.error(`${bad.label}：${settings[bad.key]} 不符合要求`);
       if (run && !p.verified && !await confirmAction(`「${p.label}」尚未完成实机验证，确认授权本次手动运行？`)) return;
       this.submit(async () => {
-        if (save) { await MaaApi.saveTaskSettings(p.id, settings); this.drawer = false; }
+        if (save) {
+          try { await MaaApi.saveTaskSettings(p.id, settings); }
+          catch (error) {
+            if (error.message === '配置已被后台更新，请刷新后重试' && this.selected === p) this.conflict = true;
+            throw error;
+          }
+          if (this.selected === p) this.drawer = false;
+        }
         if (run) await MaaApi.runTask(p.id, !p.verified);
       });
     }

@@ -31,6 +31,8 @@ class _Handler(BaseHTTPRequestHandler):
                     message = client.get(timeout=10)
                 except Empty:
                     message = format_sse()
+                if message is None:
+                    break
                 self.wfile.write(message)
         except (ConnectionError, TimeoutError): pass
         finally:
@@ -81,6 +83,7 @@ class WebUIServer:
 
     def stop(self):
         self.http.done.set()
+        self.http.api.hub.close()
         if self.thread.is_alive(): self.http.shutdown()
         self.http.server_close()
         self.http.api.runner.stop()

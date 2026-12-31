@@ -1,4 +1,7 @@
+import logging
 import re
+import sqlite3
+from inspect import signature
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
@@ -65,7 +68,13 @@ class WebApi:
         self.store = SchedulerStore(plugins, runtime_root=runtime_root)
         self.view = _Snapshot(self.store.plugins.values(), runtime_root=runtime_root)
         self.hub, self.control = EventHub(), Lock()
-        self.stats = StatsStore(runtime_root=runtime_root)
+        self._pending_disable = False
+        self._stop_gen = 0
+        try:
+            self.stats = StatsStore(runtime_root=runtime_root)
+        except sqlite3.DatabaseError as exc:
+            logging.getLogger(__name__).warning('统计库暂不可用，保留原库：%s', exc)
+            self.stats = None
         self.ledger, self.runs = ResourceLedger(runtime_root=runtime_root), RunsStore(runtime_root=runtime_root)
         def context(key, settings, state):
             ctx = (context_factory(key, settings, state) if context_factory else
@@ -87,6 +96,7 @@ class WebApi:
     def state(self):
         cfg = self.view.load()
         scheduler = dict(enabled=cfg.enabled, poll_interval_s=cfg.poll_interval_s, wake_at=cfg.wake_at,
+                         stopping=self._pending_disable or getattr(self.runner, 'pending_disable', False),
                          daily_reset_restart=cfg.daily_reset_restart, last_daily_restart_day=cfg.last_daily_restart_day,
                          notify_enabled=cfg.notify_enabled, running=self.runner.is_running,
                          close_action=cfg.close_action, confirm_on_exit=cfg.confirm_on_exit,
@@ -109,6 +119,8 @@ class WebApi:
                     recent_runs=self.runs.list_recent(), lease=lease)
 
     def dispatch(self, method, path, query, body):
+        if self.stats is None and (method, path) in (('GET', '/api/ledger/stats'), ('POST', '/api/ledger/reveal')):
+            return 503, dict(error='统计库暂不可用')
         if method == 'GET' and path == '/api/ledger/stats':
             pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True)
             if len(pairs) > 1:
@@ -173,7 +185,11 @@ class WebApi:
                 if key not in self.store.plugins:
                     return 404, dict(error=f'未知 task_id={key}')
                 if action == 'settings':
-                    return self.update(key, self.store.plugins[key].validate_settings(body))
+                    settings = body.copy()
+                    expected = settings.pop('expected_settings', None)
+                    if 'expected_settings' in body and not isinstance(expected, dict):
+                        raise ValueError(f'expected_settings={expected!r} 应为对象')
+                    return self.update(key, self.store.plugins[key].validate_settings(settings), expected)
                 if action == 'reset':
                     check(body)
                     self.runner.reset_task(key)
@@ -287,21 +303,28 @@ class WebApi:
         if body.get('enabled') is not False:
             return self.update(None, body)
         # 普通更新可能持有 control 等待任务结算，不能让它挡住急停。
+        self._stop_gen += 1
+        self._pending_disable = True
         self.runner.request_stop()
         if not self.control.acquire(timeout=2):
             return 202, dict(stopping=True)
         try:
             if not self.runner.stop_and_disable(**body):
                 return 202, dict(stopping=True)
+            self._pending_disable = False
             return self.changed(body)
         finally:
             self.control.release()
 
-    def update(self, key, values):
+    def update(self, key, values, expected=None):
+        if not key and values.get('enabled') is False:
+            return self.update_scheduler(values)
         with self.control:
             with self.serialized():
                 cfg = self.store.load()
                 if key:
+                    if expected is not None and cfg.tasks[key] != expected:
+                        return 409, dict(error='配置已被后台更新，请刷新后重试')
                     cfg.tasks[key] = values
                     state = cfg.task_states[key]
                     if values.get('enabled') is True and state.last_status in (
@@ -313,8 +336,10 @@ class WebApi:
                 else:
                     for field, value in values.items(): setattr(cfg, field, value)
                 self.store.save(cfg)
-            if not key:
-                self.runner.start() if cfg.enabled else self.runner.stop()
+            # 关闭超时时磁盘仍可能是启用态，普通保存绝不能据此重启。
+            if not key and values.get('enabled') is True:
+                self.runner.start()
+                self._pending_disable = False
             return self.changed(values, key)
 
     def run(self, key, body):
@@ -327,9 +352,17 @@ class WebApi:
             raise DeviceLeaseError(f'设备占用：{lease}')
         if not body.get('async', True):
             return 200, self.runner.run_task_now(key, allow_unverified=allow)
+        epoch = self._stop_gen
+        generation = getattr(self.runner, 'stop_generation', 0)
+        options = dict(allow_unverified=allow)
+        if 'generation' in signature(self.runner.run_task_now).parameters:
+            options['generation'] = generation
+
         def execute():
             try:
-                self.runner.run_task_now(key, allow_unverified=allow)
+                if epoch != self._stop_gen or generation != getattr(self.runner, 'stop_generation', 0):
+                    return
+                self.runner.run_task_now(key, **options)
             except (PermissionError, DeviceLeaseError) as exc:
                 self.hub.publish('error', dict(task_id=key, error=str(exc)))
         Thread(target=execute, daemon=True).start()

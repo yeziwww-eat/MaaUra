@@ -51,8 +51,14 @@
         <template v-if="page==='overview'">
           <section class="card control">
             <div class="row-main"><h2>调度器</h2><strong><i class="dot" :class="statusDot"></i>{{ runSummary }}</strong></div>
-            <button class="btn primary" :disabled="busy" @click="schedule({enabled:!scheduler.enabled})">{{ scheduler.enabled ? '暂停' : '启动' }}</button>
+            <button class="btn primary" :disabled="stopping || (!scheduler.enabled && busy)" @click="schedule({enabled:!scheduler.enabled})">{{ scheduler.enabled ? '暂停' : '启动' }}</button>
             <button class="btn danger-soft" :disabled="!current" @click="cancel">紧急停止</button>
+          </section>
+          <section v-if="scheduler.alerts.length" aria-label="调度告警" role="status">
+            <article v-for="a in scheduler.alerts" :key="a.id" class="card notice" :class="{urgent:a.level==='error'}">
+              <div><strong>{{ label(a.task_id) || '调度器' }}</strong> · {{ shortTime(a.created_at) }}<br>{{ a.message }}</div>
+              <button class="btn ghost sm" :disabled="busy" @click="dismiss(a)">知道了</button>
+            </article>
           </section>
           <section v-if="scheduler.maintenance_mode" class="card maintenance" role="status">
             <div class="banner-body">
@@ -289,6 +295,10 @@
     </template>
   </el-dialog>
   <el-drawer v-if="selected" v-model="drawer" :title="selected.label" size="420px" direction="rtl">
+    <div v-if="stale" class="card notice" role="alert">
+      配置已被后台更新。同步将替换未保存的修改。
+      <button class="btn ghost sm" :disabled="busy || !latest" @click="edit(latest)">同步最新配置</button>
+    </div>
     <el-form label-position="top" :disabled="busy || blocked(selected)" @submit.prevent>
       <el-form-item v-for="f in visibleSchema" :key="f.key" :label="f.label">
         <el-switch v-if="f.type==='bool'" v-model="draft[f.key]"></el-switch>
@@ -303,8 +313,8 @@
       </el-form-item>
     </el-form>
     <template #footer>
-      <button class="btn ghost" :disabled="busy || blocked(selected)" @click="applyTask(selected,true,false)">保存设置</button>
-      <button class="btn primary" :disabled="busy || blocked(selected) || occupied" @click="applyTask(selected,true,true)">保存并运行</button>
+      <button class="btn ghost" :disabled="busy || stale || blocked(selected)" @click="applyTask(selected,true,false)">保存设置</button>
+      <button class="btn primary" :disabled="busy || stale || blocked(selected) || occupied" @click="applyTask(selected,true,true)">保存并运行</button>
     </template>
   </el-drawer>
 </div>
