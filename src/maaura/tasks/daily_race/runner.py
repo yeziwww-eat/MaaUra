@@ -11,7 +11,7 @@ from maaura.tasks.daily_race.plugin import DailyRacePlugin, downgrade_difficulty
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import is_black_frame
 from maaura.vision.navigator import NavigationTimeoutError, Navigator, WaitOutcome
-from maaura.vision.redline import (RedlineKind, RedlineVerdict, RedlineViolationError,
+from maaura.vision.redline import (RedlineViolationError,
                                    check_gem_screen, check_redline_screen, check_spend_guard)
 
 POPUPS = (s.DATE_CHANGED, s.DAILY_SALE_POPUP)
@@ -54,12 +54,10 @@ def _tickets(ctx, frame, settings, plugin):
         return Status.NEEDS_REVIEW, '未核实参赛按钮'
 
 
-def _entry_button(ctx, frame):
+def _entry_button(ctx, nav, frame):
     hit = ctx.engine.match(frame, (s.ENTRY_RACE_BUTTON,), redline_specs=COMMON_REDLINE_SPECS)
-    if hit and hit.is_redline:
-        raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN,
-                                                  (hit.screen_id,), hit.screen_id))
     if hit:
+        _guard_match(ctx, nav, hit)
         return s.center(hit.matched_roi)
     label = normalize_for_match(_read(ctx, frame, ENTRY_BUTTON)).translate(ENTRY_CHARS)
     if label.rstrip('!！') in ('参赛', '一并参赛', '选择赛马娘'):
@@ -111,10 +109,14 @@ class _NoTickets(Exception):
     pass
 
 
+class _ReviewRequired(Exception):
+    pass
+
+
 def _guard_match(ctx, nav, hit):
     verdict = check_redline_screen(hit.screen_id)
     if not verdict.blocked and (hit.is_redline or any(t.screen_id == hit.screen_id for t in nav.redline_specs)):
-        verdict = RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (hit.screen_id,), hit.screen_id)
+        raise _ReviewRequired(f'未核实的危险模板：{hit.screen_id}')
     if verdict.blocked:
         try:
             ctx.engine.dump_failure_frames('redline_daily', runtime_root=ctx.runtime_root)
@@ -160,10 +162,7 @@ def _wait(ctx, nav, expected, current=None, pos=None):
                         break
                 if dismissals >= 3:
                     break
-                outcome = s.fallback_dismiss(ctx, nav, frame)
-                if outcome == 'stop':
-                    break
-                if outcome == 'dismissed':
+                if s.probe_dialog(ctx, nav, frame) == 'dismissed':
                     dismissals += 1
                     deadline = time.monotonic() + 8
                 misses = 0
@@ -227,7 +226,7 @@ def _navigate(ctx, nav, settings, plugin, payload):
                 nav.wait_for_screen((current,), runtime_root=ctx.runtime_root)
                 pos = s.center(current.anchors[-1].roi)
             elif current == s.DAILY_ENTRY:
-                pos = _entry_button(ctx, hit.frame)
+                pos = _entry_button(ctx, nav, hit.frame)
                 if not pos:
                     return Status.NEEDS_REVIEW, '未核实竞赛详情按钮'
             elif not pos:
@@ -246,14 +245,13 @@ def _cancel_out_of_tickets(ctx, frame) -> bool | None:
     rois = ((210, 385, 300, 60), (210, 585, 300, 45), (110, 800, 180, 65))
     groups = [ctx.engine.ocr_roi(frame, roi, only_rec=True) for roi in rois]
     text = normalize_for_match(''.join(item.text for group in groups for item in group))
-    verdict = check_gem_screen(text)
-    if verdict.blocked:
-        raise RedlineViolationError(verdict)
+    for guard in (check_gem_screen, check_spend_guard):
+        if (verdict := guard(text)).blocked:
+            raise RedlineViolationError(verdict)
     # 三个紧框均不含底栏，不能因花费动词漏识而放过付费或转蛋提示。
     for word in ('宝石', '有偿', '转蛋', '彩虹结晶'):
         if word in text:
-            kind = RedlineKind.GACHA_FORBIDDEN if word == '转蛋' else RedlineKind.GEM_SPEND_FORBIDDEN
-            raise RedlineViolationError(RedlineVerdict(True, kind, (word,), f'购券弹窗含{word}'))
+            raise _ReviewRequired(f'购券弹窗含{word}')
     # 疑似购券但锚点不全时只诊断，不让通用兜底点到 OK。
     white = frame.ndim == 3 and (frame[800:860, 80:320, :3].min(axis=2) > 215).mean() > .70
     if not text and white and is_black_frame(frame):
@@ -292,6 +290,8 @@ def run_daily_race(ctx):
                 if red:
                     _guard_match(ctx, nav, red)
                 nav.inspect_unknown_l3(frame, reason='daily_race_unknown', runtime_root=ctx.runtime_root)
+    except _ReviewRequired as exc:
+        status, reason = Status.NEEDS_REVIEW, str(exc)
     except _NoTickets:
         status, reason = Status.SKIPPED, '今日每日竞赛免费券已用完'
     except s.ServiceNotice as exc:

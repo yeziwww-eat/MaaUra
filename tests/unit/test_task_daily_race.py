@@ -89,18 +89,30 @@ class DailyRaceTest(unittest.TestCase):
     def test_fallback_stop_and_service(self):
         frame = np.full((1280, 720, 3), 125, np.uint8)
         for title, label, status in [('消耗寶石', 'OK', Status.BLOCKED_REDLINE), ('恢復藥', 'OK', Status.BLOCKED_REDLINE),
-                                     ('購買', 'OK', Status.BLOCKED_REDLINE), ('再次參賽', 'OK', Status.BLOCKED_REDLINE),
+                                     ('抽轉蛋', 'OK', Status.BLOCKED_REDLINE),
+                                     ('購買', 'OK', Status.RECOVERABLE), ('再次參賽', 'OK', Status.RECOVERABLE),
                                      ('取消', '確定', Status.RECOVERABLE), ('连接失败', 'OK', Status.RECOVERABLE),
                                      ('新版本', '前往商店', Status.APP_UPDATE_REQUIRED),
                                      ('服务器维护', '确定', Status.MAINTENANCE), ('公告', '未知', Status.RECOVERABLE)]:
             with self.subTest(title=title):
                 popup = [OcrItem(title, .99, (100, 800, 100, 40)), OcrItem(label, .99, (470, 800, 100, 40))]
-                self.assertEqual(self.play([frame]*3, popup=popup).status, status)
+                frames = 8 if status == Status.RECOVERABLE and title != '连接失败' else 3
+                self.assertEqual(self.play([frame]*frames, popup=popup).status, status)
+                self.assertEqual(self.engine.capture.call_count, frames)
                 self.assertFalse(self.clicks)
         frame[1150:1160, 300:400] = 255
         popup = [OcrItem('關閉', .99, (300, 1140, 100, 40))]
-        self.assertEqual(self.play([frame]*3, popup=popup).status, Status.RECOVERABLE)
+        self.assertEqual(self.play([frame]*8, popup=popup).status, Status.RECOVERABLE)
         self.assertFalse(self.clicks)
+
+    def test_unknown_then_target(self):
+        frame = np.full((1280, 720, 3), 236, np.uint8)
+        popup = [OcrItem('購買', .99, (100, 800, 100, 40)), OcrItem('OK', .99, (470, 800, 100, 40))]
+        self.play()
+        expected = self.clicks
+        self.assertIn('dry_run', self.play((frame,) * 6 + PATH, popup=popup).reason)
+        self.assertEqual(self.clicks, expected)
+        self.assertEqual(self.engine.fullscreen_ocr_fallback.call_count, 2)
 
     def test_wait_then_post_spend_connection_error(self):
         frame = np.full((1280, 720, 3), 125, np.uint8)
@@ -112,7 +124,7 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual(result.status, Status.NEEDS_REVIEW)
         self.assertEqual(self.clicks.count((516, 819)), 1)
 
-    @patch('maaura.tasks.daily_race.screens.classify_unknown_screen')
+    @patch.object(Navigator, 'probe_unknown')
     def test_strict_commit_and_sale(self, classify):
         self.assertIn('dry_run', self.play().reason)
         self.assertEqual(self.play_dialog().status, Status.SKIPPED)
@@ -176,11 +188,12 @@ class DailyRaceTest(unittest.TestCase):
                 self.engine.fullscreen_ocr_fallback.assert_called_once()
                 if 'spent' in invalid:
                     self.engine.ocr_roi.assert_not_called()
-        for word in ('寶石', '有償', '轉蛋', '彩虹結晶'):
+        for word in ('寶石', '有償', '轉蛋', '彩虹結晶', '抽轉蛋', '恢復藥水'):
             with self.subTest(word=word):
                 result = self.play_dialog(body='每日競賽券不足。' + word)
-                self.assertEqual(result.status, Status.BLOCKED_REDLINE)
-                self.assertNotIn((200, 832), self.clicks)
+                status = Status.NEEDS_REVIEW if word in ('轉蛋', '彩虹結晶') else Status.BLOCKED_REDLINE
+                self.assertEqual(result.status, status)
+                self.assertEqual(self.clicks[5:], [])
                 self.engine.fullscreen_ocr_fallback.assert_not_called()
 
     def test_dry_run(self):

@@ -161,7 +161,12 @@ class ResilienceTests(unittest.TestCase):
         self.assertEqual(self.taps, [(110, 515)])
 
     def test_redlines_no_taps(self):
-        for plugin, words in [(LegendRacePlugin(), ('刪除資料', '寶石', '恢復藥', '購買')),
+        for word in ('刪除資料', '購買'):
+            with self.subTest(word=word):
+                self.assertEqual(self.replay(LegendRacePlugin(), [None]*15, word), Status.RECOVERABLE)
+                self.assertEqual(self.now, 15)
+                self.assertFalse(self.taps)
+        for plugin, words in [(LegendRacePlugin(), ('寶石', '使用寶石', '恢復藥', '恢復藥水')),
                               (StoryPlugin(), ('付費解鎖', '解放道具', '使用鑰匙', '消耗寶石', '消耗', '轉蛋', '購買'))]:
             for word in words:
                 with self.subTest(plugin=plugin.id, word=word):

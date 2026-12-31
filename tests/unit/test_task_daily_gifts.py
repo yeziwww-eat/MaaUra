@@ -39,7 +39,7 @@ class DailyGiftsTests(TestCase):
         def match(frame, candidates, *, redline_specs):
             frame = frames[engine.capture.call_count - 1]
             targets = (*redline_specs, *candidates)
-            self.assertEqual(targets[:3], COMMON_REDLINE_SPECS)
+            self.assertEqual(targets[:len(COMMON_REDLINE_SPECS)], COMMON_REDLINE_SPECS)
             engine.perf.captures += 1
             if frame in targets:
                 engine.perf.template_hits += 1
@@ -80,10 +80,17 @@ class DailyGiftsTests(TestCase):
         self.assertTrue(list((self.root / 'tmp/fallback_hits').glob('*.png')))
 
     def test_spend_popup(self):
-        for text in ('消耗寶石', '使用金幣', '轉蛋', '恢復藥水', '消費100'):
+        for text in ('消耗寶石', '抽轉蛋', '恢復藥水'):
             with self.subTest(text=text):
                 result = self.play([COMMON_HOME] + [None]*28, text)
                 self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
+                self.engine.tap.assert_not_called()
+        for text in ('使用金幣', '消費100'):
+            with self.subTest(text=text):
+                # 普通消费词只禁点，等待导航预算耗尽后让位。
+                result = self.play([COMMON_HOME] + [None] * 54, text)
+                self.assertEqual(result.status, TaskStatus.RECOVERABLE)
+                self.assertEqual(result.perf.fullscreen_ocr_calls, 1)
                 self.engine.tap.assert_not_called()
 
     def test_swallowed_entry_timeout(self):
@@ -144,7 +151,7 @@ class DailyGiftsTests(TestCase):
         frames = GIFTS + MISSIONS
         for i in range(len(frames)):
             with self.subTest(step=i):
-                result = self.play(frames[:i] + [COMMON_REDLINE_SPECS[i % 3]])
+                result = self.play(frames[:i] + [COMMON_REDLINE_SPECS[i % len(COMMON_REDLINE_SPECS)]])
                 self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
                 self.engine.dump_failure_frames.assert_called_once()
                 if not i:

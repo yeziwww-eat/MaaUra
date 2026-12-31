@@ -73,6 +73,10 @@ def _story_tab(ctx, frame, items):
             and _home_tab_ready(ctx, frame, items))
 
 
+def _button_items(ctx, frame, roi):
+    return ctx.engine.ocr_roi(frame, roi, only_rec=True)
+
+
 def _home_tab_ready(ctx, frame, items):
     if _unique(items, '主頁面', 315, 1225, 395, 1275):
         return True
@@ -80,7 +84,7 @@ def _home_tab_ready(ctx, frame, items):
     labels = [i for i in items if i.text in ('主頁面', '主页面') and 1225 <= i.box[1] <= 1275]
     if len(labels) != 1 or not 315 <= labels[0].box[0] <= 395 or labels[0].score >= .9:
         return False
-    return _unique(ctx.engine.ocr_roi(frame, (313, 1239, 84, 22), only_rec=True), '主頁面', 315, 1225, 395, 1275)
+    return _unique(_button_items(ctx, frame, (313, 1239, 84, 22)), '主頁面', 315, 1225, 395, 1275)
 
 
 def _date_dialog(ctx, frame, items, text, *, localized):
@@ -168,11 +172,43 @@ def _dialog_action(ctx, items, title, hints, rows, button, screen, action):
     return None, action
 
 
+ARENA_RETRY = ('再次參賽', '再次参賽', '再次参赛')
+ARENA_RESULTS = ('所有競賽結果', '分數資訊')
+
+
+def _arena_exit(ctx, frame, items, text):
+    if (any(w in text for w in (*UNSAFE_DIALOG, '消費', '消费', '支付', '确认', '确定', '放棄', '放弃', '转籍'))
+            or sum(i.text == '隊伍競技場' and i.score >= .90 and 0 <= i.box[1] <= 110 for i in items) != 1
+            or not any(_unique(items, title, 0, 110, 720, 1090) for title in ARENA_RESULTS)
+            or sum(i.text in ARENA_RETRY and i.score >= .80 and 0 <= i.box[0] <= 360
+                   and 1120 <= i.box[1] <= 1265 for i in items) != 1):
+        return None, 'hold'
+    # 左键会再次参赛，右键底缘须独立验色；无符号减法会把偏红按钮误判为绿色。
+    b, g, r = frame[1202:1236, 400:645, :3].astype(np.int16).transpose(2, 0, 1)
+    if ((g > 150) & (g-r > 30) & (g-b > 30)).mean() <= .55:
+        return None, 'hold'
+    labels = ('繼續', '继续')
+    buttons = [i for i in items if i.text in labels and i.score >= .90]
+    if buttons:
+        if len(buttons) != 1 or not _unique(buttons, buttons[0].text, 386, 1150, 653, 1237):
+            return None, 'hold'
+    else:
+        # 实图白字始于 y=1184，过高的裁框会截断下半字形。
+        local = _button_items(ctx, frame, (460, 1174, 120, 56))
+        if len(local) != 1 or local[0].text not in labels or not local[0].score >= .90:
+            return None, 'hold'
+    ctx.check_cancelled()
+    ctx.engine.tap(573, 1179, asserted_screen='home.arena_done_continue', allow_danger_band=True)
+    return None, 'advance'
+
+
 def _left_exit(ctx, frame, items, text):
     unsafe = ('宝石', '有偿', '抽卡', '转蛋', '彩虹结晶', '恢复', '回复')
     if (any(word in text for word in unsafe) or not isinstance(frame, np.ndarray)
             or frame.ndim != 3 or frame.shape[:2] != (1280, 720) or frame.shape[2] < 3):
         return None, 'hold'
+    if any(i.text in (*ARENA_RETRY, *ARENA_RESULTS) for i in items):
+        return _arena_exit(ctx, frame, items, text)
     if '每日竞赛券' in text:
         if (_unique(items, '購買每日競賽券', 240, 385, 480, 445)
                 and any(i.score >= .9 and '每日竞赛券不足' in normalize_for_match(i.text)
@@ -214,7 +250,8 @@ def _startup_dialog(ctx, frame, items, text):
             return None, 'hold'
         ctx.engine.tap(360, 640, asserted_screen='home.login_reward', allow_danger_band=False)
         return None, 'advance'
-    if any(label in text for label in ('购买每日竞赛券', '每日竞赛券不足', '巡演完成', '再次巡演')):
+    if (any(i.text in (*ARENA_RETRY, *ARENA_RESULTS) for i in items)
+            or any(label in text for label in ('购买每日竞赛券', '每日竞赛券不足', '巡演完成', '再次巡演'))):
         return _left_exit(ctx, frame, items, text)
     # 2.30.5 登录促销含购买动词，只允许三锚同帧确认后取消，不能放宽通用购买拦截。
     if (_unique(items, '可購買高級通行證', 340, 400, 380, 430)

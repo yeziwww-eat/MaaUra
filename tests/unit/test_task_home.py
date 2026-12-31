@@ -32,7 +32,7 @@ class HomeTests(unittest.TestCase):
         self.logs = []
 
     def simulate(self, frames, texts=(), tp=(26, 100), box=(300, 800, 120, 60), has_skip=True,
-                 assets=None, matcher=None, **settings):
+                 assets=None, matcher=None, arena_button=(), **settings):
         plugin = HomePlugin()
         engine = self.engine = Mock(perf=PerfCounter(), package_name=DEFAULT_PACKAGE_NAME)
         engine.matcher.templates_root.joinpath.return_value.is_file.return_value = has_skip
@@ -64,6 +64,9 @@ class HomeTests(unittest.TestCase):
 
         def roi_items(frame, roi, **kwargs):
             if isinstance(frame, np.ndarray):
+                if roi == (460, 1174, 120, 56):
+                    self.assertIs(kwargs['only_rec'], True)
+                    return arena_button
                 return ()
             if frame == 'downloading' and roi == (27, 1077, 132, 36):
                 return [OcrItem('資料下載中', .99, roi)]
@@ -121,9 +124,13 @@ class HomeTests(unittest.TestCase):
             self.assertTrue(any(str(path) in line for line in self.logs))
 
     def test_fallback_redlines(self):
-        for word in ('寶石', '購買', '刪除', '放棄', '轉籍', '消耗'):
+        for word in ('寶石', '消耗寶石', '抽轉蛋', '恢復藥水'):
             with self.subTest(word=word):
                 self.assertEqual(self.popup(word, '關閉'), TaskStatus.BLOCKED_REDLINE)
+                self.engine.tap.assert_not_called()
+        for word in ('購買', '刪除', '放棄', '轉籍', '消耗'):
+            with self.subTest(word=word):
+                self.assertEqual(self.popup(word, '關閉'), TaskStatus.SUCCESS)
                 self.engine.tap.assert_not_called()
 
     def test_continue_career_only_cancels(self):
@@ -152,7 +159,9 @@ class HomeTests(unittest.TestCase):
             self.engine.tap.assert_not_called()
 
     def test_hard_recovery_fallback(self):
-        for word in ('新活動', '消耗', '伺服器維護中', '版本更新前往商店'):
+        unsafe = ('購買', '刪除', '放棄', '轉籍', '消耗')
+        redlines = ('使用寶石', '抽轉蛋', '恢復藥水')
+        for word in ('新活動', *unsafe, *redlines, '伺服器維護中', '版本更新前往商店'):
             with self.subTest(word=word):
                 engine, waits = Mock(), []
                 engine.capture.return_value = np.full((1280, 720, 3), 150, np.uint8)
@@ -169,7 +178,12 @@ class HomeTests(unittest.TestCase):
                     self.assertTrue(recover().ok)
                     engine.tap.assert_called_once_with(360, 830, asserted_screen='common.fallback.继续',
                                                        allow_danger_band=False)
-                elif word == '消耗':
+                elif word in unsafe:
+                    result = recover()
+                    self.assertFalse(result.ok)
+                    self.assertNotEqual(result.status, TaskStatus.BLOCKED_REDLINE)
+                    engine.tap.assert_not_called()
+                elif word in redlines:
                     self.assertRaises(RedlineViolationError, recover)
                     engine.tap.assert_not_called()
                 else:
@@ -280,7 +294,9 @@ class HomeTests(unittest.TestCase):
             call(341, 1142, asserted_screen=s, allow_danger_band=True) for s in ids])
 
     def test_stop(self):
-        for frames, texts in [(['common.refill_panel'], ()), (['common.refill_confirm'], ()),
+        self.assertEqual(self.simulate(['common.refill_confirm', HOME]).status, TaskStatus.SUCCESS)
+        self.engine.tap.assert_not_called()
+        for frames, texts in [(['common.refill_panel'], ()), (['common.refill_confirm'] * 11, ('恢復藥水',)),
                               ([None] * 11, ('將使用寶石', '關閉')), ([None] * 11, ('使用道具',))]:
             result = self.simulate(frames, texts)
             self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
@@ -341,6 +357,33 @@ class HomeTests(unittest.TestCase):
                             items[:-1] + [OcrItem(label, .89, right.box)],
                             items[:-1] + [OcrItem(label, .99, (349, 1165, 235, 32))]):
                 self.simulate([None] * 11 + [HOME], partial)
+                self.engine.tap.assert_not_called()
+                self.engine.press_key.assert_not_called()
+
+    def test_arena_done_dual_button_exit(self):
+        frame = np.full((1280, 720, 3), 125, np.uint8)
+        frame[1202:1236, 400:645] = (42, 204, 108)
+        title = OcrItem('隊伍競技場', .994, (18, 13, 180, 40))
+        summary = OcrItem('所有競賽結果', .958, (432, 561, 150, 28))
+        retry = OcrItem('再次參賽', .874, (125, 1185, 150, 34))
+        button = OcrItem('繼續', .949, (460, 1174, 120, 56))
+        items = [title, summary, retry, button]
+        for right, local in [(button, ()), (OcrItem('繼', .845, button.box), (button,))]:
+            result = self.simulate([frame]*11 + [HOME], items[:-1] + [right], arena_button=local)
+            self.assertEqual(result.status, TaskStatus.SUCCESS)
+            self.engine.tap.assert_called_once_with(573, 1179, asserted_screen='home.arena_done_continue',
+                                                    allow_danger_band=True)
+            self.assertEqual(sum(c.args[1] == button.box for c in self.engine.ocr_roi.call_args_list), len(local))
+        bad = frame.copy()
+        bad[1202:1236, 400:645] = (245, 160, 245)
+        cases = [(frame, items[:i]+items[i+1:]) for i in range(4)]
+        cases.extend([(bad, items), (frame, items + [title]), (frame, items + [button]),
+                      (frame, items + ['購買']), (frame, items + ['消耗寶石'])])
+        for image, labels in cases:
+            with self.subTest(labels=labels):
+                result = self.simulate([image]*11 + [HOME], labels)
+                if '消耗寶石' in labels:
+                    self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
                 self.engine.tap.assert_not_called()
                 self.engine.press_key.assert_not_called()
 

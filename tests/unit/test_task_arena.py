@@ -29,6 +29,7 @@ class ArenaTests(TestCase):
         self.plugin = ArenaPlugin()
         engine = self.engine = Mock()
         engine.perf = PerfCounter()
+        engine.dump_failure_frames.return_value = ()
         engine.read_rp.return_value = (4, 5)
         engine.ocr_roi.return_value = [OcrItem('隊伍競技場', 1., (50, 350, 200, 60))]
         engine.ocr_roi_text.side_effect = lambda frame, roi, **kw: {
@@ -45,6 +46,8 @@ class ArenaTests(TestCase):
             self.engine.perf.captures += 1
             self.current = next(screens)
             frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+            if self.current == 'transition':
+                frame.fill(236)
             if self.current == 'popup':
                 frame.fill(125)
                 frame[1150:1160, 300:400] = 255
@@ -62,7 +65,7 @@ class ArenaTests(TestCase):
 
         def match(frame, expected, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
-            if self.current in ('loading', 'reward_glitter', 'popup'):
+            if self.current in ('loading', 'reward_glitter', 'popup', 'transition'):
                 return None
             sid = 'arena.win_detail' if self.current in ('early', 'dual') else self.current
             if sid in ('arena.race', 'arena.lobby', 'arena.select', 'arena.item_select') and all(p.screen_id != sid for p in expected):
@@ -98,18 +101,28 @@ class ArenaTests(TestCase):
 
     def test_fallback_stop_and_service(self):
         for title, button, status in [('消耗寶石', 'OK', Status.BLOCKED_REDLINE), ('恢復藥', 'OK', Status.BLOCKED_REDLINE),
-                                      ('購買', 'OK', Status.BLOCKED_REDLINE), ('再次參賽', 'OK', Status.BLOCKED_REDLINE),
+                                      ('抽轉蛋', 'OK', Status.BLOCKED_REDLINE),
+                                      ('購買', 'OK', Status.RECOVERABLE), ('再次參賽', 'OK', Status.RECOVERABLE),
                                       ('取消', '確定', Status.RECOVERABLE), ('连接失败', 'OK', Status.RECOVERABLE),
                                       ('新版本', '前往商店', Status.APP_UPDATE_REQUIRED),
                                       ('服务器维护', '确定', Status.MAINTENANCE), ('公告', '未知', Status.RECOVERABLE)]:
             with self.subTest(title=title):
                 items = [OcrItem(title, .99, (100, 800, 100, 40)), OcrItem(button, .99, (470, 800, 100, 40))]
-                result = self.delayed(['popup'] * 3, [items], step=2)
+                wait = status == Status.RECOVERABLE and title != '连接失败'
+                result = self.delayed(['popup'] * (22 if wait else 3), [items] * (7 if wait else 1), step=2)
                 self.assertEqual(result.status, status)
                 self.assertFalse(self.taps)
-        result = self.delayed(['popup'] * 3, [[OcrItem('關閉', .99, (300, 1140, 100, 40))]], step=2)
+        result = self.delayed(['popup'] * 22, [[OcrItem('關閉', .99, (300, 1140, 100, 40))]] * 7, step=2)
         self.assertEqual(result.status, Status.RECOVERABLE)
         self.assertFalse(self.taps)
+
+    def test_unknown_transition_then_target(self):
+        self.delayed(START + ROUND, [])
+        expected = self.taps
+        transition = [OcrItem('党賽', .779, (0, 0, 80, 30))]
+        result = self.delayed(['transition'] * 9 + START + ROUND, [transition] * 3, step=2)
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertEqual(self.taps, expected)
 
     def test_wait_then_post_spend_connection_error(self):
         frames = START + ROUND[:4] + ['popup'] * 39
@@ -118,7 +131,7 @@ class ArenaTests(TestCase):
         self.assertEqual((result.status, result.spent_rp), (Status.NEEDS_REVIEW, 1))
         self.assertEqual(self.taps.count((505, 905)), 1)
 
-    @patch('maaura.tasks.arena.runner.classify_unknown_screen')
+    @patch.object(Navigator, 'probe_unknown')
     def test_no_fallback_around_commit(self, classify):
         for n, status in [(2, Status.RECOVERABLE), (3, Status.NEEDS_REVIEW)]:
             result = self.delayed(START + ROUND[:n] + ['popup'] * 10, [[OcrItem('關閉', .99, (300, 800, 100, 40))]])
@@ -165,7 +178,7 @@ class ArenaTests(TestCase):
         points = OcrItem('1,223,877 pt', .99, (205, 621, 320, 63))
         spend = OcrItem('消耗RP1', .99, (450, 910, 130, 30))
         for popup in ([title], [title, points, spend], [title, OcrItem('123 pt', .89, points.box)]):
-            result = self.delayed(START + ROUND[:4] + ['loading'] * 10, [popup])
+            result = self.delayed(START + ROUND[:4] + ['loading'] * 11, [popup])
             self.assertEqual(result.status, Status.NEEDS_REVIEW)
             self.assertNotIn((360, 640), self.taps)
         self.delayed(START + ROUND[:2] + ['loading'] * 6, [[title, points]])
@@ -175,8 +188,8 @@ class ArenaTests(TestCase):
         for word in ('再次參賽', '回復RP', '寶石', '關閉'):
             popup = [OcrItem('CLASS 維持', .99, (150, 200, 220, 40)), OcrItem(word, .99, (100, 800, 120, 40)),
                      OcrItem('繼續', .98, (310, 1160, 100, 40))]
-            blocked = word in ('回復RP', '寶石', '再次參賽')
-            result = self.delayed(START[:2] + ['popup'] * 6, [popup])
+            blocked = word in ('回復RP', '寶石')
+            result = self.delayed(START[:2] + ['popup'] * 7, [popup] * (1 if blocked else 2))
             self.assertEqual(result.status, Status.BLOCKED_REDLINE if blocked else Status.RECOVERABLE)
             self.assertEqual(self.taps, [(545, 1215), (150, 380)])
 
@@ -198,7 +211,7 @@ class ArenaTests(TestCase):
 
     def test_timeout_spend_boundary(self):
         for prefix, status, taps in [([], Status.RECOVERABLE, 0), (START + ROUND[:3], Status.NEEDS_REVIEW, 1)]:
-            result = self.delayed(prefix + ['loading'] * 10, [[]])
+            result = self.delayed(prefix + ['loading'] * 11, [[]])
             self.assertEqual((result.status, result.spent_rp), (status, 0))
             self.assertEqual(self.taps.count((505, 905)), taps)
 

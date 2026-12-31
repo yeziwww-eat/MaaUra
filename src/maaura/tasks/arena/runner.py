@@ -1,17 +1,14 @@
 import re
 import time
 from datetime import timedelta
-from types import SimpleNamespace
 
 from maaura.core.clock import RP_MAX, RP_RECOVERY_SECONDS, next_game_day_reset, now_local
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.arena import screens as s
 from maaura.tasks.arena.plugin import ArenaPlugin
 from maaura.vision.common_screens import COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, race_skip_bright
-from maaura.vision.fallback import classify_unknown_screen
 from maaura.vision.matcher import is_black_frame
-from maaura.vision.redline import (RedlineKind, RedlineVerdict, RedlineViolationError,
-                                   check_redline_screen, check_spend_guard)
+from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
 
 
 def _guard(text):
@@ -143,27 +140,22 @@ def _grace(expected):
 def _probe(ctx, frame, entering):
     items = ctx.engine.fullscreen_ocr_fallback(frame, reason='arena_unknown')
     if popup := _popup(items, entering=entering):
-        return popup
-    # 分类器没有 items 参数，仅在本帧复用 OCR，不改写常驻引擎。
-    cached = SimpleNamespace(match=ctx.engine.match, fullscreen_ocr_fallback=lambda *a, **kw: items)
-    decision = classify_unknown_screen(frame, engine=cached, redline_specs=COMMON_REDLINE_SPECS,
-                                       runtime_root=ctx.runtime_root)
-    if decision.action == 'abort_redline':
-        reason = decision.reason
-        kind = RedlineKind.REFILL_ASK_USER if '药' in reason or '恢复' in reason else RedlineKind.GEM_SPEND_FORBIDDEN
-        raise RedlineViolationError(RedlineVerdict(True, kind, (reason,), reason))
-    if decision.action == 'service_notice':
-        raise _ServiceNotice(decision.service_kind)
-    pos = decision.target_pos
-    labels = [i.text.strip().upper() for i in items]
-    if (decision.action == 'tap_dismiss' and pos and 0 <= pos[0] < frame.shape[1] and 0 <= pos[1] < 1090
-            and sum(label in (*ADVANCE, '取消', '確認', '确认', '返回') for label in labels) <= 1
-            and not any(w in ''.join(labels) + decision.matched_label
-                        for w in ('再次', '参赛', '參賽', '购买', '購', '消耗', '使用', '道具'))):
-        ctx.log(f'竞技场清障 {decision.matched_label} 样本={decision.sample_path}')
-        return 'arena.fallback', pos
-    if decision.action != 'wait':
-        raise TimeoutError(f'竞技场未知弹窗停手：{decision.reason}')
+        _tap(ctx, *popup)
+        return True
+    # 周结算的第二个按钮可能在危险带内，不能只按分类器选中的安全带按钮判断。
+    buttons = [i.text.strip() for i in items if i.text.strip().upper() in (*ADVANCE, '取消', '確認', '确认', '返回')]
+    outcome = ctx.navigator.probe_unknown(
+        frame, items=items, asserted_prefix='arena', allow_danger_band=False,
+        forbid_labels=buttons if len(buttons) > 1 else (),
+        redline_specs=COMMON_REDLINE_SPECS, forbid_cancel_with_confirm=True,
+        forbid_words=('再次', '参赛', '參賽', '购买', '購', '消耗', '使用', '道具'),
+        cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
+    if outcome.action == 'service_notice':
+        raise _ServiceNotice(outcome.service_kind)
+    if outcome.action == 'dismissed':
+        ctx.log(f'竞技场清障 {outcome.matched_label} 样本={outcome.sample_path}')
+        return True
+    return False
 
 
 def _navigate(ctx, expected, retry_select_pos):
@@ -198,8 +190,7 @@ def _navigate(ctx, expected, retry_select_pos):
             return False
         if popups >= (3 if entering else 1):
             raise TimeoutError('竞技场清障次数超限')
-        if popup := _probe(ctx, frame, entering):
-            _tap(ctx, *popup)
+        if _probe(ctx, frame, entering):
             popups += 1
         return False
 
@@ -293,14 +284,10 @@ def _wait_stage(ctx, expected, skips):
             if strict:
                 ctx.navigator.inspect_unknown_l3(frame, reason='arena_commit', runtime_root=ctx.runtime_root)
                 break
-            popup = _probe(ctx, frame, False)
-            if popup:
-                _tap(ctx, *popup)
+            if _probe(ctx, frame, False):
                 popups += 1
                 started, misses = time.monotonic(), 0
                 local_at, probe_at = 1.5, 4
-            elif black and elapsed >= grace and grace > 1.5:
-                break
             else:
                 misses = 0
                 probe_at = max(grace, elapsed + 3) if black else elapsed + 1.5

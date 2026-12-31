@@ -3,7 +3,6 @@ from dataclasses import replace
 from datetime import timedelta
 
 from maaura.core.clock import next_game_day_reset, now_local
-from maaura.core.text_norm import normalize_for_match
 from maaura.runtime.context import TaskContext
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.daily_gifts.screens import (
@@ -11,50 +10,15 @@ from maaura.tasks.daily_gifts.screens import (
     MISSION_CLAIM_ALL, MISSION_ICON, MISSION_TABS,
 )
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.fallback import classify_unknown_screen
 from maaura.vision.matcher import frame_diff_score
 from maaura.vision.navigator import NavigationTimeoutError
 from maaura.vision.redline import (
-    DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineKind, RedlineVerdict, RedlineViolationError,
+    DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineViolationError, check_redline_screen,
 )
 
 
 class _Notice(Exception):
     pass
-
-
-def _block(reason):
-    raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (reason,), reason))
-
-
-class _GiftGuard:
-    # 领奖不允许任何花费，复用分类器同一次 OCR，补拦不含宝石的消费动词。
-    def __init__(self, engine):
-        self.match = engine.match
-        self.engine = engine
-
-    def fullscreen_ocr_fallback(self, frame, *, reason):
-        items = self.engine.fullscreen_ocr_fallback(frame, reason=reason)
-        text = normalize_for_match(''.join(item.text for item in items))
-        if any(w in text for w in (*GEM_SPEND_VERBS, '消費', '消费', '扣除', '耗費', '耗费', '扣款')):
-            _block('领奖禁止花费')
-        return items
-
-
-def _fallback(ctx, frame, *, allow_back=True):
-    d = classify_unknown_screen(frame, engine=_GiftGuard(ctx.engine), redline_specs=COMMON_REDLINE_SPECS,
-                                runtime_root=ctx.runtime_root)
-    if d.action == 'abort_redline':
-        _block(d.reason)
-    if d.action == 'service_notice':
-        raise _Notice(d.service_kind)
-    if not allow_back and d.matched_label == '返回':
-        return False
-    if d.action == 'tap_dismiss' and d.target_pos and 400 <= d.target_pos[1] < DANGER_Y_MIN:
-        _click(ctx, d.target_pos, 'fallback.' + d.matched_label)
-        ctx.log(f'领奖清障：{d.matched_label} 样本={d.sample_path}')
-        return True
-    return d.action == 'wait'
 
 
 def _click(ctx, point, sid):
@@ -76,7 +40,7 @@ def _wait(ctx, *expected, delay=0, retry=None, tab_frame=None):
         now = time.monotonic()
         if hit:
             if hit.is_redline:
-                _block(hit.screen_id)
+                raise RedlineViolationError(check_redline_screen(hit.screen_id))
             misses = 0
             if retry and hit.screen_id == retry[1]:
                 # 分页前后都可见返回键，只有页签区域变化才说明切换已响应。
@@ -94,7 +58,17 @@ def _wait(ctx, *expected, delay=0, retry=None, tab_frame=None):
             # 子页淡入时返回键可能先于页面锚点出现，不能把它当弹窗关掉。
             if misses >= 3 and now - since >= 4.0:
                 misses = 0
-                if _fallback(ctx, frame, allow_back=MISSION_BACK not in expected and GIFT_CLOSE not in expected):
+                probe = ctx.navigator.probe_unknown(
+                    frame, asserted_prefix=ctx.task_id, redline_specs=COMMON_REDLINE_SPECS,
+                    forbid_words=(*GEM_SPEND_VERBS, '消費', '消费', '扣除', '耗費', '耗费', '扣款'),
+                    forbid_labels=('返回',) if MISSION_BACK in expected or GIFT_CLOSE in expected else (),
+                    cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root,
+                )
+                if probe.action == 'service_notice':
+                    raise _Notice(probe.service_kind)
+                if probe.action == 'dismissed':
+                    ctx.log(f'领奖清障：{probe.matched_label} 样本={probe.sample_path}')
+                if probe.action in ('dismissed', 'wait'):
                     deadline = min(started + 16, time.monotonic() + 8)
         time.sleep(.15)
     raise NavigationTimeoutError(tuple(s.screen_id for s in expected), ())
@@ -167,7 +141,7 @@ def run_daily_gifts(ctx: TaskContext) -> TaskResult:
         frame = ctx.engine.capture(tag='daily_gifts')
         hit = ctx.engine.match(frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS)
         if hit and hit.is_redline:
-            _block(hit.screen_id)
+            raise RedlineViolationError(check_redline_screen(hit.screen_id))
         elif not hit or hit.screen_id != COMMON_HOME.screen_id:
             result = TaskResult(TaskStatus.SKIPPED, '当前不在主页面，请先执行回主页')
         elif not (ctx.settings['claim_gifts'] or ctx.settings['claim_missions']):
