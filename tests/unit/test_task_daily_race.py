@@ -23,12 +23,14 @@ RESET = datetime(2026, 12, 27, 5)
 
 class DailyRaceTest(unittest.TestCase):
     def play(self, frames=PATH, tickets=('3', '3'), verified=False, entry='一併參賽', button=False,
-             manual=False, result='WIN', selected=SelectorStatus.SELECTED, dialog=None, popup=(), **settings):
+             manual=False, result='WIN', selected=SelectorStatus.SELECTED, dialog=None, popup=(), row_misses=0, **settings):
         plugin = DailyRacePlugin()
         engine = self.engine = Mock()
         engine.capture.side_effect = frames
 
         def ocr(frame, roi, *, only_rec):
+            if roi == s.LOWER_ROWS and engine.ocr_roi.call_count <= row_misses:
+                return ()
             if frame is None:
                 return ()
             if isinstance(frame, np.ndarray):
@@ -38,7 +40,8 @@ class DailyRaceTest(unittest.TestCase):
             return (OcrItem(text, .99, (90, 1010, 100, 25)),)
 
         engine.ocr_roi.side_effect = ocr
-        engine.ocr_roi_text.side_effect = (*tickets, '確認') if button else (entry, *tickets, '確認')
+        labels = entry if isinstance(entry, tuple) else (entry,)
+        engine.ocr_roi_text.side_effect = (*tickets, '確認') if button else (*labels, *tickets, '確認')
         self.clicks = []
         engine.tap.side_effect = lambda x, y, **kw: self.clicks.append((x, y))
 
@@ -166,6 +169,16 @@ class DailyRaceTest(unittest.TestCase):
         prefix = PATH if spent else PATH[:5]
         return self.play((*prefix, *([frame] * 22)), dialog=dialog, verified=True, enabled=True, dry_run=False)
 
+    def test_sale_template_before_spending(self):
+        frames = (*PATH[:5], s.DAILY_SALE_POPUP, s.DAILY_DIFFICULTY)
+        result = self.play(frames, verified=True, enabled=True, dry_run=False)
+        self.assertEqual((result.status, result.reason, result.next_run),
+                         (Status.SKIPPED, '今日每日竞赛免费券已用完', RESET))
+        self.assertFalse(result.payload['spend_attempted'])
+        self.assertEqual(self.clicks[5:], [(199, 831)])
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+        self.engine.dump_failure_frames.assert_not_called()
+
     def test_out_of_tickets_purchase_dialog_cancels_and_skips(self):
         result = self.play_dialog()
         self.assertEqual((result.status, result.reason, result.next_run),
@@ -204,6 +217,14 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual([c.args for c in self.engine.ocr_roi_text.call_args_list[1:]],
                          [(s.DAILY_BATCH_CONFIRM, roi) for roi in s.TICKET_ROIS])
 
+    def test_difficulty_resamples_without_tapping(self):
+        result = self.play((*PATH[:5], *PATH[4:]), difficulty='hard', row_misses=1)
+        self.assertIn('dry_run', result.reason)
+        self.assertEqual(self.clicks.count((140, 1022)), 1)
+        result = self.play((*PATH[:4], *([s.DAILY_DIFFICULTY]*20)), difficulty='hard', row_misses=20)
+        self.assertEqual(result.status, Status.RECOVERABLE)
+        self.assertEqual(len(self.clicks), 4)
+
     def test_entry_template(self):
         self.assertIn('dry_run', self.play(button=True).reason)
         self.engine.tap.assert_any_call(518, 1182, asserted_screen=s.DAILY_ENTRY.screen_id, allow_danger_band=True)
@@ -215,8 +236,12 @@ class DailyRaceTest(unittest.TestCase):
             self.engine.ocr_roi_text.assert_any_call(s.DAILY_ENTRY, (410, 1145, 220, 72), only_rec=True)
             self.engine.tap.assert_any_call(520, 1181, asserted_screen=s.DAILY_ENTRY.screen_id, allow_danger_band=True)
         for label in ('取消', '一併參賽:ON', ''):
-            self.assertEqual(self.play(entry=label).status, Status.NEEDS_REVIEW)
+            frames = (*PATH[:5], *([s.DAILY_ENTRY] * 20))
+            self.assertEqual(self.play(frames, entry=(label,)*20).status, Status.RECOVERABLE)
             self.assertEqual(len(self.clicks), 5)
+        result = self.play((*PATH[:6], *PATH[5:]), entry=('', '參賽'))
+        self.assertIn('dry_run', result.reason)
+        self.assertEqual(self.clicks.count((520, 1181)), 1)
 
     def test_live5_tickets(self):
         self.assertEqual(s.TICKET_ROIS, ((365, 701, 72, 32), (529, 840, 32, 24)))

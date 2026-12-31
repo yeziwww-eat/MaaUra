@@ -8,7 +8,7 @@ from maaura.core.text_norm import normalize_for_match
 from maaura.runtime.apk_updater import perform_official_apk_update
 from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
-from maaura.runtime.recovery import classify_recovery_frame, login_close_point, login_reward_allowed, wait_data_download
+from maaura.runtime.recovery import login_close_point, login_reward_allowed, wait_data_download
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.home.screens import (BACK, BACK_GREEN, BACK_KEY, CLOSE, ENHANCE_TAB, EXPECTED,
                                        HOME_TAB, LOGIN_SKIP, REDLINES, STORY_TAB)
@@ -32,7 +32,7 @@ def _refresh(ctx, frame, *, sleep_fn=time.sleep):
             if hit and hit.is_redline:
                 return TaskStatus.BLOCKED_REDLINE, f'{hit.screen_id}：停手询问用户'
             if not hit or hit.screen_id != COMMON_HOME.screen_id:
-                return TaskStatus.NEEDS_REVIEW, '重读顶栏时未确认主页'
+                return None
         tp, rp = ctx.engine.read_tp(frame), ctx.engine.read_rp(frame)
         if tp is not None and rp is not None:
             break
@@ -44,6 +44,7 @@ def _refresh(ctx, frame, *, sleep_fn=time.sleep):
     pair = ctx.engine.read_gold_gems(frame)
     if isinstance(pair, tuple) and len(pair) == 2 and all(type(x) is int for x in pair):
         ctx.ledger.observe_assets(gold=pair[0], gems=pair[1])
+    return TaskStatus.SUCCESS, '已回主页'
 
 
 DESKTOP = ('游戏中心', '遊戲中心', '每日新发现', '每日新發現', '系统应用', '系統應用', '应用商店', '應用商店')
@@ -73,8 +74,11 @@ def _story_tab(ctx, frame, items):
             and _home_tab_ready(ctx, frame, items))
 
 
-def _button_items(ctx, frame, roi):
+def _read_roi(ctx, frame, roi):
     return ctx.engine.ocr_roi(frame, roi, only_rec=True)
+
+
+HOME_TAB_ICON = replace(ENHANCE_TAB, screen_id='home.tab_unselected', anchors=(ENHANCE_TAB.anchors[1],))
 
 
 def _home_tab_ready(ctx, frame, items):
@@ -84,7 +88,10 @@ def _home_tab_ready(ctx, frame, items):
     labels = [i for i in items if i.text in ('主頁面', '主页面') and 1225 <= i.box[1] <= 1275]
     if len(labels) != 1 or not 315 <= labels[0].box[0] <= 395 or labels[0].score >= .9:
         return False
-    return _unique(_button_items(ctx, frame, (313, 1239, 84, 22)), '主頁面', 315, 1225, 395, 1275)
+    if not ctx.engine.matcher.templates_root.joinpath(HOME_TAB_ICON.anchors[0].template).is_file():
+        return False
+    hit = ctx.engine.match(frame, (HOME_TAB_ICON,), redline_specs=REDLINES)
+    return hit is not None and not hit.is_redline and hit.screen_id == HOME_TAB_ICON.screen_id
 
 
 def _date_dialog(ctx, frame, items, text, *, localized):
@@ -109,8 +116,10 @@ def _recover(ctx, frame, *, starting, localized=False):
     items = ctx.engine.fullscreen_ocr_fallback(frame, reason='home_unknown')
     ctx.check_cancelled()
     text = normalize_for_match(''.join(i.text for i in items))
-    for guard in (check_gem_screen, check_spend_guard):
-        if (verdict := guard(text)).blocked:
+    # 普通页余额不是消费；跨日确认和带关闭按钮的未知弹窗仍按严格规则复核。
+    strict = localized or is_date_changed_text(text) or any(normalize_for_match(i.text) == '关闭' for i in items)
+    for verdict in (check_gem_screen(text), check_spend_guard(text, strict_currency=strict)):
+        if verdict.blocked:
             return verdict.reason, 'blocked'
     if localized or is_date_changed_text(text):
         return _date_dialog(ctx, frame, items, text, localized=localized)
@@ -129,9 +138,12 @@ def _recover(ctx, frame, *, starting, localized=False):
     reason, action = _navigate(ctx, frame, items, text, starting)
     if action != 'hold' or not isinstance(frame, np.ndarray):
         return reason, action
-    decision = classify_recovery_frame(ctx.engine, frame, items, REDLINES, ctx.runtime_root)
-    if decision.action == 'abort_redline':
-        return decision.reason, 'blocked'
+    try:
+        decision = ctx.navigator.probe_unknown(
+            frame, items=items, asserted_prefix='home', redline_specs=REDLINES,
+            allow_danger_band=False, cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
+    except RedlineViolationError as exc:
+        return str(exc), 'blocked'
     if decision.action == 'service_notice':
         if decision.service_kind in (COMMON_MAINTENANCE, COMMON_APP_UPDATE):
             return decision.reason, decision.service_kind
@@ -139,10 +151,7 @@ def _recover(ctx, frame, *, starting, localized=False):
         return None, 'hold'
     if decision.action == 'wait':
         return None, 'loading'
-    if decision.action == 'tap_dismiss' and decision.target_pos is not None:
-        ctx.check_cancelled()
-        ctx.engine.tap(*decision.target_pos, asserted_screen=f'home.fallback.{decision.matched_label}',
-                       allow_danger_band=decision.allow_danger_band)
+    if decision.action == 'dismissed':
         ctx.log(f'已清除新弹窗「{decision.matched_label}」，请补模板，样本：{decision.sample_path}')
         return None, 'advance'
     return None, 'hold'
@@ -194,7 +203,7 @@ def _arena_exit(ctx, frame, items, text):
             return None, 'hold'
     else:
         # 实图白字始于 y=1184，过高的裁框会截断下半字形。
-        local = _button_items(ctx, frame, (460, 1174, 120, 56))
+        local = _read_roi(ctx, frame, (460, 1174, 120, 56))
         if len(local) != 1 or local[0].text not in labels or not local[0].score >= .90:
             return None, 'hold'
     ctx.check_cancelled()
@@ -344,8 +353,8 @@ def _known(ctx, frame, hit, escaping, sleep_fn):
         if not escaping:
             ctx.engine.press_key(BACK_KEY)
     elif sid == COMMON_HOME.screen_id:
-        if ctx.settings['sync_resources'] and (failure := _refresh(ctx, frame, sleep_fn=sleep_fn)):
-            return failure
+        if ctx.settings['sync_resources']:
+            return _refresh(ctx, frame, sleep_fn=sleep_fn)
         return TaskStatus.SUCCESS, '已回主页'
     elif sid in (STORY_TAB.screen_id, ENHANCE_TAB.screen_id):
         ctx.engine.tap(*HOME_TAB, asserted_screen=sid, allow_danger_band=True)
@@ -383,7 +392,7 @@ def _wait_progress(ctx, action, sleep_fn, monotonic_fn):
                 return TaskStatus.BLOCKED_REDLINE, f'{hit.screen_id}：停手询问用户'
             return _known(ctx, frame, hit, False, sleep_fn)
         # 下载确认框会模糊底部进度字；此时交回主循环重新验屏，不复用旧帧。
-        items = ctx.engine.ocr_roi(frame, roi, only_rec=True)
+        items = _read_roi(ctx, frame, roi)
         if not any(i.text == label and i.score >= .90 for i in items):
             return None
     return TaskStatus.MAINTENANCE, f'{label}等待超时，保留现场稍后复查'

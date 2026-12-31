@@ -28,11 +28,11 @@ class DailyGiftsTests(TestCase):
         self.settings = self.plugin.default_settings()
         self.root = Path(self.enterContext(TemporaryDirectory()))
 
-    def play(self, frames, popup=None):
+    def play(self, frames, popup=None, *, frozen=False):
         engine = self.engine = Mock()
         engine.perf.configure_mock(captures=0, template_hits=0, roi_ocr_calls=0, fullscreen_ocr_calls=0)
         images = [np.full((1280, 720, 3), c, np.uint8) for c in (90, 190)]
-        engine.capture.side_effect = lambda **kw: images[engine.capture.call_count % 2]
+        engine.capture.side_effect = lambda **kw: images[0 if frozen else engine.capture.call_count % 2]
         delays = []
         nav = Navigator(engine, sleep_fn=delays.append, monotonic_fn=lambda: sum(delays))
 
@@ -94,10 +94,20 @@ class DailyGiftsTests(TestCase):
                 self.engine.tap.assert_not_called()
 
     def test_swallowed_entry_timeout(self):
-        result = self.play([COMMON_HOME] + [GIFT_ICON]*54)
+        result = self.play([COMMON_HOME] + [GIFT_ICON]*55)
         self.assertEqual(result.status, TaskStatus.RECOVERABLE)
         self.assertEqual(self.engine.tap.call_count, 2)
         self.engine.dump_failure_frames.assert_called_once()
+
+    def test_tab_retry_also_swallowed(self):
+        self.settings.update(claim_gifts=False, mission_tabs=['限定'])
+        result = self.play([COMMON_HOME, MISSION_ICON] + [MISSION_BACK]*55, frozen=True)
+        self.assertEqual(result.status, TaskStatus.RECOVERABLE)
+        self.assertNotIn('missions_checked', result.payload)
+        taps = [c.args for c in self.engine.tap.call_args_list]
+        self.assertEqual(len(taps), 3)
+        self.assertEqual(taps[1], taps[2])
+        self.assertNotIn((360, 1105), taps)
 
     def test_home_icon_search_contains_live_bounds(self):
         for spec, bounds in ((GIFT_ICON, (626, 892, 36, 42)), (MISSION_ICON, (629, 802, 38, 43)),
@@ -123,9 +133,16 @@ class DailyGiftsTests(TestCase):
             self.assertEqual(call.kwargs, dict(asserted_screen=MISSION_BACK.screen_id, allow_danger_band=True))
         self.engine.dump_failure_frames.assert_not_called()
 
-    def test_late_gift_result_on_close(self):
+    def test_reward_during_grace_window(self):
         self.settings.update(claim_missions=False)
         result = self.play(GIFTS[:3] + [GIFT_CLOSE, GIFT_CLOSE] + GIFTS[3:])
+        self.assertEqual((result.status, result.payload['gifts_claimed']), (TaskStatus.SUCCESS, True))
+        self.assertEqual([c.kwargs['asserted_screen'] for c in self.engine.tap.call_args_list[-3:]],
+                         [GIFT_CLAIM_ALL.screen_id, GIFT_RESULT_CLOSE.screen_id, GIFT_CLOSE.screen_id])
+
+    def test_late_gift_result_on_close(self):
+        self.settings.update(claim_missions=False)
+        result = self.play(GIFTS[:3] + [GIFT_CLOSE]*5 + GIFTS[3:])
         self.assertEqual((result.status, result.payload['gifts_claimed']), (TaskStatus.SUCCESS, True))
         self.assertEqual([c.kwargs['asserted_screen'] for c in self.engine.tap.call_args_list[-3:]],
                          [GIFT_CLOSE.screen_id, GIFT_RESULT_CLOSE.screen_id, GIFT_CLOSE.screen_id])
@@ -137,7 +154,7 @@ class DailyGiftsTests(TestCase):
 
     def test_empty_mission(self):
         self.settings.update(claim_gifts=False, mission_tabs=['限定'], cooldown_hours=2)
-        result = self.play([COMMON_HOME, MISSION_ICON] + [MISSION_BACK] * 4 + [COMMON_HOME])
+        result = self.play([COMMON_HOME, MISSION_ICON] + [MISSION_BACK] * 7 + [COMMON_HOME])
         self.assertEqual(result.payload['missions_checked'], 1)
         self.assertAlmostEqual((result.next_run - now_local()).total_seconds(), 7200, delta=2)
 

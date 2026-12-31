@@ -46,7 +46,8 @@ class MonthlyShopTest(unittest.TestCase):
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * 6
         self.engine.match.side_effect = [None]
         result = self.plugin.run(self.ctx)
-        self.assertEqual((result.status, result.reason), (S.RECOVERABLE, '未核实预期商店页面，可自愈重入'))
+        self.assertEqual((result.status, result.reason), (S.WAITING, '未核实预期商店页面，可自愈重入'))
+        self.assertAlmostEqual((result.next_run-now_local()).total_seconds(), 300, delta=2)
         self.engine.tap.assert_not_called()
         self.engine.dump_failure_frames.assert_called_once()
 
@@ -54,12 +55,12 @@ class MonthlyShopTest(unittest.TestCase):
     def test_home_retry_once(self, timer):
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
         self.pages[1:3] = [{}, {}]
-        self.assertEqual(self.plugin.run(self.ctx).status, S.RECOVERABLE)
+        self.assertEqual(self.plugin.run(self.ctx).status, S.WAITING)
         self.assertEqual(self.engine.tap.call_count, 2)
         self.assertEqual(self.engine.tap.call_args_list[0], self.engine.tap.call_args_list[1])
         self.engine.fullscreen_ocr_fallback.assert_not_called()
 
-    @patch('maaura.tasks.monthly_shop.runner.classify_unknown_screen')
+    @patch.object(Navigator, 'probe_unknown')
     @patch('maaura.tasks.monthly_shop.runner.time')
     def test_second_shop_after_preview_is_strict(self, timer, fallback):
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
@@ -82,22 +83,22 @@ class MonthlyShopTest(unittest.TestCase):
         result = self.plugin.run(self.ctx)
         self.assertEqual((result.status, result.payload['after']), (S.SKIPPED, 100))
         self.assertEqual(self.engine.tap.call_args_list[1].args, (360, 890))
+        self.engine.fullscreen_ocr_fallback.assert_called_once()
         self.assertTrue(list((self.root / 'tmp/fallback_hits').glob('*.png')))
 
-    @patch('maaura.tasks.monthly_shop.runner.classify_unknown_screen')
     @patch('maaura.tasks.monthly_shop.runner.time')
-    def test_unexpected_trade_before_entry(self, timer, fallback):
+    def test_unexpected_trade_before_entry(self, timer):
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
         self.engine.capture.return_value[100:1100] = 180
         self.engine.match.side_effect = None
         self.engine.match.return_value = None
-        for text, status in [('消耗寶石', S.BLOCKED_REDLINE), ('價格100', S.NEEDS_REVIEW), ('確認兌換', S.NEEDS_REVIEW)]:
-            self.engine.fullscreen_ocr_fallback.return_value = [OcrItem(text, .99, (220, 500, 160, 50))]
+        for text, status in [('消耗寶石', S.BLOCKED_REDLINE), ('價格100', S.WAITING), ('確認兌換', S.WAITING), ('消耗', S.WAITING)]:
+            self.engine.fullscreen_ocr_fallback.return_value = [OcrItem(text, .99, (220, 500, 160, 50)),
+                                                               OcrItem('關閉', .99, (300, 870, 120, 40))]
             self.assertEqual(self.plugin.run(self.ctx).status, status)
-        fallback.assert_not_called()
         self.engine.tap.assert_not_called()
 
-    @patch('maaura.tasks.monthly_shop.runner.classify_unknown_screen')
+    @patch.object(Navigator, 'probe_unknown')
     @patch('maaura.tasks.monthly_shop.runner.time')
     def test_transaction_lock(self, timer, fallback):
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
@@ -109,7 +110,7 @@ class MonthlyShopTest(unittest.TestCase):
             with self.subTest(key=key), patch.dict(self.dialog, {key:value}):
                 self.assertEqual(self.plugin.run(self.ctx).status, status)
         self.engine.tap.reset_mock()
-        self.engine.capture.side_effect = [self.engine.capture.return_value]*4 + [ConnectionError('断连')]
+        self.engine.capture.side_effect = [self.engine.capture.return_value]*5 + [ConnectionError('断连')]
         self.assertEqual(self.plugin.run(self.ctx).status, S.NEEDS_REVIEW)
         self.assertEqual(self.engine.tap.call_args.args, (517, 919))
         fallback.assert_not_called()
@@ -117,7 +118,7 @@ class MonthlyShopTest(unittest.TestCase):
 
     @patch('maaura.tasks.monthly_shop.runner.time')
     def test_receipt_timeout(self, timer):
-        timer.monotonic.side_effect = lambda: timer.sleep.call_count * 6
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
         self.ctx.settings['dry_run'] = False
         result = self.plugin.run(self.ctx)
         self.assertEqual((result.status, result.reason), (S.NEEDS_REVIEW, '未核实预期商店页面，禁止重试扣款'))
@@ -132,12 +133,12 @@ class MonthlyShopTest(unittest.TestCase):
         second[700:880] = 255
         moving = first.copy()
         moving[600:800] = 255
-        self.engine.capture.side_effect = [first]*3 + [stale, moving, second, second, second, second]
+        self.engine.capture.side_effect = [first]*4 + [stale, moving] + [second]*5
         self.engine.ocr_roi.side_effect = lambda f, roi, only_rec: (
             [] if roi == s.LIST and f is not second else self.ocr(f, roi, only_rec=only_rec))
         result = self.plugin.run(self.ctx)
         self.engine.swipe.assert_called_once_with(415, 915, 415, 650, 700, asserted_screen='monthly_shop.clover')
-        self.assertEqual(self.engine.capture.call_count, 9)
+        self.assertEqual(self.engine.capture.call_count, 11)
         self.assertEqual((result.status, result.payload['after']), (S.SKIPPED, 100))
 
     @patch('maaura.tasks.monthly_shop.runner.time')
@@ -148,7 +149,7 @@ class MonthlyShopTest(unittest.TestCase):
         bounce[700:790] = 255
         settled[700:704] = 255
         top[780:900] = 255
-        self.engine.capture.side_effect = [bottom]*3 + [bounce, settled, settled] + [top]*4
+        self.engine.capture.side_effect = [bottom]*4 + [bounce, settled, settled] + [top]*5
         self.engine.ocr_roi.side_effect = lambda f, roi, only_rec: (
             [] if roi == s.LIST and f is not top else self.ocr(f, roi, only_rec=only_rec))
         result = self.plugin.run(self.ctx)
@@ -179,7 +180,7 @@ class MonthlyShopTest(unittest.TestCase):
         first[910:955, 565:658] = 155
         second = first.copy()
         second[620:760] = 155
-        self.engine.capture.side_effect = [first] * 3 + [second] * 3
+        self.engine.capture.side_effect = [first] * 4 + [second] * 3
 
         def read(frame, roi, *, only_rec):
             if roi == s.LIST:
@@ -194,6 +195,42 @@ class MonthlyShopTest(unittest.TestCase):
         self.assertEqual((result.status, result.reason), (S.SUCCESS, '本月已兑清'))
         self.engine.swipe.assert_called_once()
         self.assertEqual(self.engine.tap.call_count, 2)
+
+    def test_currency_mismatch(self):
+        self.engine.capture.return_value[540:566,212:239] = 0
+        result = self.plugin.run(self.ctx)
+        self.assertEqual((result.status, result.reason), (S.NEEDS_REVIEW, '商品币种未核实，禁止兑换'))
+        self.assertEqual(self.engine.tap.call_count, 2)
+
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_first_listing_late_stable_frame(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * 3.5
+        self.assertEqual(self.plugin.run(self.ctx).status, S.WAITING)
+        self.assertEqual(self.engine.tap.call_count, 2)
+
+    def test_browse_ocr_interrupted(self):
+        self.engine.ocr_roi.side_effect = OSError('中断')
+        result = self.plugin.run(self.ctx)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertAlmostEqual((result.next_run-now_local()).total_seconds(), 300, delta=2)
+        self.engine.tap.assert_not_called()
+
+    def test_missing_first_shop_still_checks_second(self):
+        settings = dict(enabled=True, dry_run=True, shops=['clover', 'gold_hoof'], whitelist_items=['彩虹結晶片'])
+        self.engine.ocr_roi.side_effect = lambda f, roi, only_rec: (
+            [] if roi == s.LIST and not self.engine.press_key.called else self.ocr(f, roi, only_rec=only_rec))
+        self.engine.press_key.side_effect = lambda key: self.pages.__setitem__(2,
+            {s.HEADER:'商店', (135,670,150,55):'蹄鐵兌換'})
+        self.pages[3:] = [{s.HEADER:'商店', s.SHOPS['gold_hoof'][1]:'黃金蹄鐵'}, self.row,
+                          {**self.dialog, s.COST:'確定要使用黃金蹄鐵兌換選擇的道具嗎？'}, self.row]
+        result = self.plugin.run(replace(self.ctx, settings=settings))
+        self.assertEqual(result.status, S.SKIPPED)
+        reports = result.payload['shops']
+        self.assertTrue(reports['clover']['missing'])
+        self.assertNotIn('cleared', reports['clover'])
+        self.assertNotIn('cleared', result.payload)
+        self.assertEqual(reports['gold_hoof']['after'], 100)
+        self.assertEqual(self.engine.tap.call_args.args, (202, 918))
 
     def test_preview_crystal(self):
         result = self.plugin.run(self.ctx)

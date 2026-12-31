@@ -20,6 +20,7 @@ def _guard(text):
 SEASON = ('維持', '维持', '晉級', '晋级', '降級', '降级', '結算', '结算', '結果發表', '结果发表',
           '新賽季', '新赛季', '獲得報酬', '获得报酬', '領取完畢', '领取完毕', 'CLASS')
 ADVANCE = ('繼續', '继续', '關閉', '关闭', 'OK', '確定', '确定', 'NEXT')
+OPERATIONS = (*ADVANCE, '取消', '確認', '确认', '返回')
 
 
 class _UnverifiedCost(Exception):
@@ -30,9 +31,11 @@ class _ServiceNotice(Exception):
     pass
 
 
-def _popup(items, *, entering):
+def _popup(items, operations, *, entering):
     text = ''.join(i.text for i in items).replace(' ', '').upper()
     _guard(text)
+    if len(operations) > 1:
+        return None
     if any(w in text for w in ('再次', '參賽', '参赛', '使用', '消耗', '購買', '购买', '花費',
                                '花费', '兌換', '兑换', '消費', '消费', '抽取', '支付', '回復', '回复',
                                '寶石', '宝石', '道具', '取消', '刪除', '删除', '放棄', '放弃', '重置')):
@@ -52,6 +55,8 @@ def _popup(items, *, entering):
     body = region(200, 380, 520, 680)
     if ('日期已變更' in body or '日期已更新' in body) and region(200, 780, 520, 890) == 'OK':
         return 'arena.reset', (360, 835)
+    if len(operations) != 1:
+        return None
     title = region(0, 0, 720, 650)
     if ('CLASS' in title and '晉級' in title.replace('首次晉級報酬', '') and '首次晉級報酬' in text
             and region(250, 1100, 470, 1240) == '繼續'):
@@ -139,11 +144,11 @@ def _grace(expected):
 
 def _probe(ctx, frame, entering):
     items = ctx.engine.fullscreen_ocr_fallback(frame, reason='arena_unknown')
-    if popup := _popup(items, entering=entering):
+    buttons = [i.text.strip() for i in items if i.text.strip().upper() in OPERATIONS]
+    if popup := _popup(items, buttons, entering=entering):
         _tap(ctx, *popup)
         return True
     # 周结算的第二个按钮可能在危险带内，不能只按分类器选中的安全带按钮判断。
-    buttons = [i.text.strip() for i in items if i.text.strip().upper() in (*ADVANCE, '取消', '確認', '确认', '返回')]
     outcome = ctx.navigator.probe_unknown(
         frame, items=items, asserted_prefix='arena', allow_danger_band=False,
         forbid_labels=buttons if len(buttons) > 1 else (),
@@ -177,7 +182,7 @@ def _navigate(ctx, expected, retry_select_pos):
                 items = ctx.engine.ocr_roi(frame, (10, 232, 700, 800), only_rec=False)
                 _guard(''.join(i.text for i in items))
                 points = _card_points(items)
-                if len(points) == 1 and not any(i.text in (*ADVANCE, '取消', '確認', '确认') for i in items):
+                if len(points) == 1 and not any(i.text.strip().upper() in OPERATIONS for i in items):
                     return points[0]
                 return None
             return point

@@ -27,12 +27,11 @@ def _click(ctx, point, sid):
     ctx.navigator.record_step()
 
 
-def _wait(ctx, *expected, delay=0, retry=None, tab_frame=None):
+def _wait(ctx, *expected, grace_parent=None, retry=None, tab_frame=None):
     started = since = time.monotonic()
     deadline, misses = started + 8, 0
     icons = tuple(s for s in (GIFT_ICON, MISSION_ICON) if retry and s.screen_id == retry[1])
-    if delay:
-        time.sleep(delay / 1000)
+    retried = False
     while time.monotonic() < deadline:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='daily_gifts')
@@ -46,11 +45,12 @@ def _wait(ctx, *expected, delay=0, retry=None, tab_frame=None):
                 # 分页前后都可见返回键，只有页签区域变化才说明切换已响应。
                 if tab_frame is not None and frame_diff_score(tab_frame, frame, roi=(15, 455, 690, 60)) > .02:
                     return hit, frame
-                if now - started >= 3:
+                if not retried and now - started >= 3:
                     _click(ctx, *retry)
-                    retry = None
+                    retried = True
             elif any(hit.screen_id == spec.screen_id for spec in expected):
-                return hit, frame
+                if hit.screen_id != grace_parent or now - started >= .6:
+                    return hit, frame
         else:
             if not misses:
                 since = now
@@ -74,7 +74,7 @@ def _wait(ctx, *expected, delay=0, retry=None, tab_frame=None):
     raise NavigationTimeoutError(tuple(s.screen_id for s in expected), ())
 
 
-def _tap(ctx, page, *expected, pos=None):
+def _tap(ctx, page, *expected, pos=None, grace_parent=None):
     match, frame = page
     x, y, w, h = match.matched_roi
     point = pos or (x + w // 2, y + h // 2)
@@ -83,16 +83,13 @@ def _tap(ctx, page, *expected, pos=None):
     _click(ctx, point, match.screen_id)
     tab = pos in MISSION_TABS.values()
     entry = match.screen_id in (GIFT_ICON.screen_id, MISSION_ICON.screen_id)
-    return _wait(ctx, *expected, delay=150, retry=(point, match.screen_id) if tab or entry else None,
+    return _wait(ctx, *expected, grace_parent=grace_parent, retry=(point, match.screen_id) if tab or entry else None,
                  tab_frame=frame if tab else None)
 
 
 def _claim(ctx, match, parent, pos=None):
-    expected = (GIFT_RESULT_CLOSE, parent)
-    result = _tap(ctx, match, *expected, pos=pos)
-    # 请求刚发出时，底层返回键仍可能可见，复核迟到的奖励框。
-    if result[0].screen_id == parent.screen_id:
-        result = _wait(ctx, *expected, delay=600)
+    # 请求刚发出时底层返回键仍可见，只延迟接受父页，不延迟处理奖励框。
+    result = _tap(ctx, match, GIFT_RESULT_CLOSE, parent, pos=pos, grace_parent=parent.screen_id)
     return _dismiss(ctx, result, parent)
 
 

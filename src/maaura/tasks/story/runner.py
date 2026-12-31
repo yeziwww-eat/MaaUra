@@ -15,13 +15,14 @@ _LIST = (12, 90, 696, 946)
 _TITLE = (245, 385, 235, 65)
 
 
+def _texts(ctx, frame, roi, threshold=.9):
+    return {normalize_for_match(i.text) for i in ctx.engine.ocr_roi(frame, roi, only_rec=True) if i.score >= threshold}
+
+
 def _has(ctx, frame, roi, *labels, threshold=.9, exact=False):
-    for item in ctx.engine.ocr_roi(frame, roi, only_rec=True):
-        text = normalize_for_match(item.text)
-        words = map(normalize_for_match, labels)
-        if item.score >= threshold and (text in words if exact else any(word in text for word in words)):
-            return True
-    return False
+    words = tuple(map(normalize_for_match, labels))
+    return any(text in words if exact else any(word in text for word in words)
+               for text in _texts(ctx, frame, roi, threshold))
 
 
 def _is_cutscene_player(ctx, frame):
@@ -46,11 +47,12 @@ def _player(ctx, frame, phase):
             if 585 <= x < x+w <= 715 and 740 <= y < y+h <= 1170:
                 return (x+w//2, y+h//2), 'reward'
     player = phase in ('playing', 'reward', 'start')
+    titles = _texts(ctx, frame, _TITLE) if player or phase in ('ex_reward', 'continue') else ()
     if player or phase == 'ex_reward':
-        if _has(ctx, frame, _TITLE, '領取完畢', exact=True) and _has(ctx, frame, (310, 805, 100, 55), '關閉', exact=True):
+        if normalize_for_match('領取完畢') in titles and _has(ctx, frame, (310, 805, 100, 55), '關閉', exact=True):
             return (360, 832), 'continue'
     if player or phase == 'continue':
-        if _has(ctx, frame, _TITLE, '確認播放', exact=True) and _has(ctx, frame, (140, 800, 170, 65), '取消', exact=True):
+        if normalize_for_match('確認播放') in titles and _has(ctx, frame, (140, 800, 170, 65), '取消', exact=True):
             return (225, 832), 'return'
     if player:
         if _has(ctx, frame, (450, 1227, 47, 20), '拍攝') and _has(ctx, frame, (515, 1195, 95, 48), 'AUTO'):
@@ -90,8 +92,6 @@ def _badge_episode(frame, items, dispatched):
 
 def _unread(frame, items, dispatched):
     markers = [i for i in items if i.score >= .9 and normalize_for_match(i.text) in ('new', '未讀', '未读')]
-    if not markers:
-        return _badge_episode(frame, items, dispatched)
     for item in markers:
         y = item.box[1]
         if y + 48 > _LIST[1] + _LIST[3]:
@@ -112,7 +112,7 @@ def _unread(frame, items, dispatched):
         pos = max(titles, default=(0, (360, y+36)))[1]
         if not any(abs(prev[1]-pos[1]) < 48 for prev in dispatched):
             return pos
-    return None
+    return _badge_episode(frame, items, dispatched)
 
 
 class _UnlockBlocked(RuntimeError):
@@ -157,8 +157,8 @@ def _ex_detail(ctx, frame):
 
 def _pre_race(phase, read, name):
     def heading(roi):
-        title = read(roi, only_rec=True)
-        return len(title) >= 2 and (title in name or re.search(r'[一-鿿]{2}|^(?:GI{1,3}|OP|EX)$', title))
+        title = normalize_for_match(read(roi, only_rec=True))
+        return len(title) >= 2 and (title in normalize_for_match(name) or title.upper() in ('GI', 'GII', 'GIII', 'OP', 'EX'))
 
     if phase == 'ex_result':
         if (btn := read(s.EX_NEXT, '繼續')) and heading(s.EX_LINEUP):
@@ -228,7 +228,7 @@ def _ex(ctx, frame, phase, cfg, race, payload):
     if (actual <= required if actual and required else re.search(r'已開放第\d+話|WIN|クリア', result)):
         return close, 'return'
     if not (actual and required or re.search('LOSE|敗北|未達成', result)):
-        return Status.NEEDS_REVIEW, '主线 EX 解锁结果不可读'
+        return None, phase
     reason = '当前符合该赛道资质的最高评分马娘未能达标，请检查阵容'
     payload.update(ex_race_failed=True, required_rank=required, actual_rank=actual,
                    alert=dict(level='error', message='主线剧情竞赛：'+reason))
@@ -245,9 +245,10 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload, retry=False)
     listing = sid in (s.EPISODES_LIST.screen_id, s.CHARACTER_LIST.screen_id)
     items = read(_LIST if listing else _DIALOG)
     text = normalize_for_match(''.join(i.text for i in items))
-    if check_spend_guard(text).blocked or re.search('解放道具|[鑰钥]匙|购买|消耗|解[鎖锁]确认', text) or (
-            not listing and s.unlock_risk(text)):
+    if check_spend_guard(text).blocked or re.search('解放道具|[鑰钥]匙|解[鎖锁]确认', text):
         return Status.BLOCKED_REDLINE, '禁止付费或道具解锁'
+    if re.search('购买|消耗', text) or (not listing and s.unlock_risk(text)):
+        return None, phase
     if retry:
         if listing:
             return _unread(frame, items, dispatched[:-1]), phase
@@ -273,7 +274,7 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload, retry=False)
         if count >= cfg['max_episodes']:
             return Status.SUCCESS, f'已领取 {count} 话'
         if not items:
-            return Status.NEEDS_REVIEW, '无法读取话数列表'
+            return None, phase
         if pos := _unread(frame, items, dispatched):
             return pos, 'play'
         if cfg['category'] == 'all':
@@ -352,6 +353,7 @@ def _poll(ctx, frame, sid, phase, cfg, dispatched, race, payload, guard, now):
         pos, target = _action(ctx, frame, sid, phase, cfg, dispatched, race, payload, retry)
         if target == 'unsafe_detail':
             guard.unsafe = True
+            return None, phase
         if sid or pos or guard.unsafe or phase in ('playing', 'skip') or (phase.startswith('ex_') and phase != 'ex_reward'):
             guard.misses = 0
         else:
@@ -408,7 +410,7 @@ def _run(ctx, cfg, payload):
         if isinstance(pos, Status):
             status, reason = pos, target
             break
-        if target == 'tapped':
+        if target == 'dismissed':
             deadline = max(deadline, monotonic() + 15)
         elif target == 'back':
             guard = s.NavigationGuard()
@@ -428,7 +430,7 @@ def _run(ctx, cfg, payload):
             phase, deadline = target, monotonic() + 15
         sleep(.08 if phase == 'ex_live' else .12)
     else:
-        status = Status.NEEDS_REVIEW if guard.unsafe else Status.RECOVERABLE
+        status = Status.RECOVERABLE
         reason = '剧情切入横屏过场未切回竖屏' if landscape else f'等待剧情 {phase} 超时'
     return status, reason, phase
 

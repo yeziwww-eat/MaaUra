@@ -1,16 +1,14 @@
 import re
 import time
 from dataclasses import replace
+from datetime import timedelta
 from maaura.core.clock import game_month_key, next_game_month_reset, now_local
 from maaura.core.text_norm import normalize_for_match as norm, parse_int
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.monthly_shop import MonthlyShopPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.fallback import classify_unknown_screen
-from maaura.vision.matcher import color_ratio_in_roi, frame_diff_score, is_black_frame
-from maaura.vision.redline import (
-    DANGER_Y_MIN, RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard,
-)
+from maaura.vision.matcher import color_ratio_in_roi, frame_diff_score
+from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
 _TRADE = ('兑换', '交换', '购买', '消耗', '消费', '消費', '价格', '價格', '单价', '單價', '支付', '花费', '扣款')
 
@@ -31,11 +29,14 @@ class _Shop:
         self.now = now
         self.data = dict(month=game_month_key(self.now), shop=self.key, available=[])
 
-    def read(self, roi):
+    def items(self, roi, *, only_rec=True):
         try:
-            items = self.engine.ocr_roi(self.frame, roi, only_rec=True)
+            return self.engine.ocr_roi(self.frame, roi, only_rec=only_rec)
         except (RuntimeError, OSError) as exc:
-            raise _Stop(f'商店读数中断：{exc}') from exc
+            raise _Stop(f'商店读数中断：{exc}', Status.WAITING) from exc
+
+    def read(self, roi):
+        items = self.items(roi)
         return items[0].text if len(items) == 1 and items[0].score >= .90 else ''
 
     def number(self, roi):
@@ -49,34 +50,14 @@ class _Shop:
         return hit
 
     def fallback(self):
-        if is_black_frame(self.frame):
-            return True
-        # 通用清障允许 OK；先排除残留的交易窗和仅有价格提示的改版弹窗。
-        items = self.engine.fullscreen_ocr_fallback(self.frame, reason='monthly_shop_trade_guard')
-        text = norm(''.join(i.text for i in items))
-        verdict = check_spend_guard(text)
-        if verdict.blocked:
-            raise RedlineViolationError(verdict)
-        if any(w in text for w in _TRADE):
-            raise _Stop('浏览中发现交易信息，禁止清障', Status.BLOCKED_REDLINE if '消耗' in text else Status.NEEDS_REVIEW)
-        d = classify_unknown_screen(self.frame, engine=self.engine, redline_specs=COMMON_REDLINE_SPECS,
-                                    runtime_root=self.ctx.runtime_root)
-        if d.action == 'abort_redline':
-            raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (d.reason,), d.reason))
+        d = self.ctx.navigator.probe_unknown(
+            self.frame, asserted_prefix='monthly_shop', redline_specs=COMMON_REDLINE_SPECS,
+            allow_danger_band=False, forbid_words=_TRADE, forbid_labels=('决定', '決定', '确认', '確認', '交換'),
+            cancel_event=self.ctx.cancel_event, runtime_root=self.ctx.runtime_root)
         if d.action == 'service_notice':
             statuses = {'common.maintenance': Status.MAINTENANCE, 'common.app_update': Status.APP_UPDATE_REQUIRED}
-            raise _Stop(d.reason, statuses.get(d.service_kind, Status.RECOVERABLE))
-        if d.action != 'tap_dismiss' or not d.target_pos:
-            return d.action == 'wait'
-        x, y = d.target_pos
-        label = norm(d.matched_label)
-        if not label or any(w in label for w in (*_TRADE, '决定', '決定', '确认', '確認', '交換')):
-            raise _Stop('疑似交易按钮，禁止清障')
-        if not (0 <= x < self.frame.shape[1] and 400 <= y < DANGER_Y_MIN):
-            return False
-        self.tap((x, y, 0, 0), 'fallback.' + label)
-        self.ctx.log(f'商店清障：{label} 样本={d.sample_path}')
-        return True
+            raise _Stop(d.service_kind, statuses.get(d.service_kind, Status.RECOVERABLE))
+        return d.action in ('dismissed', 'wait')
 
     def wait(self, ready, specs=(), *, browse=False):
         started = since = time.monotonic()
@@ -88,7 +69,7 @@ class _Shop:
             try:
                 self.frame = self.engine.capture(tag='monthly_shop')
             except (RuntimeError, OSError) as exc:
-                raise _Stop(f'商店截图中断：{exc}', Status.RECOVERABLE if safe else Status.NEEDS_REVIEW) from exc
+                raise _Stop(f'商店截图中断：{exc}', Status.WAITING) from exc
             hit = self.match(specs)
             if browse:
                 heading = norm(self.read(s.HEADING))
@@ -98,7 +79,10 @@ class _Shop:
                     time.sleep(.12)
                     continue
                 if any(word in heading for word in _TRADE):
-                    raise _Stop('意外交易弹窗')
+                    if self.strict:
+                        raise _Stop('意外交易弹窗')
+                    time.sleep(.12)
+                    continue
             if (not specs or hit) and (result := ready()):
                 return result
             now = time.monotonic()
@@ -116,8 +100,8 @@ class _Shop:
                     if self.fallback():
                         deadline = min(started + 15, time.monotonic() + 5)
             time.sleep(.12)
-        if safe:
-            raise _Stop('未核实预期商店页面，可自愈重入', Status.RECOVERABLE)
+        if not self.strict:
+            raise _Stop('未核实预期商店页面，可自愈重入', Status.WAITING)
         raise _Stop('未核实预期商店页面，禁止重试扣款')
 
     def tap(self, roi, page):
@@ -176,14 +160,12 @@ class _Shop:
             nonlocal last
             if not (specs or s.friend_icon(self.frame)) or self.read(s.HEADER) != '商店':
                 return False
-            if previous is None:
-                return True
-            if norm(self.read(s.HEADING)) == '确认兑换':
+            if previous is not None and norm(self.read(s.HEADING)) == '确认兑换':
                 raise _Stop('意外交易弹窗')
+            if time.monotonic() >= deadline:
+                raise _Stop('商店列表未稳定', Status.WAITING)
             if last is not None and frame_diff_score(last, self.frame, roi=s.LIST) < .008:
                 return True
-            if time.monotonic() >= deadline:
-                raise _Stop('商店列表未稳定', Status.RECOVERABLE)
             last = self.frame
             return False
 
@@ -228,7 +210,7 @@ class _Shop:
 
     def scan(self, names, sold, balance):
         offers = []
-        for item in self.engine.ocr_roi(self.frame, s.LIST, only_rec=False):
+        for item in self.items(s.LIST, only_rec=False):
             y, name = item.box[1], norm(item.text)
             if name not in names or item.score < .90 or not 460 <= y <= 845 or not 145 <= item.box[0] <= 180:
                 continue
@@ -249,8 +231,10 @@ class _Shop:
             if gray:
                 continue
             price = self.number((260,y+(42 if self.key == 'friend_pt' else 33),120,38))
-            if check_spend_guard(name).blocked or not s.same_currency(self.frame, y):
+            if check_spend_guard(name).blocked:
                 raise _Stop('商品或扣款币种不安全', Status.BLOCKED_REDLINE)
+            if not s.same_currency(self.frame, y):
+                raise _Stop('商品币种未核实，禁止兑换', Status.NEEDS_REVIEW)
             if not price or action != '兑换':
                 raise _Stop('未核实单价或兑换按钮')
             if price <= balance:
@@ -283,7 +267,8 @@ class _Shop:
                 if offers := self.scan(names, sold, balance):
                     return self.preview(*offers[0])
         if names:
-            raise _Stop(f'未定位全部白名单商品：{sorted(names)}')
+            self.data['missing'] = sorted(names)
+            return TaskResult(Status.NEEDS_REVIEW, f'未定位全部白名单商品：{sorted(names)}', payload=self.data)
         if len(sold) == total:
             self.data['cleared'] = [self.data['month'], [self.key], self.cfg['whitelist_items']]
             return TaskResult(Status.SUCCESS, '本月已兑清', reset, payload=self.data)
@@ -297,6 +282,7 @@ def _run_shops(ctx, cfg):
     reports = {}
     payload = dict(shops=reports)
     strict = False
+    missing = {norm(t) for t in cfg['whitelist_items']}
     for key in shops:
         shop = _Shop(ctx, cfg, key, now, strict)
         reports[key] = shop.data
@@ -306,15 +292,19 @@ def _run_shops(ctx, cfg):
             if len(shops) == 1:
                 return result
             shop.data['reason'] = result.reason
+            missing.intersection_update(shop.data.get('missing', ()))
             if key != shops[-1]:
                 shop.leave()
         except RedlineViolationError as exc:
             return TaskResult(Status.BLOCKED_REDLINE, str(exc), payload=shop.data if len(shops) == 1 else payload)
         except _Stop as stop:
             status = stop.status
-            if status == Status.RECOVERABLE and shop.strict:
+            if status in (Status.RECOVERABLE, Status.WAITING) and shop.strict:
                 status = Status.NEEDS_REVIEW
-            return TaskResult(status, stop.reason, payload=shop.data if len(shops) == 1 else payload)
+            due = now_local() + timedelta(minutes=5) if status == Status.WAITING else None
+            return TaskResult(status, stop.reason, due, payload=shop.data if len(shops) == 1 else payload)
+    if missing:
+        return TaskResult(Status.NEEDS_REVIEW, f'未定位全部白名单商品：{sorted(missing)}', payload=payload)
     if all('cleared' in d for d in reports.values()):
         payload['cleared'] = [game_month_key(now), shops, cfg['whitelist_items']]
         return TaskResult(Status.SUCCESS, '本月已兑清', next_game_month_reset(now), payload=payload)
@@ -327,7 +317,7 @@ def _run_shops(ctx, cfg):
 def run_monthly_shop(ctx):
     started = ctx.navigator.reset_perf()
     result = _run_shops(ctx, MonthlyShopPlugin().validate_settings(ctx.settings))
-    if result.status in (Status.RECOVERABLE, Status.NEEDS_REVIEW, Status.BLOCKED_REDLINE):
+    if result.status in (Status.WAITING, Status.RECOVERABLE, Status.NEEDS_REVIEW, Status.BLOCKED_REDLINE):
         try:
             ctx.engine.dump_failure_frames(result.status.value, runtime_root=ctx.runtime_root)
         except OSError as exc:

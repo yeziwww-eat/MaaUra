@@ -189,16 +189,27 @@ def _advance(ctx, nav, current, pos, expected):
     return _wait(ctx, nav, expected, current, pos)
 
 
+def _difficulty_button(ctx, frame, difficulty):
+    hits = [s.center(i.box) for i in _items(ctx, frame, s.LOWER_ROWS) if i.text.strip().lower() == difficulty]
+    if len(hits) == 1 and 50 <= hits[0][0] < 260 and 929 <= hits[0][1] < 1189:
+        return hits[0]
+
+
 def _navigate(ctx, nav, settings, plugin, payload):
     difficulty, transitions = _route(settings)
     targets = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB)
-    settled = False
+    settled = no_tickets = False
     ctx.check_cancelled()
     hit = _wait(ctx, nav, (*POPUPS, *targets))
     for _ in range(20):
         current = next(t for t in (*POPUPS, *targets) if t.screen_id == hit.match.screen_id)
         if current in POPUPS:
             pos = s.center(current.anchors[-1].roi)
+            if current == s.DAILY_SALE_POPUP and not settled and not payload['spend_attempted']:
+                no_tickets = True
+                targets = (s.DAILY_DIFFICULTY,)
+        elif no_tickets:
+            raise _NoTickets
         elif settled:
             if current == COMMON_HOME:
                 if 'alert' in payload and payload['alert']['level'] == 'error':
@@ -212,11 +223,7 @@ def _navigate(ctx, nav, settings, plugin, payload):
             settled = current == s.DAILY_SUMMARY
             pos, targets = transitions[current]
             if current == difficulty and settings['difficulty'] in ('hard', 'normal'):
-                hits = [s.center(i.box) for i in _items(ctx, hit.frame, s.LOWER_ROWS)
-                        if i.text.strip().lower() == settings['difficulty']]
-                if len(hits) != 1 or not (50 <= hits[0][0] < 260 and 929 <= hits[0][1] < 1189):
-                    return Status.NEEDS_REVIEW, '未核实难度按钮'
-                pos = hits[0]
+                pos = _difficulty_button(ctx, hit.frame, settings['difficulty'])
             elif current == s.DAILY_SELECT:
                 outcome = select_best_runner(ctx, asserted_screen=current.screen_id)
                 if outcome.status != SelectorStatus.SELECTED:
@@ -227,12 +234,15 @@ def _navigate(ctx, nav, settings, plugin, payload):
                 pos = s.center(current.anchors[-1].roi)
             elif current == s.DAILY_ENTRY:
                 pos = _entry_button(ctx, nav, hit.frame)
-                if not pos:
-                    return Status.NEEDS_REVIEW, '未核实竞赛详情按钮'
             elif not pos:
                 if settled:
                     _summary(ctx, hit.frame, settings['difficulty'], payload)
                 pos = s.center(hit.match.matched_roi if current == difficulty else current.anchors[-1].roi)
+            if not pos:
+                targets = (current,)
+                time.sleep(.15)
+                hit = _wait(ctx, nav, (*POPUPS, current))
+                continue
         ctx.check_cancelled()
         if current == s.DAILY_BATCH_CONFIRM:
             payload['spend_attempted'] = True

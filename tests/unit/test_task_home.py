@@ -50,6 +50,8 @@ class HomeTests(unittest.TestCase):
             self.assertCountEqual(redline_specs, COMMON_REDLINE_SPECS)
             if isinstance(frame, np.ndarray):
                 return matcher.match_candidates(frame, candidates, redline_specs=redline_specs) if matcher else None
+            if frame in ('race', 'challenge') and len(candidates) == 1 and candidates[0].anchors == (ENHANCE_TAB.anchors[1],):
+                return MatchResult(candidates[0].screen_id, .99, (315, 1170, 84, 66), 1, False)
             for spec in (*redline_specs, *candidates):
                 if frame == spec.screen_id:
                     engine.perf.template_hits += 1
@@ -72,12 +74,6 @@ class HomeTests(unittest.TestCase):
                 return [OcrItem('資料下載中', .99, roi)]
             if frame == 'startup' and roi == (234, 1125, 122, 36):
                 return [OcrItem('遊戲啟動中', .99, roi)]
-            if frame in ('race', 'race_low') and roi == (313, 1239, 84, 22):
-                self.assertIs(kwargs['only_rec'], True)
-                return [OcrItem('主頁面', .9666 if frame == 'race' else .899, roi)]
-            if frame == 'challenge' and roi == (313, 1239, 84, 22):
-                self.assertIs(kwargs['only_rec'], True)
-                return [OcrItem('主頁面', .967, roi)]
             if frame == 'date':
                 labels = {385: '日期已變更', 480: '將返回標題畫面', 790: 'OK', 760: 'OK'}
                 return [OcrItem(labels[roi[1]], .90, roi)]
@@ -112,10 +108,27 @@ class HomeTests(unittest.TestCase):
         self.engine.press_key.assert_not_called()
         return result.status
 
+    def test_refresh_reenters_after_missed_home(self):
+        result = self.simulate([HOME, 'unknown', HOME], tp=[None, (42, 100)], assets=(80, 1234))
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(self.engine.read_tp.call_args_list, [call(HOME), call(HOME)])
+        self.assertEqual(self.engine.read_rp.call_args_list, [call(HOME), call(HOME)])
+        self.engine.read_gold_gems.assert_called_once_with(HOME)
+        self.ledger.observe_tp.assert_called_once_with(42, maximum=100, now=ANY)
+        self.ledger.observe_rp.assert_called_once_with(3, maximum=5, now=ANY)
+        self.ledger.observe_assets.assert_called_once_with(gold=80, gems=1234)
+
+    def test_balance_without_spend_or_confirmation(self):
+        self.assertEqual(self.popup('寶石 1234'), TaskStatus.SUCCESS)
+        self.engine.tap.assert_not_called()
+        self.assertEqual(self.popup('寶石 1234', '取消', '確定'), TaskStatus.BLOCKED_REDLINE)
+        self.engine.tap.assert_not_called()
+
     def test_fallback_samples(self):
         for label, normalized in [('關閉', '关闭'), ('繼續', '继续')]:
             self.assertEqual(self.popup('春季新活動', label), TaskStatus.SUCCESS)
-            self.engine.tap.assert_called_once_with(360, 830, asserted_screen=f'home.fallback.{normalized}',
+            self.assertTrue(any(f'「{normalized}」' in line for line in self.logs))
+            self.engine.tap.assert_called_once_with(360, 830, asserted_screen='home.fallback',
                                                     allow_danger_band=False)
         samples = list((self.root / 'tmp/fallback_hits').glob('*.png'))
         self.assertEqual(len(samples), 2)
@@ -149,7 +162,8 @@ class HomeTests(unittest.TestCase):
     def test_fallback_cancel_or_hold(self):
         cancel = OcrItem('取消', .99, (120, 800, 120, 60))
         self.assertEqual(self.popup(cancel, '確定'), TaskStatus.SUCCESS)
-        self.engine.tap.assert_called_once_with(180, 830, asserted_screen='home.fallback.取消', allow_danger_band=False)
+        self.engine.tap.assert_called_once_with(180, 830, asserted_screen='home.fallback', allow_danger_band=False)
+        self.assertTrue(any('「取消」' in line for line in self.logs))
         self.assertEqual(self.popup('神秘頁面'), TaskStatus.SUCCESS)
         self.engine.tap.assert_not_called()
 
@@ -161,7 +175,7 @@ class HomeTests(unittest.TestCase):
     def test_hard_recovery_fallback(self):
         unsafe = ('購買', '刪除', '放棄', '轉籍', '消耗')
         redlines = ('使用寶石', '抽轉蛋', '恢復藥水')
-        for word in ('新活動', *unsafe, *redlines, '伺服器維護中', '版本更新前往商店'):
+        for word in ('新活動', '寶石 1234', *unsafe, *redlines, '伺服器維護中', '版本更新前往商店'):
             with self.subTest(word=word):
                 engine, waits = Mock(), []
                 engine.capture.return_value = np.full((1280, 720, 3), 150, np.uint8)
@@ -176,9 +190,9 @@ class HomeTests(unittest.TestCase):
 
                 if word == '新活動':
                     self.assertTrue(recover().ok)
-                    engine.tap.assert_called_once_with(360, 830, asserted_screen='common.fallback.继续',
+                    engine.tap.assert_called_once_with(360, 830, asserted_screen='common.fallback',
                                                        allow_danger_band=False)
-                elif word in unsafe:
+                elif word in unsafe or word == '寶石 1234':
                     result = recover()
                     self.assertFalse(result.ok)
                     self.assertNotEqual(result.status, TaskStatus.BLOCKED_REDLINE)
@@ -473,6 +487,8 @@ class HomeTests(unittest.TestCase):
                  OcrItem('主頁面', .796, (326, 1240, 59, 18))]
         result = self.simulate(['challenge'] * 11 + [HOME], items)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.fullscreen_ocr_fallback.assert_called_once()
+        self.assertFalse(any(c.args[1][1] >= 1170 for c in self.engine.ocr_roi.call_args_list))
         self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.challenge_hub', allow_danger_band=True)
         self.simulate([None] * 11 + [HOME], items)
         self.engine.tap.assert_not_called()

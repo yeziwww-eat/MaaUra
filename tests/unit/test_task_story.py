@@ -134,6 +134,14 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual(self.taps, [(360, 589), (518, 834), (646, 1224), (651, 823), (360, 832)])
 
+    def test_invalid_new_does_not_hide_badge(self):
+        self.cfg.update(dry_run=True)
+        rows = (OcrItem('NEW', .99, (35, 427, 60, 30)), OcrItem('第7話', .99, (262, 574, 66, 30)))
+        listing = (s.EPISODES_LIST, {((12, 90, 696, 946), False): rows})
+        result = self.replay((s.EPISODES_LIST, ''), listing, PLAY)
+        self.assertEqual(result.status, Status.SKIPPED)
+        self.assertEqual(self.taps, [(360, 589), (175, 834)])
+
     def test_locked_or_read(self):
         self.cfg['dry_run'] = True
         for text in ('鎖定', '已讀', '灰 NEW', 'NEW 第二話 鎖定'):
@@ -151,6 +159,8 @@ class StoryTests(unittest.TestCase):
                              (None, '確認播放 取消 播放'), LIST, allow_unverified=False)
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual(self.taps.count((518, 834)), 1)
+        titles = [c for c in self.engine.ocr_roi.call_args_list if c.args[1] == (245, 385, 235, 65)]
+        self.assertEqual(len(titles), 4)
         self.assertEqual(self.taps, [(360, 436), (477, 690), (518, 834), (646, 1224), (651, 823), (360, 832), (225, 832)])
         self.engine.tap.assert_any_call(646, 1224, asserted_screen='story.playing', allow_danger_band=True)
         self.assertEqual((result.spent_tp, result.perf.fullscreen_ocr_calls), (0, 0))
@@ -276,7 +286,11 @@ class StoryTests(unittest.TestCase):
             return SelectionOutcome(SelectorStatus.SELECTED, None)
 
         with patch('maaura.tasks.story.runner.select_best_runner', select):
-            result = self.replay(LIST, (None, detail), choose, choose, finish, allow_unverified=True)
+            wrong = (None, {s.EX_LINEUP: '公告', s.EX_NEXT: '繼續'})
+            unreadable = (None, {s.EX_TITLE: '競賽結果', s.EX_CLOSE: '結束'})
+            result = self.replay(LIST, (None, {s.EX_TITLE: '競賽詳情'}), (None, detail), choose, choose,
+                                 wrong, unreadable, finish, allow_unverified=True)
+        self.assertNotIn((363, 1174), self.taps)
         self.assertEqual(self.taps.count((360, 1076)), 1)
         self.engine.capture.assert_called_with(tag='ex_result')
         self.assertEqual(result.payload['actual_rank'], 2)
@@ -285,10 +299,10 @@ class StoryTests(unittest.TestCase):
         self.cfg.update(enabled=True, dry_run=False)
         detail = {s.EX_TITLE: '競賽詳情', s.EX_NAME: '阪神大賞典', s.EX_TRACK: '草地長距離',
                   s.EX_REQUIREMENT: '第6話開放條件：第1名', s.EX_ENTRY: '參賽'}
-        for change, status in [({s.EX_REQUIREMENT: '第1名'}, Status.NEEDS_REVIEW),
+        for change, status in [({s.EX_REQUIREMENT: '第1名'}, Status.RECOVERABLE),
                                ({s.EX_NAME: '消耗寶石購買'}, Status.BLOCKED_REDLINE),
                                ({s.EX_ENTRY: '', (s.EX_ENTRY_TEXT, True): OcrItem('參賽', .89, s.EX_ENTRY_TEXT)},
-                                Status.NEEDS_REVIEW)]:
+                                 Status.RECOVERABLE)]:
             with self.subTest(change=change), patch('maaura.tasks.story.runner.monotonic', side_effect=[0, 0, 0, 0, 26]):
                 self.taps.clear()
                 result = self.replay(LIST, (None, {**detail, **change}), allow_unverified=True)

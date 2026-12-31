@@ -185,13 +185,21 @@ class ArenaTests(TestCase):
         self.assertNotIn((360, 640), self.taps)
 
     def test_unsafe_weekly_rewards(self):
-        for word in ('再次參賽', '回復RP', '寶石', '關閉'):
+        for word in ('再次參賽', '回復RP', '寶石', '關閉', '確認', '确认', '返回'):
             popup = [OcrItem('CLASS 維持', .99, (150, 200, 220, 40)), OcrItem(word, .99, (100, 800, 120, 40)),
                      OcrItem('繼續', .98, (310, 1160, 100, 40))]
             blocked = word in ('回復RP', '寶石')
             result = self.delayed(START[:2] + ['popup'] * 7, [popup] * (1 if blocked else 2))
             self.assertEqual(result.status, Status.BLOCKED_REDLINE if blocked else Status.RECOVERABLE)
             self.assertEqual(self.taps, [(545, 1215), (150, 380)])
+
+    def test_promotion_two_buttons_never_tapped(self):
+        popup = [OcrItem('CLASS 晉級', .99, (150, 200, 220, 40)),
+                 OcrItem('首次晉級報酬', .99, (180, 450, 200, 40)),
+                 OcrItem('確認', .99, (100, 800, 120, 40)), OcrItem('繼續', .99, (310, 1160, 100, 40))]
+        result = self.delayed(START[:2] + ['popup'] * 7, [popup]*2)
+        self.assertEqual(result.status, Status.RECOVERABLE)
+        self.assertEqual(self.taps, [(545, 1215), (150, 380)])
 
     def test_retry_entrance_once(self):
         card = [OcrItem('降級區間內', .98, (153, 792, 140, 36)), OcrItem('隊伍競技場', .99, (134, 905, 154, 34))]
