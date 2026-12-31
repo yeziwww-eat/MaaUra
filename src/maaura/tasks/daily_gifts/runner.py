@@ -41,13 +41,15 @@ class _GiftGuard:
         return items
 
 
-def _fallback(ctx, frame):
+def _fallback(ctx, frame, *, allow_back=True):
     d = classify_unknown_screen(frame, engine=_GiftGuard(ctx.engine), redline_specs=COMMON_REDLINE_SPECS,
                                 runtime_root=ctx.runtime_root)
     if d.action == 'abort_redline':
         _block(d.reason)
     if d.action == 'service_notice':
         raise _Notice(d.service_kind)
+    if not allow_back and d.matched_label == '返回':
+        return False
     if d.action == 'tap_dismiss' and d.target_pos and 400 <= d.target_pos[1] < DANGER_Y_MIN:
         _click(ctx, d.target_pos, 'fallback.' + d.matched_label)
         ctx.log(f'领奖清障：{d.matched_label} 样本={d.sample_path}')
@@ -89,9 +91,10 @@ def _wait(ctx, *expected, delay=0, retry=None, tab_frame=None):
             if not misses:
                 since = now
             misses += 1
-            if ctx.navigator.should_trigger_l3(misses, now - since):
+            # 子页淡入时返回键可能先于页面锚点出现，不能把它当弹窗关掉。
+            if misses >= 3 and now - since >= 4.0:
                 misses = 0
-                if _fallback(ctx, frame):
+                if _fallback(ctx, frame, allow_back=MISSION_BACK not in expected and GIFT_CLOSE not in expected):
                     deadline = min(started + 16, time.monotonic() + 8)
         time.sleep(.15)
     raise NavigationTimeoutError(tuple(s.screen_id for s in expected), ())

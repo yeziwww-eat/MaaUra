@@ -49,6 +49,8 @@ class DailyGiftsTests(TestCase):
         if popup:
             def ocr(frame, *, reason):
                 engine.perf.fullscreen_ocr_calls += 1
+                if popup == '返回':
+                    return [OcrItem(popup, .99, (30, 1040, 100, 40))]
                 return [OcrItem(popup, .99, (200, 450, 100, 30)), OcrItem('關閉', .99, (310, 840, 100, 40))]
             engine.fullscreen_ocr_fallback.side_effect = ocr
         ctx = TaskContext(self.plugin.id, self.settings, engine, nav, Mock(), runtime_root=self.root)
@@ -60,9 +62,19 @@ class DailyGiftsTests(TestCase):
         self.assertEqual(engine.capture.call_count, len(frames))
         return result
 
+    def test_mission_fade_does_not_back_out(self):
+        self.settings.update(claim_gifts=False)
+        for misses, calls in ((13, 0), (28, 1)):
+            with self.subTest(misses=misses):
+                result = self.play([COMMON_HOME, MISSION_ICON] + [None] * misses + MISSIONS[1:], '返回')
+                self.assertEqual((result.status, result.perf.fullscreen_ocr_calls), (TaskStatus.SUCCESS, calls))
+                self.assertEqual(result.payload['missions_checked'], 4)
+                self.assertEqual(self.engine.tap.call_count, 14)
+                self.assertEqual(self.engine.tap.call_args_list[1].args, (100, 485))
+
     def test_new_popup(self):
         self.settings.update(claim_missions=False)
-        result = self.play(GIFTS[:3] + [None]*12 + GIFTS[3:], '新活動公告')
+        result = self.play(GIFTS[:3] + [None]*29 + GIFTS[3:], '新活動公告')
         self.assertEqual((result.status, result.perf.fullscreen_ocr_calls), (TaskStatus.SUCCESS, 1))
         self.assertEqual(self.engine.tap.call_args_list[2].args, (360, 860))
         self.assertTrue(list((self.root / 'tmp/fallback_hits').glob('*.png')))
@@ -70,7 +82,7 @@ class DailyGiftsTests(TestCase):
     def test_spend_popup(self):
         for text in ('消耗寶石', '使用金幣', '轉蛋', '恢復藥水', '消費100'):
             with self.subTest(text=text):
-                result = self.play([COMMON_HOME] + [None]*11, text)
+                result = self.play([COMMON_HOME] + [None]*28, text)
                 self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
                 self.engine.tap.assert_not_called()
 
