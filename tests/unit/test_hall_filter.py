@@ -196,10 +196,20 @@ class HallTests(TestCase):
         self.assertEqual(result.reason, '只读演练选卡')
         self.assertEqual(self.engine.clicks[3:10], PICKS)
 
+    def test_favorite_waits_for_delayed_check_without_retapping(self):
+        frames = filtering()
+        frames.insert(frames.index(dialog(MID, PICKS[4:6])), dialog(MID, PICKS[4:5]))
+        result = self.play(frames+cleanup(340), dry_run=True)
+        self.assertEqual((result.status, result.reason), (Status.SKIPPED, '只读演练选卡'))
+        self.assertEqual(self.engine.clicks.count((70, 690)), 1)
+        self.assertEqual(self.engine.clicks[3:10], PICKS)
+        self.assertEqual(len(result.payload['hall_targets']), 2)
+
     def test_unconfirmed_check(self):
-        frames = filtering()[:5]
-        frames[-1] = dialog(TOP)
-        result = self.play(frames)
+        frames = filtering()[:4] + [dialog(TOP)]*10
+        with patch('maaura.tasks.train.hall_retire.monotonic', side_effect=(n*.16 for n in range(50))):
+            result = self.play(frames)
+        self.assertEqual(self.engine.clicks.count(PICKS[0]), 1)
         self.assertEqual(result.status, Status.NEEDS_REVIEW)
         self.assertIn('未确认：草地', result.reason)
         self.assertNotIn((518, 1181), self.engine.clicks)

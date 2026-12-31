@@ -291,14 +291,14 @@ def _star_position(ctx, frame, items, opt):
             return 521, y
 
 
-def _wait_scroll_stable(ctx, frame, *, timeout=2.5):
+def _wait_scroll_stable(ctx, frame, *, timeout=4.5):
     deadline, stable = monotonic() + timeout, 0
     while monotonic() < deadline:
         sleep(.15)
         nxt = _capture(ctx)
         diff = frame_diff_score(frame, nxt, roi=(17, 168, 672, 872))
-        stable = stable + 1 if diff < .005 else 0
-        if stable == 2 and monotonic() < deadline:
+        stable = stable + 1 if diff < .008 else 0
+        if stable >= 2:
             return nxt
         frame = nxt
     raise s.Review('筛选列表滚动未稳定')
@@ -323,13 +323,22 @@ def _select_filters(ctx, frame):
                 continue
             radio = group == STAR_GROUP
             radius = 12 if radio else 17
-            if not (radio and opt == STARS[0]):
+            if radio and opt == STARS[0]:
+                confirmed = _checked(frame, *pos, radius) and _dialog(ctx, frame)
+            else:
                 if _checked(frame, *pos, radius):
                     raise s.Review('筛选重置后仍有选中项')
                 s.tap(ctx, 'train.hall.filter', pos)
-                sleep(.15)
-                frame = _capture(ctx)
-            if not _checked(frame, *pos, radius) or not _dialog(ctx, frame):
+                # 绿勾动画可能滞后，补点反而会取消选择。
+                confirmed = False
+                check_deadline = monotonic() + 1.5
+                while monotonic() < check_deadline:
+                    sleep(.15)
+                    frame = _capture(ctx)
+                    if _checked(frame, *pos, radius) and _dialog(ctx, frame):
+                        confirmed = True
+                        break
+            if not confirmed:
                 raise s.Review(f'筛选勾选项未确认：{opt}')
             pending.remove((group, opt))
         if not pending:
