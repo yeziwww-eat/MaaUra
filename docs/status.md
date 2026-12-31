@@ -25,7 +25,8 @@
 | **M12-1** | 四层高韧性稳态底座（彩色模板+找色+联合分类兜底+`ui_loop`+错任务排后隔离） | ~600 | ✅ 已完成 | `match_template_color`/多皮肤/`offset`/`ColorPoint`(6.5μs) + `vision/fallback.py` 6类故障导向安全分类 + `ui_loop` + 错任务让位/连败3次单点隔离 + `544/544` 全绿 | 无 |
 | **M12-2** | 全部 9 插件 + `recovery` 迁入四层稳态防线（`offset`+`fallback`+`RECOVERABLE`） | ~1300 | ✅ 离线全员完工 | 全 9 插件 + `recovery` 全面接入微移偏移、双门控联合分类清障与防吞点补点，全部消费/交易/转籍/扣票节点 100% Fail-Closed，**589/589 全绿** | 无 |
 | **M12-3** | 解雷瘦身 + 真机彩色模板补裁 + `ui_loop`/`color_tolerance` 与 `arena` 去空转 | ~1100 | ✅ 已完成 | `train` 瘦身 `532` 行(8/8)+14彩模、`tour` 补裁 1→25彩模、`legend_race` 拆 `stages.py` 至 `359` 行(5/8)、`arena` 消除 60ms 空转与 1.5s 误 L3，四插件全接 `ui_loop`+`color_tolerance` | 无 |
-| **M12-4** | 长任务 2：零耗实机补拍 + 6 插件全链联调 + 殿堂 `filter` 稳帧验收 + 新版上线 | ~450 | ✅ 已实机上线 | 补裁 `tour`(4)+`home`(6) 彩模；6 插件全零耗 `full_ocr=0` 通过（`home` 0.45s/`gifts` 18.08s/`tour` `roi_ocr=6`/`story` 25.10s/`shop` 7.92s/`train` 因子保护+殿堂`filter` 30.58s）；修复繼續培育弹窗三端联动；**615/615 全绿**；新版 `MaaUra.exe` 8765 在线（9/9 `enabled/running=true`） | 无 |
+| **M12-4** | 长任务 2：零耗实机补拍 + 6 插件全链联调 + 殿堂 `filter` 稳帧验收 + 新版上线 | ~450 | ✅ 已完成 | 补裁 `tour`(4)+`home`(6) 彩模；6 插件全零耗 `full_ocr=0` 通过（`home` 0.45s/`gifts` 18.08s/`tour` `roi_ocr=6`/`story` 25.10s/`shop` 7.92s/`train` 因子保护+殿堂`filter` 30.58s）；615/615 全绿 | 无 |
+| **M12-5** | 治本级全仓 10 路审计 + 去私锁收口 + 4 条 L1 静态铁闸永久锁死 + 新版上线 | ~1500 | ✅ 已实机上线 | 拆清真红线 vs 不可兜底页；拔除 `engine` 特例膏药；危险带 OCR 零隐式授权；全 9 插件+`recovery` 统一 `Navigator.probe_unknown`（含 `forbid_boxes`）；4 条 L1 铁闸零豁免启用 + OCR 棘轮 `66→61`；修清场额度/账本备份/急停持久化/统计降级/总览告警卡/技能一次结账/选人稳帧等全量 P0/P1；**686/686 全绿**；`MaaUra.exe` 8765 在线 | 无 |
 
 ## 二、可插拔业务功能进度（M5 起逐个迁活）
 

@@ -88,31 +88,41 @@ class HygieneGateTests(unittest.TestCase):
             demo.write_text(call * 3 + 'ref = ctx.engine.ocr_roi_text\n# engine.ocr_roi()', encoding='utf-8')
             self.assertEqual(count_plugin_ocr_calls(root), {'demo': 3})
             self.assertEqual(check_workspace(root), [])
-            gifts = tasks / 'daily_gifts'
-            gifts.mkdir()
-            (gifts / 'runner.py').write_text('engine.ocr_roi_text(frame)', encoding='utf-8')
-            self.assertEqual(check_workspace(root), [])
-            (gifts / 'extra.py').write_text('engine.fullscreen_ocr_fallback()', encoding='utf-8')
-            self.assertEqual(count_plugin_ocr_calls(root), {'demo': 3, 'daily_gifts': 2})
-            violation, = check_workspace(root)
-            self.assertEqual((violation.rule, violation.path), ('OCR_CALL_RATCHET', 'src/maaura/tasks/daily_gifts'))
+
+    def test_registered_plugin_ocr_limits(self) -> None:
+        limits = {
+            'daily_gifts': 0, 'monthly_shop': 1, 'home': 2, 'daily_race': 3,
+            'arena': 8, 'legend_race': 27, 'nationwide_tour': 1, 'story': 5, 'train': 14,
+        }
+        for plugin, limit in limits.items():
+            with self.subTest(plugin=plugin), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = f'src/maaura/tasks/{plugin}'
+                folder = root / path
+                folder.mkdir(parents=True)
+                (folder / 'runner.py').write_text('engine.ocr_roi_text(frame)\n' * limit, encoding='utf-8')
+                self.assertEqual(check_workspace(root), [])
+                (folder / 'extra.py').write_text('engine.fullscreen_ocr_fallback()', encoding='utf-8')
+                self.assertEqual(count_plugin_ocr_calls(root), {plugin: limit + 1})
+                violation, = check_workspace(root)
+                self.assertEqual((violation.rule, violation.path), ('OCR_CALL_RATCHET', path))
 
     def test_blocks_private_redline_fabrication(self) -> None:
         self._check_plugin_gate(
-            'NO_PRIVATE_REDLINE_FABRICATION', ('alpha', 'arena', 'daily_race', 'home'), 'story',
+            'NO_PRIVATE_REDLINE_FABRICATION',
             ('raise RedlineViolationError(RedlineVerdict(...))', 'redline.RedlineVerdict()',
              'from maaura.vision.redline import RedlineVerdict as Verdict'),
         )
 
     def test_blocks_direct_fallback_in_plugin(self) -> None:
         self._check_plugin_gate(
-            'NO_DIRECT_FALLBACK_IN_PLUGIN', ('alpha', 'home'), 'arena',
+            'NO_DIRECT_FALLBACK_IN_PLUGIN',
             ('from maaura.vision.fallback import classify_unknown_screen',
              'classify_unknown_screen(frame)', 'fallback.classify_unknown_screen(frame)'),
         )
 
-    def _check_plugin_gate(self, rule, plugins, legacy, samples) -> None:
-        for plugin in (*plugins, legacy):
+    def _check_plugin_gate(self, rule, samples) -> None:
+        for plugin in (*plugin_ids(), 'alpha'):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 runner = root / 'src/maaura/tasks' / plugin / 'runner.py'
@@ -120,8 +130,9 @@ class HygieneGateTests(unittest.TestCase):
                 for code in samples:
                     with self.subTest(plugin=plugin, code=code):
                         runner.write_text(code, encoding='utf-8')
-                        violations = check_workspace(root, strict_plugins=plugin == legacy)
+                        violations = check_workspace(root)
                         self.assertEqual([v.rule for v in violations], [rule])
+                        self.assertEqual(check_workspace(root, strict_plugins=True), violations)
                 runner.write_text('navigator.probe_unknown(frame)', encoding='utf-8')
                 self.assertEqual(check_workspace(root, strict_plugins=True), [])
 

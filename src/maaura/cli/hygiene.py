@@ -37,24 +37,17 @@ MAX_FILES_PER_PLUGIN = 8
 DEFAULT_NEW_PLUGIN_OCR_BUDGET = 3
 PLUGIN_OCR_BUDGET: dict[str, int] = {
     "arena": 8,
-    "daily_gifts": 1,
-    "daily_race": 4,
-    "home": 3,
+    "daily_gifts": 0,
+    "daily_race": 3,
+    "home": 2,
     "legend_race": 27,
-    "monthly_shop": 3,
+    "monthly_shop": 1,
     "nationwide_tour": 1,
     "story": 5,
     "train": 14,
 }
 _OCR_METHODS = {"ocr_roi", "ocr_roi_text", "fullscreen_ocr_fallback"}
 
-# 两类迁移进度不同，阶段 3 接入 Navigator.probe_unknown 后分别清空。
-_LEGACY_PRIVATE_REDLINE_PLUGINS: frozenset[str] = frozenset({
-    "daily_gifts", "legend_race", "monthly_shop", "nationwide_tour", "story", "train",
-})
-_LEGACY_DIRECT_FALLBACK_PLUGINS: frozenset[str] = frozenset({
-    "arena", "daily_gifts", "daily_race", "legend_race", "monthly_shop", "nationwide_tour", "story", "train",
-})
 _ENGINE_BUSINESS_TERMS = (
     "continue_" + "career", "继续" + "培育", "繼續" + "培育",
     "再次" + "参赛", "再次" + "參賽", "巡演" + "完成",
@@ -179,17 +172,15 @@ def _uses_symbol(node: ast.AST, module: str, name: str) -> bool:
     return False
 
 
-def _check_plugin(tree: ast.AST, rel: str, plugin: str, strict: bool) -> list[Violation]:
-    redline = strict or plugin not in _LEGACY_PRIVATE_REDLINE_PLUGINS
-    fallback = strict or plugin not in _LEGACY_DIRECT_FALLBACK_PLUGINS
+def _check_plugin(tree: ast.AST, rel: str) -> list[Violation]:
     violations = []
     for node in ast.walk(tree):
-        if redline and _uses_symbol(node, "maaura.vision.redline", "RedlineVerdict"):
+        if _uses_symbol(node, "maaura.vision.redline", "RedlineVerdict"):
             violations.append(Violation(
                 "NO_PRIVATE_REDLINE_FABRICATION", rel, node.lineno,
                 "插件禁止自行构造红线判定，请使用 Navigator.probe_unknown",
             ))
-        if fallback and _uses_symbol(node, "maaura.vision.fallback", "classify_unknown_screen"):
+        if _uses_symbol(node, "maaura.vision.fallback", "classify_unknown_screen"):
             violations.append(Violation(
                 "NO_DIRECT_FALLBACK_IN_PLUGIN", rel, node.lineno,
                 "插件禁止直接兜底，请使用 Navigator.ui_loop 或 Navigator.probe_unknown",
@@ -198,6 +189,7 @@ def _check_plugin(tree: ast.AST, rel: str, plugin: str, strict: bool) -> list[Vi
 
 
 def check_workspace(root: Path = ROOT, *, strict_plugins: bool = False) -> list[Violation]:
+    """所有插件均强制检查，strict_plugins 仅为兼容旧调用保留。"""
     violations: list[Violation] = []
     src_dir = root / "src" / "maaura"
     tests_dir = root / "tests"
@@ -286,7 +278,7 @@ def check_workspace(root: Path = ROOT, *, strict_plugins: bool = False) -> list[
             violations.extend(_check_engine(tree, rel))
         if plugin is not None:
             ocr_counts[plugin] += _ocr_count(tree)
-            violations.extend(_check_plugin(tree, rel, plugin, strict_plugins))
+            violations.extend(_check_plugin(tree, rel))
 
         # 2a. 禁止 sys.path.insert/append 与裸 except:
         for node in ast.walk(tree):
