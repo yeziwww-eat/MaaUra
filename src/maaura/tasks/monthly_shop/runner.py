@@ -6,8 +6,13 @@ from maaura.core.text_norm import normalize_for_match as norm, parse_int
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.monthly_shop import MonthlyShopPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.matcher import color_ratio_in_roi, frame_diff_score
-from maaura.vision.redline import check_spend_guard
+from maaura.vision.fallback import classify_unknown_screen
+from maaura.vision.matcher import color_ratio_in_roi, frame_diff_score, is_black_frame
+from maaura.vision.redline import (
+    DANGER_Y_MIN, RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard,
+)
+
+_TRADE = ('兑换', '交换', '购买', '消耗', '消费', '消費', '价格', '價格', '单价', '單價', '支付', '花费', '扣款')
 
 
 class _Stop(Exception):
@@ -16,16 +21,21 @@ class _Stop(Exception):
 
 
 class _Shop:
-    def __init__(self, ctx, cfg, key, now):
+    def __init__(self, ctx, cfg, key, now, strict):
         self.ctx, self.engine = ctx, ctx.engine
         self.cfg, self.key = cfg, key
         self.currency, self.entry = s.SHOPS[self.key]
         self.committed = False
+        self.strict = strict
+        self.retry = None
         self.now = now
         self.data = dict(month=game_month_key(self.now), shop=self.key, available=[])
 
     def read(self, roi):
-        items = self.engine.ocr_roi(self.frame, roi, only_rec=True)
+        try:
+            items = self.engine.ocr_roi(self.frame, roi, only_rec=True)
+        except (RuntimeError, OSError) as exc:
+            raise _Stop(f'商店读数中断：{exc}') from exc
         return items[0].text if len(items) == 1 and items[0].score >= .90 else ''
 
     def number(self, roi):
@@ -38,28 +48,95 @@ class _Shop:
             raise _Stop(hit.screen_id, Status.BLOCKED_REDLINE)
         return hit
 
-    def wait(self, ready, specs=(), *, pre_commit=None):
-        deadline = time.monotonic() + 5
+    def fallback(self):
+        if is_black_frame(self.frame):
+            return True
+        # 通用清障允许 OK；先排除残留的交易窗和仅有价格提示的改版弹窗。
+        items = self.engine.fullscreen_ocr_fallback(self.frame, reason='monthly_shop_trade_guard')
+        text = norm(''.join(i.text for i in items))
+        verdict = check_spend_guard(text)
+        if verdict.blocked:
+            raise RedlineViolationError(verdict)
+        if any(w in text for w in _TRADE):
+            raise _Stop('浏览中发现交易信息，禁止清障', Status.BLOCKED_REDLINE if '消耗' in text else Status.NEEDS_REVIEW)
+        d = classify_unknown_screen(self.frame, engine=self.engine, redline_specs=COMMON_REDLINE_SPECS,
+                                    runtime_root=self.ctx.runtime_root)
+        if d.action == 'abort_redline':
+            raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (d.reason,), d.reason))
+        if d.action == 'service_notice':
+            statuses = {'common.maintenance': Status.MAINTENANCE, 'common.app_update': Status.APP_UPDATE_REQUIRED}
+            raise _Stop(d.reason, statuses.get(d.service_kind, Status.RECOVERABLE))
+        if d.action != 'tap_dismiss' or not d.target_pos:
+            return d.action == 'wait'
+        x, y = d.target_pos
+        label = norm(d.matched_label)
+        if not label or any(w in label for w in (*_TRADE, '决定', '決定', '确认', '確認', '交換')):
+            raise _Stop('疑似交易按钮，禁止清障')
+        if not (0 <= x < self.frame.shape[1] and 400 <= y < DANGER_Y_MIN):
+            return False
+        self.tap((x, y, 0, 0), 'fallback.' + label)
+        self.ctx.log(f'商店清障：{label} 样本={d.sample_path}')
+        return True
+
+    def wait(self, ready, specs=(), *, browse=False):
+        started = since = time.monotonic()
+        deadline, misses = started + 5, 0
+        safe = browse and not self.strict
+        retry, self.retry = self.retry if safe else None, None
         while time.monotonic() < deadline:
             self.ctx.check_cancelled()
-            self.frame = self.engine.capture(tag='monthly_shop')
+            try:
+                self.frame = self.engine.capture(tag='monthly_shop')
+            except (RuntimeError, OSError) as exc:
+                raise _Stop(f'商店截图中断：{exc}', Status.RECOVERABLE if safe else Status.NEEDS_REVIEW) from exc
             hit = self.match(specs)
+            if browse:
+                heading = norm(self.read(s.HEADING))
+                if check_spend_guard(heading).blocked:
+                    raise _Stop('商店红线弹窗', Status.BLOCKED_REDLINE)
+                if self.strict and heading == '确认兑换':
+                    time.sleep(.12)
+                    continue
+                if any(word in heading for word in _TRADE):
+                    raise _Stop('意外交易弹窗')
             if (not specs or hit) and (result := ready()):
                 return result
+            now = time.monotonic()
+            if retry and (roi := retry[0]()):
+                misses = 0
+                if now - started >= 3:
+                    self.tap(roi, retry[1])
+                    retry = None
+            elif safe:
+                if not misses:
+                    since = now
+                misses += 1
+                if self.ctx.navigator.should_trigger_l3(misses, now - since):
+                    misses = 0
+                    if self.fallback():
+                        deadline = min(started + 15, time.monotonic() + 5)
             time.sleep(.12)
-        if not self.committed and pre_commit is not False:
+        if safe:
             raise _Stop('未核实预期商店页面，可自愈重入', Status.RECOVERABLE)
         raise _Stop('未核实预期商店页面，禁止重试扣款')
 
     def tap(self, roi, page):
         self.ctx.check_cancelled()
         x,y,w,h = roi
-        self.engine.tap(x+w//2, y+h//2, asserted_screen=page, allow_danger_band=page == COMMON_HOME.screen_id)
+        try:
+            self.engine.tap(x+w//2, y+h//2, asserted_screen=page, allow_danger_band=page == COMMON_HOME.screen_id)
+        except RedlineViolationError:
+            raise
+        except (RuntimeError, OSError) as exc:
+            raise _Stop(f'商店点击中断：{exc}') from exc
         self.ctx.navigator.record_step()
 
     def back(self):
         self.ctx.check_cancelled()
-        self.engine.press_key(4)
+        try:
+            self.engine.press_key(4)
+        except (RuntimeError, OSError) as exc:
+            raise _Stop(f'商店返回中断：{exc}') from exc
         self.ctx.navigator.record_step()
 
     def leave(self):
@@ -69,23 +146,32 @@ class _Shop:
                 raise _Stop('兑换后余额不符')
         self.back()
 
+    def home_icon(self):
+        if icon := self.match((s.SHOP_HOME_ENTRY,)):
+            return icon.matched_roi
+
+    def navigate(self, locate, page, specs=()):
+        roi = self.wait(locate, specs, browse=True)
+        self.tap(roi, page)
+        self.retry = (lambda: (not specs or self.match(specs)) and locate()), page
+
     def enter(self):
         if self.key == self.cfg['shops'][0]:
-            icon = self.wait(lambda: self.match((s.SHOP_HOME_ENTRY,)), (COMMON_HOME,))
-            self.tap(icon.matched_roi, COMMON_HOME.screen_id)
+            self.navigate(self.home_icon, COMMON_HOME.screen_id, (COMMON_HOME,))
         hoof = self.key.endswith('_hoof')
         entry, label = ((135,670,150,55), '蹄鐵兌換') if hoof else (self.entry, self.currency+'兌換')
-        self.wait(lambda: self.read(s.HEADER) == '商店' and norm(self.read(entry)) == norm(label))
-        self.tap(entry, 'monthly_shop.categories')
+        self.navigate(lambda: self.read(s.HEADER) == '商店' and norm(self.read(entry)) == norm(label) and entry,
+                      'monthly_shop.categories')
         if hoof:
-            self.wait(lambda: self.read(s.HEADER) == '商店' and self.read(self.entry) == self.currency)
-            self.tap(self.entry, 'monthly_shop.tabs')
+            self.navigate(lambda: self.read(s.HEADER) == '商店' and self.read(self.entry) == self.currency and self.entry,
+                          'monthly_shop.tabs')
 
     def listing(self, previous=None):
         specs = () if self.key == 'friend_pt' else (s.SPECS[self.key],)
         self.wait(lambda: (specs or s.friend_icon(self.frame)) and self.read(s.HEADER) == '商店'
-                  and norm(self.read(s.HEADING)) != '确认兑换'
-                  and (previous is None or frame_diff_score(previous, self.frame, roi=s.LIST) > .03), specs)
+                  and (previous is None or norm(self.read(s.HEADING)) != '确认兑换')
+                  and (previous is None or frame_diff_score(previous, self.frame, roi=s.LIST) > .03), specs,
+                  browse=previous is None)
         balance = self.number(s.BALANCE)
         if balance is None:
             raise _Stop('顶栏余额不明')
@@ -93,6 +179,7 @@ class _Shop:
         return balance
 
     def preview(self, name, price, button):
+        self.strict = True
         self.tap(button, 'monthly_shop.' + self.key)
         self.wait(lambda: norm(self.read(s.HEADING)) == '确认兑换')
         cost, title = self.read(s.COST), self.read(s.TITLE)
@@ -183,19 +270,23 @@ def _run_shops(ctx, cfg):
         return TaskResult(Status.SKIPPED, '商店或白名单为空', next_game_month_reset(now))
     reports = {}
     payload = dict(shops=reports)
+    strict = False
     for key in shops:
-        shop = _Shop(ctx, cfg, key, now)
+        shop = _Shop(ctx, cfg, key, now, strict)
         reports[key] = shop.data
         try:
             result = shop.run()
+            strict = shop.strict
             if len(shops) == 1:
                 return result
             shop.data['reason'] = result.reason
             if key != shops[-1]:
                 shop.leave()
+        except RedlineViolationError as exc:
+            return TaskResult(Status.BLOCKED_REDLINE, str(exc), payload=shop.data if len(shops) == 1 else payload)
         except _Stop as stop:
             status = stop.status
-            if status == Status.RECOVERABLE and any('purchased' in d for d in reports.values()):
+            if status == Status.RECOVERABLE and shop.strict:
                 status = Status.NEEDS_REVIEW
             return TaskResult(status, stop.reason, payload=shop.data if len(shops) == 1 else payload)
     if all('cleared' in d for d in reports.values()):
@@ -210,6 +301,11 @@ def _run_shops(ctx, cfg):
 def run_monthly_shop(ctx):
     started = ctx.navigator.reset_perf()
     result = _run_shops(ctx, MonthlyShopPlugin().validate_settings(ctx.settings))
+    if result.status in (Status.RECOVERABLE, Status.NEEDS_REVIEW, Status.BLOCKED_REDLINE):
+        try:
+            ctx.engine.dump_failure_frames(result.status.value, runtime_root=ctx.runtime_root)
+        except OSError as exc:
+            ctx.log(f'商店现场转储失败：{exc}')
     perf = ctx.navigator.snapshot_perf(started)
     ctx.log(perf.format_line('monthly_shop'))
     return replace(result, perf=perf)

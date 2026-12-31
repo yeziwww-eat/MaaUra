@@ -2,7 +2,7 @@ from maaura.tasks._base import ScreenAnchor, ScreenSpec
 
 
 def _spec(name, template, roi):
-    return ScreenSpec(f'daily_gifts.{name}', (ScreenAnchor(f'daily_gifts/{template}.png', roi),))
+    return ScreenSpec(f'daily_gifts.{name}', (ScreenAnchor(f'daily_gifts/{template}.png', roi, offset=(6, 6)),))
 
 
 # 实机右栏上方是任务，下方才是礼物；反置会导致两张模板均落在搜索区外。

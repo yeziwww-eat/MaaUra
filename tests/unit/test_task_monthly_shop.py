@@ -1,5 +1,7 @@
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 import numpy as np
@@ -10,13 +12,15 @@ from maaura.tasks.monthly_shop import MonthlyShopPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem
 
 
 class MonthlyShopTest(unittest.TestCase):
     def setUp(self):
         self.plugin = MonthlyShopPlugin()
         self.engine = e = Mock(perf=PerfCounter())
-        self.ctx = TaskContext(self.plugin.id, self.plugin.default_settings(), e, Navigator(e), None)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.ctx = TaskContext(self.plugin.id, self.plugin.default_settings(), e, Navigator(e), None, self.root)
         self.ctx.settings.update(shop='clover', whitelist='彩虹結晶片', enabled=True, dry_run=True)
         self.row = {s.HEADER:'商店', s.BALANCE:'300', (556,516,110,60):'兌換', (260,537,120,38):'200'}
         self.dialog = {s.HEADING:'確認兌換', s.TITLE:'彩虹結晶片', s.BEFORE:'300', s.AFTER:'100', s.QTY:'1',
@@ -44,6 +48,72 @@ class MonthlyShopTest(unittest.TestCase):
         result = self.plugin.run(self.ctx)
         self.assertEqual((result.status, result.reason), (S.RECOVERABLE, '未核实预期商店页面，可自愈重入'))
         self.engine.tap.assert_not_called()
+        self.engine.dump_failure_frames.assert_called_once()
+
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_home_retry_once(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
+        self.pages[1:3] = [{}, {}]
+        self.assertEqual(self.plugin.run(self.ctx).status, S.RECOVERABLE)
+        self.assertEqual(self.engine.tap.call_count, 2)
+        self.assertEqual(self.engine.tap.call_args_list[0], self.engine.tap.call_args_list[1])
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+
+    @patch('maaura.tasks.monthly_shop.runner.classify_unknown_screen')
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_second_shop_after_preview_is_strict(self, timer, fallback):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
+        settings = dict(enabled=True, dry_run=True, shops=['clover', 'gold_hoof'], whitelist_items=['彩虹結晶片'])
+        self.engine.press_key.side_effect = lambda key: self.pages.__setitem__(4, {})
+        result = self.plugin.run(replace(self.ctx, settings=settings))
+        self.assertEqual(result.status, S.NEEDS_REVIEW)
+        fallback.assert_not_called()
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_entry_popup(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
+        self.pages.insert(1, {})
+        self.engine.capture.return_value[100:500] = 180
+        match = self.engine.match.side_effect
+        self.engine.match.side_effect = lambda *a, **kw: None if self.engine.tap.call_count == 1 else match(*a, **kw)
+        self.engine.fullscreen_ocr_fallback.return_value = [OcrItem('新活動公告', .99, (150, 400, 200, 35)),
+                                                           OcrItem('關閉', .99, (300, 870, 120, 40))]
+        result = self.plugin.run(self.ctx)
+        self.assertEqual((result.status, result.payload['after']), (S.SKIPPED, 100))
+        self.assertEqual(self.engine.tap.call_args_list[1].args, (360, 890))
+        self.assertTrue(list((self.root / 'tmp/fallback_hits').glob('*.png')))
+
+    @patch('maaura.tasks.monthly_shop.runner.classify_unknown_screen')
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_unexpected_trade_before_entry(self, timer, fallback):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
+        self.engine.capture.return_value[100:1100] = 180
+        self.engine.match.side_effect = None
+        self.engine.match.return_value = None
+        for text, status in [('消耗寶石', S.BLOCKED_REDLINE), ('價格100', S.NEEDS_REVIEW), ('確認兌換', S.NEEDS_REVIEW)]:
+            self.engine.fullscreen_ocr_fallback.return_value = [OcrItem(text, .99, (220, 500, 160, 50))]
+            self.assertEqual(self.plugin.run(self.ctx).status, status)
+        fallback.assert_not_called()
+        self.engine.tap.assert_not_called()
+
+    @patch('maaura.tasks.monthly_shop.runner.classify_unknown_screen')
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_transaction_lock(self, timer, fallback):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .6
+        self.ctx.settings['dry_run'] = False
+        for key, value, status in [(s.HEADING, '异常', S.NEEDS_REVIEW), (s.BEFORE, '290', S.NEEDS_REVIEW),
+                                   (s.QTY, '2', S.NEEDS_REVIEW), (s.COST, '消耗寶石', S.BLOCKED_REDLINE),
+                                   (s.AFTER, '100', S.NEEDS_REVIEW)]:
+            self.engine.tap.reset_mock()
+            with self.subTest(key=key), patch.dict(self.dialog, {key:value}):
+                self.assertEqual(self.plugin.run(self.ctx).status, status)
+        self.engine.tap.reset_mock()
+        self.engine.capture.side_effect = [self.engine.capture.return_value]*4 + [ConnectionError('断连')]
+        self.assertEqual(self.plugin.run(self.ctx).status, S.NEEDS_REVIEW)
+        self.assertEqual(self.engine.tap.call_args.args, (517, 919))
+        fallback.assert_not_called()
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
 
     @patch('maaura.tasks.monthly_shop.runner.time')
     def test_receipt_timeout(self, timer):

@@ -1,5 +1,9 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
+
+import numpy as np
 
 from maaura.core.clock import now_local
 from maaura.runtime.context import TaskContext
@@ -11,6 +15,7 @@ from maaura.tasks.daily_gifts.screens import (
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import MatchResult
 from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem
 
 
 GIFTS = [COMMON_HOME, GIFT_ICON, GIFT_CLAIM_ALL, GIFT_RESULT_CLOSE, GIFT_CLOSE, COMMON_HOME]
@@ -21,15 +26,18 @@ class DailyGiftsTests(TestCase):
     def setUp(self):
         self.plugin = DailyGiftsPlugin()
         self.settings = self.plugin.default_settings()
+        self.root = Path(self.enterContext(TemporaryDirectory()))
 
-    def play(self, frames):
+    def play(self, frames, popup=None):
         engine = self.engine = Mock()
         engine.perf.configure_mock(captures=0, template_hits=0, roi_ocr_calls=0, fullscreen_ocr_calls=0)
-        engine.capture.side_effect = frames
+        images = [np.full((1280, 720, 3), c, np.uint8) for c in (90, 190)]
+        engine.capture.side_effect = lambda **kw: images[engine.capture.call_count % 2]
         delays = []
         nav = Navigator(engine, sleep_fn=delays.append, monotonic_fn=lambda: sum(delays))
 
         def match(frame, candidates, *, redline_specs):
+            frame = frames[engine.capture.call_count - 1]
             targets = (*redline_specs, *candidates)
             self.assertEqual(targets[:3], COMMON_REDLINE_SPECS)
             engine.perf.captures += 1
@@ -38,13 +46,39 @@ class DailyGiftsTests(TestCase):
                 return MatchResult(frame.screen_id, 1, frame.anchors[0].roi, 1, frame.is_redline)
 
         engine.match.side_effect = match
-        ctx = TaskContext(self.plugin.id, self.settings, engine, nav, Mock())
-        with patch('time.sleep', side_effect=delays.append):
+        if popup:
+            def ocr(frame, *, reason):
+                engine.perf.fullscreen_ocr_calls += 1
+                return [OcrItem(popup, .99, (200, 450, 100, 30)), OcrItem('關閉', .99, (310, 840, 100, 40))]
+            engine.fullscreen_ocr_fallback.side_effect = ocr
+        ctx = TaskContext(self.plugin.id, self.settings, engine, nav, Mock(), runtime_root=self.root)
+        with patch('time.sleep', side_effect=delays.append), patch('time.monotonic', side_effect=lambda: sum(delays)):
             result = self.plugin.run(ctx)
         self.assertLess(max(delays, default=0), 1)
-        engine.fullscreen_ocr_fallback.assert_not_called()
+        if not popup:
+            engine.fullscreen_ocr_fallback.assert_not_called()
         self.assertEqual(engine.capture.call_count, len(frames))
         return result
+
+    def test_new_popup(self):
+        self.settings.update(claim_missions=False)
+        result = self.play(GIFTS[:3] + [None]*12 + GIFTS[3:], '新活動公告')
+        self.assertEqual((result.status, result.perf.fullscreen_ocr_calls), (TaskStatus.SUCCESS, 1))
+        self.assertEqual(self.engine.tap.call_args_list[2].args, (360, 860))
+        self.assertTrue(list((self.root / 'tmp/fallback_hits').glob('*.png')))
+
+    def test_spend_popup(self):
+        for text in ('消耗寶石', '使用金幣', '轉蛋', '恢復藥水', '消費100'):
+            with self.subTest(text=text):
+                result = self.play([COMMON_HOME] + [None]*11, text)
+                self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
+                self.engine.tap.assert_not_called()
+
+    def test_swallowed_entry_timeout(self):
+        result = self.play([COMMON_HOME] + [GIFT_ICON]*54)
+        self.assertEqual(result.status, TaskStatus.RECOVERABLE)
+        self.assertEqual(self.engine.tap.call_count, 2)
+        self.engine.dump_failure_frames.assert_called_once()
 
     def test_home_icon_search_contains_live_bounds(self):
         for spec, bounds in ((GIFT_ICON, (626, 892, 36, 42)), (MISSION_ICON, (629, 802, 38, 43)),

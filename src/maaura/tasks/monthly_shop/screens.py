@@ -3,7 +3,7 @@ from maaura.tasks._base import ScreenAnchor, ScreenSpec
 from maaura.vision.matcher import color_ratio_in_roi, match_template_zncc, to_gray_f32
 
 SHOP_HOME_ENTRY = ScreenSpec('monthly_shop.home_entry', (
-    ScreenAnchor('monthly_shop/home_shop_icon.png', (214, 1060, 68, 62)),))
+    ScreenAnchor('monthly_shop/home_shop_icon.png', (214, 1060, 68, 62), offset=(6, 6)),))
 HEADER, BALANCE = (5, 4, 90, 50), (525, 9, 147, 34)
 LIST = (140, 460, 415, 560)
 HEADING, TITLE = (280, 305, 165, 50), (210, 496, 300, 40)
@@ -17,7 +17,8 @@ SHOPS = {'friend_pt': ('好友Pt', (130, 520, 170, 65)), 'clover': ('四葉草',
 
 def _currency(key):
     roi = (487, 9, 43, 33) if key == 'clover' else (485, 10, 31, 30)
-    return ScreenSpec('monthly_shop.' + key, (ScreenAnchor(f'monthly_shop/{key.split("_")[0]}_icon.png', roi),))
+    anchor = ScreenAnchor(f'monthly_shop/{key.split("_")[0]}_icon.png', roi, offset=(6, 6))
+    return ScreenSpec('monthly_shop.' + key, (anchor,))
 
 SPECS = {key: _currency(key) for key in SHOPS if key != 'friend_pt'}
 SHOP_CLOVER, SHOP_RAINBOW_HOOF, SHOP_GOLD_HOOF, SHOP_SILVER_HOOF = SPECS.values()
