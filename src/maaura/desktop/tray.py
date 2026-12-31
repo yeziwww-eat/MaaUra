@@ -42,6 +42,7 @@ _bind('DestroyIcon', w.BOOL, w.HICON)
 _bind('SetForegroundWindow', w.BOOL, w.HWND)
 _bind('PostMessageW', w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 _bind('DispatchMessageW', c.c_ssize_t, c.POINTER(w.MSG))
+_bind('RegisterWindowMessageW', w.UINT, w.LPCWSTR)
 
 
 class TrayController:
@@ -100,6 +101,10 @@ class TrayController:
             Thread(target=self.dispatch_menu_action, args=(items[choice - 1]['id'],), daemon=True).start()
 
     def _proc(self, hwnd, msg, wp, lp):
+        if msg == self._taskbar_created:
+            if self._data is not None and not self._stopping.is_set():
+                _notify(0, c.byref(self._data))
+            return 0
         if msg == _STOP:
             _user.EndMenu()
             _user.PostQuitMessage(0)
@@ -114,8 +119,11 @@ class TrayController:
 
     def _loop(self):
         proc = _PROC(self._proc)
-        icon = data = None
+        icon = self._data = None
         try:
+            self._taskbar_created = _user.RegisterWindowMessageW('TaskbarCreated')
+            if not self._taskbar_created:
+                raise c.WinError(c.get_last_error())
             self._hwnd = _user.CreateWindowExW(0, 'STATIC', 'MaaUra', 0, 0, 0, 0, 0,
                                                 None, None, None, None)
             if not self._hwnd:
@@ -126,8 +134,8 @@ class TrayController:
             icon = _user.LoadImageW(None, str(self.icon_path), 1, 0, 0, 0x50)
             if not icon:
                 raise c.WinError(c.get_last_error())
-            data = _IconData(c.sizeof(_IconData), self._hwnd, 1, 7, _CALLBACK, icon, 'MaaUra')
-            if not _notify(0, c.byref(data)):
+            self._data = _IconData(c.sizeof(_IconData), self._hwnd, 1, 7, _CALLBACK, icon, 'MaaUra')
+            if not _notify(0, c.byref(self._data)):
                 raise OSError('无法添加系统托盘图标')
             self._ready.set()
             msg = w.MSG()
@@ -137,8 +145,9 @@ class TrayController:
         except OSError as exc:
             self._error = exc
         finally:
-            if data:
-                _notify(2, c.byref(data))
+            if self._data is not None:
+                _notify(2, c.byref(self._data))
+                self._data = None
             if self._hwnd:
                 _user.DestroyWindow(self._hwnd)
                 self._hwnd = None

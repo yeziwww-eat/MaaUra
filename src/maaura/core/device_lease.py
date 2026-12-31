@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from maaura.core import paths
 from maaura.core.clock import now_local
@@ -19,7 +20,22 @@ class LeaseInfo:
     acquired_at: str
     task_id: str | None = None
 
-def is_pid_alive(pid: int) -> bool:
+def _pid_reused(kernel, handle, acquired_at: str) -> bool:
+    from ctypes.wintypes import BOOL, FILETIME, HANDLE, LPFILETIME
+    try:
+        acquired = datetime.fromisoformat(acquired_at).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return False
+    kernel.GetProcessTimes.argtypes = (HANDLE, LPFILETIME, LPFILETIME, LPFILETIME, LPFILETIME)
+    kernel.GetProcessTimes.restype = BOOL
+    created, exited, system, user = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+    if not kernel.GetProcessTimes(handle, created, exited, system, user):
+        return False
+    # FILETIME 从 1601 年起按 100 纳秒计数；容忍两秒时钟偏差，避免误收活锁。
+    ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+    return ticks / 10_000_000 - 11_644_473_600 > acquired + 2
+
+def is_pid_alive(pid: int, *, acquired_at: str | None = None) -> bool:
     if type(pid) is not int or not 0 < pid <= 0xffffffff:
         return False
     if os.name != 'nt':
@@ -40,7 +56,9 @@ def is_pid_alive(pid: int) -> bool:
         return ctypes.get_last_error() == 5
     try:
         code = DWORD()
-        return not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value == 259
+        if kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:
+            return False
+        return acquired_at is None or not _pid_reused(kernel, handle, acquired_at)
     finally:
         kernel.CloseHandle(handle)
 
@@ -84,7 +102,7 @@ def _guard(path):
 
 class DeviceLease:
     def __init__(self, owner: str, *, lock_path: Path | None = None, runtime_root: str | Path | None = None,
-                 task_id: str | None = None, pid_alive_fn: Callable[[int], bool] = is_pid_alive):
+                 task_id: str | None = None, pid_alive_fn: Callable[[int], bool] | None = None):
         _check('owner', owner)
         if task_id is not None:
             _check('task_id', task_id)
@@ -112,7 +130,8 @@ class DeviceLease:
                     old = None
                     with suppress(ValueError):
                         old = read_lease_info(self.path)
-                if old and self.alive(old.pid):
+                if old and (self.alive(old.pid) if self.alive is not None else
+                            is_pid_alive(old.pid, acquired_at=old.acquired_at)):
                     raise DeviceLeaseError(f'设备占用：{old}')
                 self.path.unlink(missing_ok=True)
             try:
@@ -128,13 +147,22 @@ class DeviceLease:
             return info
 
     def release(self) -> None:
-        try:
-            if self.info and self.info.pid == os.getpid() and read_lease_info(self.path) == self.info:
-                self.path.unlink(missing_ok=True)
-        except ValueError:
+        if self.info is None:
             return
-        finally:
+        for attempt in range(5):
+            try:
+                if self.info.pid == os.getpid() and read_lease_info(self.path) == self.info:
+                    self.path.unlink(missing_ok=True)
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.03)
+                continue
+            except ValueError:
+                # 损坏的记录不再匹配原租约，留给下次加锁时复核，避免掩盖业务异常。
+                pass
             self.info = None
+            return
 
     def __enter__(self) -> LeaseInfo:
         return self.acquire()

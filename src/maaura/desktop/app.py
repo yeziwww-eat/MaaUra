@@ -55,8 +55,7 @@ class DesktopApp:
         if self._closed:
             return
         enabled = not self.api.store.load().enabled
-        # WebApi.update 已在 control 锁内同步启停 runner，不能重复启停覆盖并发操作。
-        self.api.update(None, {'enabled': enabled})
+        self.api.update_scheduler({'enabled': enabled})
 
     def show_window(self):
         if self.window is None or self._closed:
@@ -140,8 +139,8 @@ class DesktopApp:
             return
         with ExitStack() as cleanup:
             cleanup.callback(self._finished.set)
-            cleanup.callback(self._finish_backend)
             cleanup.callback(self.guard.close)
+            cleanup.callback(self._finish_backend)
             if self.tray is not None:
                 self.tray.stop()
 

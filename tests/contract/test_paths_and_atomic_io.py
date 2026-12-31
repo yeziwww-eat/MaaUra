@@ -70,6 +70,18 @@ class StorageContract(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), b"3")
         self.assertCountEqual(self.root.iterdir(), [self.path, self.backup])
 
+    def test_json_write_preserves_last_good_backup(self):
+        self.backup.write_bytes(b'[ 42 ]\r\n')
+        for broken in (b'{', b'\xff'):
+            with self.subTest(broken=broken):
+                self.path.write_bytes(broken)
+                write_json_atomic(self.path, [3])
+                self.assertEqual(self.backup.read_bytes(), b'[ 42 ]\r\n')
+                self.assertEqual(read_json_with_backup(self.path), ([3], False))
+        self.path.write_bytes(b'\xff')
+        write_text_atomic(self.path, 'text')
+        self.assertEqual(self.backup.read_bytes(), b'\xff')
+
     def test_invalid_input(self):
         with self.assertRaises(IsADirectoryError):
             write_text_atomic(self.root, "x")

@@ -1,10 +1,12 @@
+import ctypes
 import json
 import os
 import socket
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from threading import Event
+from unittest.mock import Mock, call, patch
 
 from PIL import Image
 
@@ -128,6 +130,42 @@ class DesktopContract(unittest.TestCase):
         self.window.destroy.assert_called_once_with()
         self.server.stop.assert_called_once_with()
         self.ask.assert_not_called()
+
+    def test_taskbar_created_restores_icon(self):
+        icon = ensure_app_icon(desktop_icon_path(self.root))
+        tray = TrayController(icon, scheduler_enabled=Mock(), on_toggle_scheduler=Mock(),
+                              on_show=Mock(), on_exit_immediately=Mock())
+        restored = Event()
+        adds = []
+
+        def notify(action, pointer):
+            if action == 0:
+                data = pointer._obj
+                adds.append((data.hwnd, data.uid, data.icon, data.message, data.tip))
+                if len(adds) == 2:
+                    restored.set()
+            return True
+
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        message = user.RegisterWindowMessageW('TaskbarCreated')
+        self.assertNotEqual(message, 0)
+        with patch('maaura.desktop.tray._notify', side_effect=notify):
+            tray.start()
+            try:
+                self.assertEqual(len(adds), 1)
+                self.assertTrue(user.PostMessageW(ctypes.c_void_p(adds[0][0]), message, 0, 0))
+                self.assertTrue(restored.wait(timeout=2))
+                self.assertEqual(adds, [adds[0], adds[0]])
+            finally:
+                tray.stop()
+
+    def test_shutdown_order(self):
+        events = Mock()
+        events.attach_mock(self.server.stop, 'stop_server')
+        events.attach_mock(self.engine.close, 'close_engine')
+        events.attach_mock(self.guard.close, 'release_guard')
+        self.app.shutdown()
+        self.assertEqual(events.mock_calls, [call.stop_server(), call.close_engine(), call.release_guard()])
 
     def test_shutdown(self):
         self.guard.acquire(self.app.show_window)

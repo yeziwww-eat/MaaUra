@@ -4,7 +4,7 @@ import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 from maaura.core import device_config as cfg, paths
 from maaura.core.device_lease import DeviceLease, DeviceLeaseError, is_pid_alive, read_lease_info
 
@@ -61,6 +61,31 @@ class DeviceContract(unittest.TestCase):
         second.release()
         second.release()
         self.assertIsNone(read_lease_info(runtime_root=self.root))
+
+    def test_release_retries_and_retains_identity_on_failure(self):
+        lease = DeviceLease('owner', runtime_root=self.root)
+        info = lease.acquire()
+        with patch.object(Path, 'unlink', side_effect=PermissionError) as blocked:
+            with self.assertRaises(PermissionError):
+                lease.release()
+            self.assertEqual(blocked.call_count, 5)
+        self.assertIs(lease.info, info)
+        self.assertEqual(read_lease_info(lease.path), info)
+        with patch.object(Path, 'unlink', wraps=lease.path.unlink, side_effect=[PermissionError(), DEFAULT]) as retry:
+            lease.release()
+            self.assertEqual(retry.call_count, 2)
+        self.assertFalse(lease.path.exists())
+        self.assertIsNone(lease.info)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows 进程创建时间')
+    def test_reused_pid_reclaims_stale_lock(self):
+        path = self.root / 'lock'
+        old = dict(owner='old', pid=os.getpid(), acquired_at='2000-01-01T00:00:00+00:00')
+        path.write_text(json.dumps(old), encoding='utf-8')
+        with DeviceLease('new', lock_path=path) as info:
+            self.assertEqual(read_lease_info(path), info)
+            with self.assertRaises(DeviceLeaseError):
+                DeviceLease('other', lock_path=path).acquire()
 
     def test_corrupt(self):
         path = self.root / 'lock'
