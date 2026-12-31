@@ -3,6 +3,7 @@ import time
 from dataclasses import dataclass, replace
 
 from maaura.core.text_norm import normalize_for_match
+from maaura.tasks.legend_race import screens as s
 from maaura.tasks.legend_race.plugin import CHARACTERS
 from maaura.tasks.legend_race.screens import (
     RESUME_BTN_ROI, RESUME_TITLE_ROI, hub_match as _hub_match,
@@ -259,11 +260,8 @@ def _click(ctx, pos, screen):
     ctx.navigator.record_step()
 
 
-def _lineup(ctx, frame, button):
+def _lineup(ctx, frame):
     # 接管后名单的「參賽！」不是花券确认；必须同时看到赛名、己方标记与居中单按钮。
-    x, y, w, h = button.box
-    if not (300 <= x < x+w <= 420 and 1140 <= y < y+h <= 1200):
-        return None
     title = ctx.engine.ocr_roi_text(frame, (210, 65, 370, 48), only_rec=True) or ''
     marker = ctx.engine.ocr_roi_text(frame, (300, 818, 250, 50), only_rec=True) or ''
     _guard(ctx, title + marker)
@@ -308,29 +306,24 @@ def _paddock(ctx, frame, playback):
     if 'paddock' in playback:
         if frame[1145:1200, 230:490, 1].mean() < 185:
             return False
-        buttons = ctx.engine.ocr_roi(frame, (180, 1090, 540, 155), only_rec=False)
-        _guard(ctx, ' '.join(i.text for i in buttons))
-        if len(buttons) != 1 or buttons[0].text != '參賽！' or not buttons[0].score >= .95:
+        if not _hub_match(ctx, frame, s.PAID_LINEUP):
             return False
-        pos = _locate(buttons, (300, 1140, 120, 60), ('參賽！',))
         title = ctx.engine.ocr_roi_text(frame, (210, 65, 370, 48), only_rec=True)
-        badge = ctx.engine.ocr_roi_text(frame, (40, 77, 46, 25), only_rec=True)
-        _guard(ctx, (title or '') + (badge or ''))
-        if not title or _label(title) != _label(playback['paddock']) or badge != 'EX':
+        _guard(ctx, title or '')
+        if not title or _label(title) != _label(playback['paddock']):
             return False
-        _click(ctx, pos, 'legend_race.paid_lineup')
+        _click(ctx, (355, 1170), s.PAID_LINEUP.screen_id)
         playback['paid_lineup'] = True
         return True
     blue, green, red = frame[1145:1200, 380:550, :3].mean(axis=(0, 1))
     if not (green > 185 and green - blue > 100 and green - red > 30):
         return False
-    anchors = (((380, 1148, 170, 55), '前往競賽'), ((175, 1148, 155, 55), '觀看結果'),
-               ((32, 1150, 90, 50), '返回'), ((170, 20, 380, 50), r'[\u4e00-\u9fff（）() ]{2,30}HARD'))
-    for roi, pattern in anchors:
-        items = ctx.engine.ocr_roi(frame, roi, only_rec=True)
-        _guard(ctx, ' '.join(i.text for i in items))
-        if len(items) != 1 or not items[0].score >= .95 or not re.fullmatch(pattern, items[0].text):
-            return False
+    if not _hub_match(ctx, frame, s.PADDOCK):
+        return False
+    items = ctx.engine.ocr_roi(frame, (170, 20, 380, 50), only_rec=True)
+    _guard(ctx, ' '.join(i.text for i in items))
+    if len(items) != 1 or not items[0].score >= .95 or not re.fullmatch(r'[\u4e00-\u9fff（）() ]{2,30}HARD', items[0].text):
+        return False
     if 'pre_lineup' in playback and _label(items[0].text) != _label(playback['pre_lineup']):
         raise _Skip('展示页赛事与出赛名单不一致')
     _click(ctx, (464, 1174), 'legend_race.paddock')
@@ -339,60 +332,60 @@ def _paddock(ctx, frame, playback):
 
 
 def _settlement(ctx, frame, stage, playback):
-    def read(roi):
-        text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True) or ''
-        _guard(ctx, text)
-        return ''.join(text.split())
-
-    if stage == 'race' and read((230, 820, 260, 50)) == '新的獎盃已置於獎盃室':
-        if read((260, 610, 270, 45)).startswith('傳奇競賽VS') and read((300, 890, 120, 55)) == '關閉':
+    if stage == 'race' and _hub_match(ctx, frame, s.TROPHY):
+        race = ctx.engine.ocr_roi_text(frame, (260, 610, 270, 45), only_rec=True) or ''
+        _guard(ctx, race)
+        if ''.join(race.split()).startswith('傳奇競賽VS'):
             _click(ctx, (360, 918), 'legend_race.trophy')
             return 'trophy'
     elif stage in ('race', 'trophy', 'summary'):
-        title = read((135, 25, 510, 36))
-        won = title.startswith('恭喜獲勝')
-        if not won and not _LOSS.search(title):
+        buttons = _hub_match(ctx, frame, s.SUMMARY_BUTTONS, s.LOSS_CONTINUE)
+        if not buttons:
             if stage == 'summary':
                 return None
             if 'item_confirmed' in playback or 'resumed_race' in playback:
                 if stage == 'race' and _paddock(ctx, frame, playback):
                     return stage
-                stage = _return_from_opponent(ctx, read, stage, playback)
+                stage = _return_from_opponent(ctx, frame, stage, playback)
             return stage
-        # 下沿的背景字会被识别成第三个按钮，且拉低「繼續」的置信度。
-        buttons = ctx.engine.ocr_roi(frame, (80, 1140, 560, 70), only_rec=False)
-        _guard(ctx, ' '.join(i.text for i in buttons))
-        texts = [i.text for i in buttons if i.score >= .9]
-        if len(texts) == len(buttons) and (texts == ['名次表', '繼續'] or (not won and texts == ['繼續'])):
-            pos = _locate(buttons, (400, 1140, 230, 80), ('繼續',))
-            if stage == 'summary':
-                return MatchResult('legend_race.summary', 1, (400, 1140, 230, 80), 1, False)
-            stage = 'victory' if won else 'defeat'
-            playback['outcome'] = 'WIN' if won else title
-            _click(ctx, pos, 'legend_race.' + stage)
-            return stage
-    elif stage == 'defeat' or (stage == 'victory' and read((28, 513, 78, 26)) == '勝利報酬'):
-        if read((28, 321, 78, 26)).endswith('報酬') and read((300, 1150, 120, 55)) == '繼續':
+        dual = buttons.screen_id == s.SUMMARY_BUTTONS.screen_id
+        won = dual and _hub_match(ctx, frame, s.VICTORY)
+        if not won:
+            title = ctx.engine.ocr_roi_text(frame, (135, 25, 510, 36), only_rec=True) or ''
+            _guard(ctx, title)
+            if not _LOSS.search(''.join(title.split())):
+                return None if stage == 'summary' else stage
+            if not dual:
+                # 单钮败北版没有名次表原图，不能将未知左钮当成空白放行。
+                other = ctx.engine.ocr_roi(frame, (80, 1140, 290, 70), only_rec=False)
+                _guard(ctx, ' '.join(i.text for i in other))
+                if other:
+                    return None if stage == 'summary' else stage
+        if stage == 'summary':
+            return MatchResult('legend_race.summary', 1, (400, 1140, 230, 80), 1, False)
+        stage = 'victory' if won else 'defeat'
+        playback['outcome'] = 'WIN' if won else title
+        _click(ctx, (515, 1177), 'legend_race.' + stage)
+        return stage
+    elif stage in ('defeat', 'victory'):
+        if _hub_match(ctx, frame, s.WIN_REWARD if stage == 'victory' else s.REWARD):
             _click(ctx, (360, 1178), 'legend_race.reward')
             return 'reward'
     if stage in ('reward', 'defeat', 'victory'):
-        return _return_from_opponent(ctx, read, stage, playback)
+        return _return_from_opponent(ctx, frame, stage, playback)
     return None if stage == 'summary' else stage
 
 
-def _return_from_opponent(ctx, read, stage, playback):
-    if read((15, 10, 145, 36)) == '每日傳奇競賽':
-        if read((40, 1060, 74, 40)) == '返回':
-            # 直接返回时没有胜负证据，交给赛果判定提示复核。
-            playback.setdefault('outcome', None)
-            _click(ctx, (75, 1078), 'legend_race.opponent')
-            return 'returning'
-    elif stage == 'reward' and 'sale_cancelled' not in playback and read((240, 387, 240, 52)) == '限時特賣開放':
-        if read((140, 809, 125, 50)) == '取消' and read((410, 805, 215, 55)) == '前往限時特賣':
-            _click(ctx, (200, 834), 'legend_race.sale_cancel')
-            playback['sale_cancelled'] = True
-            # 取消特卖后仍停在原奖励页，须重新核验奖励与继续按钮。
-            return 'victory' if playback['outcome'] == 'WIN' else 'defeat'
+def _return_from_opponent(ctx, frame, stage, playback):
+    if _hub_match(ctx, frame, s.OPPONENT_BACK):
+        playback.setdefault('outcome', None)
+        _click(ctx, (75, 1078), 'legend_race.opponent')
+        return 'returning'
+    if stage == 'reward' and 'sale_cancelled' not in playback and _hub_match(ctx, frame, s.SALE):
+        _click(ctx, (200, 834), s.SALE.screen_id)
+        playback['sale_cancelled'] = True
+        # 取消特卖后仍停在原奖励页，须重新核验奖励与继续按钮。
+        return 'victory' if playback['outcome'] == 'WIN' else 'defeat'
     return stage
 
 
@@ -401,9 +394,7 @@ def _opponent(ctx, frame):
     card = frame[640:740, 45:245, :3]
     if not card.size or ((card[:, :, 2] > 180) & (card[:, :, 1] < 155)).mean() < .45:
         return None
-    title = ctx.engine.ocr_roi_text(frame, (12, 10, 150, 40), only_rec=True) or ''
-    _guard(ctx, title)
-    if title != '每日傳奇競賽':
+    if not _hub_match(ctx, frame, s.OPPONENT_TITLE):
         return None
     roi = (30, 610, 660, 148)
     text = ctx.engine.ocr_roi_text(frame, roi, only_rec=False) or ''
@@ -418,6 +409,12 @@ def _opponent(ctx, frame):
 
 
 def _playback(ctx, frame, playback, last):
+    if 'lineup' not in playback and _hub_match(ctx, frame, s.PAID_LINEUP):
+        if title := _lineup(ctx, frame):
+            playback.update(lineup=True, resumed_race=title)
+            _click(ctx, (360, 1170), 'legend_race.resumed_lineup')
+            return 'race', last
+        return None, last
     # 限于演出底部，避免把尚未消失的存档「繼續」再次点击。
     roi = (180, 1090, 540, 155)
     items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
@@ -425,12 +422,7 @@ def _playback(ctx, frame, playback, last):
     labels = tuple(map(_label, ('觀看結果', '观看结果', '快進', '快进', '继续')))
     if len(items) == 1 and items[0].score >= .9:
         label = _label(items[0].text)
-        if items[0].text == '參賽！' and 'lineup' not in playback:
-            if title := _lineup(ctx, frame, items[0]):
-                playback.update(lineup=True, resumed_race=title)
-                _click(ctx, (360, 1170), 'legend_race.resumed_lineup')
-                return 'race', last
-        elif label in labels and label != last and 'pre_lineup' not in playback:
+        if label in labels and label != last and 'pre_lineup' not in playback:
             _click(ctx, _locate(items, roi, labels), 'legend_race.playback')
             last = label
     return None, last

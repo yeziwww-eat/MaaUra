@@ -13,7 +13,7 @@ from maaura.runtime.ledger import ResourceLedger
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.arena import ArenaPlugin, screens as arena
 from maaura.vision.engine import PerfCounter
-from maaura.vision.matcher import TemplateMatcher, to_gray_f32
+from maaura.vision.matcher import MatchResult, TemplateMatcher, to_gray_f32
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
@@ -45,6 +45,8 @@ class ArenaTests(TestCase):
         def capture(*, tag):
             self.engine.perf.captures += 1
             self.current = next(screens)
+            if isinstance(self.current, np.ndarray):
+                return self.current
             frame = np.zeros((1280, 720, 3), dtype=np.uint8)
             if self.current == 'transition':
                 frame.fill(236)
@@ -65,6 +67,16 @@ class ArenaTests(TestCase):
 
         def match(frame, expected, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+            if isinstance(self.current, np.ndarray):
+                return matcher.match_candidates(frame, expected, redline_specs=redline_specs)
+            if expected == (arena.ARENA_CARD,):
+                if self.current == 'arena.race':
+                    return MatchResult('arena.card', 1, (128, 902, 166, 40), 1, False)
+                return None
+            if expected == (arena.SUMMARY_CONTINUE,):
+                return arena.SUMMARY_CONTINUE if self.current == 'arena.summary' else None
+            if self.current == 'title_only':
+                return arena.ARENA_RACE if arena.ARENA_RACE in expected else None
             if self.current in ('loading', 'reward_glitter', 'popup', 'transition'):
                 return None
             sid = 'arena.win_detail' if self.current in ('early', 'dual') else self.current
@@ -72,6 +84,7 @@ class ArenaTests(TestCase):
                 return None
             return next(p for p in (*redline_specs, *expected) if p.screen_id == sid)
 
+        matcher = TemplateMatcher()
         self.engine.match.side_effect = match
         result = self.plugin.run(self.ctx)
         self.taps = [call.args for call in self.engine.tap.call_args_list]
@@ -191,7 +204,7 @@ class ArenaTests(TestCase):
             blocked = word in ('回復RP', '寶石')
             result = self.delayed(START[:2] + ['popup'] * 7, [popup] * (1 if blocked else 2))
             self.assertEqual(result.status, Status.BLOCKED_REDLINE if blocked else Status.RECOVERABLE)
-            self.assertEqual(self.taps, [(545, 1215), (150, 380)])
+            self.assertEqual(self.taps, [(545, 1215), (211, 852)])
 
     def test_promotion_two_buttons_never_tapped(self):
         popup = [OcrItem('CLASS 晉級', .99, (150, 200, 220, 40)),
@@ -199,7 +212,7 @@ class ArenaTests(TestCase):
                  OcrItem('確認', .99, (100, 800, 120, 40)), OcrItem('繼續', .99, (310, 1160, 100, 40))]
         result = self.delayed(START[:2] + ['popup'] * 7, [popup]*2)
         self.assertEqual(result.status, Status.RECOVERABLE)
-        self.assertEqual(self.taps, [(545, 1215), (150, 380)])
+        self.assertEqual(self.taps, [(545, 1215), (211, 852)])
 
     def test_retry_entrance_once(self):
         card = [OcrItem('降級區間內', .98, (153, 792, 140, 36)), OcrItem('隊伍競技場', .99, (134, 905, 154, 34))]
@@ -271,7 +284,7 @@ class ArenaTests(TestCase):
     def test_count(self):
         result = self.play(START + ROUND, opponent_slot=2)
         self.assertEqual((result.status, result.spent_rp, result.perf.fullscreen_ocr_calls), (Status.SUCCESS, 1, 0))
-        self.assertEqual(self.taps, [(545, 1215), (150, 380), (360, 843), (135, 670), (357, 1085),
+        self.assertEqual(self.taps, [(545, 1215), (211, 852), (360, 843), (135, 670), (357, 1085),
                                     (505, 905), (360, 1180), (360, 640), (359, 1173), (360, 1179),
                                     (573, 1179), (79, 1163)])
 
@@ -390,10 +403,40 @@ class ArenaTests(TestCase):
         self.assertIn((505, 905), self.taps)
 
     def test_race_title_precedes_card(self):
-        self.engine.ocr_roi.side_effect = [[], self.engine.ocr_roi.return_value]
-        result = self.play(START[:2] + START[1:] + ROUND[:3], dry_run=True)
+        result = self.play([START[0], 'title_only'] + START[1:] + ROUND[:3], dry_run=True)
         self.assertEqual(result.status, Status.SKIPPED)
-        self.assertEqual(self.taps[:2], [(545, 1215), (150, 380)])
+        self.assertEqual(self.taps[:2], [(545, 1215), (211, 852)])
+        self.engine.ocr_roi.assert_not_called()
+
+    def sample(self, path):
+        source = Path('.runtime/tmp') / path
+        if not source.is_file():
+            self.skipTest(f'缺少本地离线帧 {source.name}')
+        with Image.open(source) as image:
+            return np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+
+    def test_story_popup_and_card_without_ocr(self):
+        from maaura.core.clock import now_local
+        self.ctx.ledger.observe_rp(2, now=now_local())
+        popup = self.sample('dumps/20270101_032058_149974_arena_stop/000565.png')
+        card = self.sample('dumps/20270101_032130_660867_home_failed/000626.png')
+        result = self.play([popup, card, 'arena.lobby', *ROUND[:3]], dry_run=True)
+        self.assertEqual(result.status, Status.SKIPPED)
+        self.assertEqual(self.taps[:3], [(360, 1182), (211, 852), (360, 843)])
+        self.engine.ocr_roi.assert_not_called()
+        self.engine.ocr_roi_text.assert_not_called()
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+
+    def test_summary_waits_for_green_then_lose_right(self):
+        summary = self.sample('fallback_hits/1798738160134066300_safe_popup.png')
+        lose = self.sample('dumps/20270101_012929_415697_home_blocked_redline/000122.png')
+        early = summary.copy()
+        early[1070:1155] //= 2
+        result = self.play([early, summary, lose, 'arena.lobby'])
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 0))
+        self.assertEqual(self.taps, [(360, 1110), (520, 1208)])
+        self.engine.ocr_roi.assert_not_called()
+        self.engine.ocr_roi_text.assert_not_called()
 
     @patch('maaura.tasks.arena.runner.time.sleep')
     def test_delayed_result_and_lose_dual(self, sleep):

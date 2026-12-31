@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from maaura.runtime.context import TaskContext
 from maaura.runtime.race_selector import SelectionOutcome, SelectorStatus
 from maaura.tasks._base import TaskPlugin, TaskStatus
-from maaura.tasks.legend_race import LegendRacePlugin
+from maaura.tasks.legend_race import LegendRacePlugin, screens as s
 from maaura.tasks.legend_race.screens import DAILY_CARD, LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB
 from maaura.tasks.legend_race.screens import LEGEND_ENTRY, LEGEND_LIST, LEGEND_RESULT, LEGEND_SELECT
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
@@ -21,6 +21,7 @@ from maaura.vision.ocr import OcrItem
 class LegendRaceTests(unittest.TestCase):
     def setUp(self):
         self.plugin = LegendRacePlugin()
+        self.matcher = TemplateMatcher()
         self.engine = Mock(perf=PerfCounter())
         self.select = self.enterContext(patch('maaura.tasks.legend_race.runner.select_best_runner',
                                              return_value=SelectionOutcome(SelectorStatus.SELECTED, None)))
@@ -36,9 +37,14 @@ class LegendRaceTests(unittest.TestCase):
                                Navigator(self.engine, sleep_fn=lambda _: None), None)
 
     def match(self, frame, candidates, *, redline_specs):
+        if isinstance(frame, np.ndarray) and frame is not self.navigation and frame is not self.watch:
+            return self.matcher.match_candidates(frame, candidates, redline_specs=redline_specs)
         if frame is self.navigation:
             frame = self.current
         self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
+        if candidates[0] in (s.HUB_FINISHED, s.SUMMARY_BUTTONS, s.VICTORY, s.TROPHY, s.PAID_LINEUP,
+                             s.PADDOCK, s.OPPONENT_BACK, s.SALE, s.WIN_REWARD, s.REWARD):
+            return None
         if candidates == (DAILY_CARD,) and frame not in redline_specs:
             self.assertIs(frame, LEGEND_RACE_HUB)
             return self.card
@@ -46,6 +52,19 @@ class LegendRaceTests(unittest.TestCase):
             return None
         self.assertIn(frame, (*redline_specs, *candidates))
         return MatchResult(frame.screen_id, 1, frame.anchors[0].roi, 1, frame.is_redline)
+
+    def visual(self, *specs):
+        frame = self.watch.copy()
+        if s.PADDOCK in specs:
+            frame[1145:1200, 380:550] = (30, 220, 130)
+        if s.PAID_LINEUP in specs:
+            frame[1145:1200, 230:490] = (30, 220, 130)
+        for spec in specs:
+            for anchor in spec.anchors:
+                x, y, w, h = anchor.roi
+                with Image.open(self.matcher.templates_root / anchor.template) as image:
+                    frame[y:y+h, x:x+w] = np.asarray(image.convert('RGB'))[:, :, ::-1]
+        return frame
 
     def play(self, *pages, **settings):
         self.ctx.settings.update(settings)
@@ -112,12 +131,10 @@ class LegendRaceTests(unittest.TestCase):
         roi = (377, 797, 282, 74)
         self.engine.ocr_roi.side_effect = [
             (OcrItem('繼續', .8688, (475, 810, 80, 40)),), (OcrItem('繼續', .9722, roi),),
-            (OcrItem('前往競賽', .96, (380, 1148, 170, 55)),), (OcrItem('觀看結果', .96, (175, 1148, 155, 55)),),
-            (OcrItem('返回', .96, (32, 1150, 90, 50)),), (OcrItem(title, .96, (170, 20, 380, 50)),),
-            (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
-        self.engine.ocr_roi_text.side_effect = ['繼續競賽', title, '', '恭喜獲勝！', '勝利報酬', '參賽報酬',
-                                                '繼續', '0/1', '0/1']
-        result = self.play('resume', 'watch', 'watch', 'watch', LEGEND_CHALLENGE_HUB, enabled=True, dry_run=False)
+            (OcrItem(title, .96, (170, 20, 380, 50)),)]
+        self.engine.ocr_roi_text.side_effect = ['繼續競賽', title, '0/1', '0/1']
+        result = self.play('resume', self.visual(s.PADDOCK), self.visual(s.SUMMARY_BUTTONS, s.VICTORY),
+                           self.visual(s.WIN_REWARD), LEGEND_CHALLENGE_HUB, enabled=True, dry_run=False)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertTrue(result.payload['resumed_win'])
         self.assertNotIn('item_confirmed', result.payload)
@@ -128,15 +145,15 @@ class LegendRaceTests(unittest.TestCase):
 
     def test_resume_lineup(self):
         self.ctx = replace(self.ctx, allow_unverified=True)
-        button = (OcrItem('參賽！', .975, (313, 1152, 85, 36)),)
-        self.engine.ocr_roi.side_effect = [(OcrItem('繼續', .99, (475, 810, 80, 40)),), button, button,
-            (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
+        self.engine.ocr_roi.side_effect = [(OcrItem('繼續', .99, (475, 810, 80, 40)),)]
         title = '東京優駿（日本打比）HARD'
-        self.engine.ocr_roi_text.side_effect = ['繼續競賽', '[', title, '', title, '自主訓練賽馬娘', '', '', '',
-            '新的獎盃已置於獎盃室', '傳奇競賽VS勝利獎券', '關閉', '恭喜獲勝！', '勝利報酬', '梦赛報酬',
-            '繼續', '每日傳奇競賽', '返回', '剩餘 0/1', '0 / 1']
+        self.engine.ocr_roi_text.side_effect = ['繼續競賽', '[', title, '', title, '自主訓練賽馬娘',
+            '傳奇競賽VS勝利獎券', '剩餘 0/1', '0 / 1']
         with patch('maaura.tasks.legend_race.runner.time.sleep'):
-            result = self.play('resume', *(['watch'] * 7), LEGEND_LIST, enabled=True, dry_run=False)
+            result = self.play('resume', self.visual(s.PAID_LINEUP), self.visual(s.PAID_LINEUP), 'watch',
+                               self.visual(s.TROPHY), self.visual(s.SUMMARY_BUTTONS, s.VICTORY),
+                               self.visual(s.WIN_REWARD), self.visual(s.OPPONENT_BACK), LEGEND_LIST,
+                               enabled=True, dry_run=False)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual(result.payload['resumed_race'], title)
         self.assertTrue(result.payload['resumed_win'])
@@ -245,15 +262,17 @@ class LegendRaceTests(unittest.TestCase):
                                        ('日本打比,重砲,目白麥昆', '恭喜獲勝！', 135, '日本打比')]:
             self.engine.tap.reset_mock()
             self.engine.ocr_roi.side_effect = [cards, (OcrItem('日本打比', .99, (91, 952, 92, 32)),),
-                (OcrItem('參賽！', .99, (300, 1020, 120, 40)),),
-                (OcrItem('參賽！', .99, (313, 1152, 85, 36)),),
-                (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
+                (OcrItem('參賽！', .99, (300, 1020, 120, 40)),)]
             win = title.startswith('恭喜')
-            trophy = ['新的獎盃已置於獎盃室', '傳奇競賽VS勝利獎券', '關閉'] if win else ['']
+            summary = self.visual(s.SUMMARY_BUTTONS, s.VICTORY) if win else self.visual(s.SUMMARY_BUTTONS)
+            if title == '第18名':
+                summary = self.visual(s.LOSS_CONTINUE)
+                self.engine.ocr_roi.side_effect = [*self.engine.ocr_roi.side_effect, ()]
             self.engine.ocr_roi_text.side_effect = ['其他文字', '1 / 1', '', '1 / 1', '剩餘 1/1',
-                '剩餘 1/1', '', '東京優駿HARD', '自主訓練賽馬娘', *trophy, title, *(['勝利報酬'] if win else []),
-                '參賽報酬', '繼續', '每日傳奇競賽', '返回']
-            r = self.play(LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT, *(['watch']*(4+win)),
+                '剩餘 1/1', '', '東京優駿HARD', '自主訓練賽馬娘', '傳奇競賽VS勝利獎券' if win else title]
+            r = self.play(LEGEND_LIST, LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT, self.visual(s.PAID_LINEUP),
+                          *([self.visual(s.TROPHY)] if win else []), summary,
+                          self.visual(s.WIN_REWARD if win else s.REWARD), self.visual(s.OPPONENT_BACK),
                           LEGEND_LIST, enabled=True, dry_run=False, failed_skip=failed)
             self.assertEqual(r.status, TaskStatus.SUCCESS)
             self.assertEqual([c.args for c in self.engine.tap.call_args_list], [(x, 892), (360, 1040),
@@ -322,27 +341,24 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(result.perf.steps, 4)
 
     def opponent(self, *tickets):
-        frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+        frame = self.visual(s.OPPONENT_TITLE)
         frame[630:741, 42:248] = (90, 90, 230)
-        self.engine.match.side_effect = lambda f, *a, **kw: None if f is frame else self.match(f, *a, **kw)
         card = 'NEW 日本打比 HARD 主要報酬 EX 東京草地2400m（中距離）逆'
-        reads = [text for ticket in tickets for text in ('每日傳奇競賽', card, ticket)]
+        reads = [text for ticket in tickets for text in (card, ticket)]
         self.engine.ocr_roi_text.side_effect = ['剩餘 1/1', *reads, '剩餘 1/1', '剩餘 1/1', '剩餘 1/1', 'WIN']
         self.ctx = replace(self.ctx, allow_unverified=True)
         return self.play(LEGEND_LIST, *([frame] * len(tickets)), LEGEND_ENTRY, LEGEND_SELECT, LEGEND_SELECT,
                          LEGEND_RESULT, LEGEND_LIST, enabled=True, dry_run=False)
 
     def modal(self, *, entry='', select=('', ''), extra=(), green=True, score=.99):
-        card = np.zeros((1280, 720, 3), np.uint8)
+        card = self.visual(s.OPPONENT_TITLE)
         card[630:741, 42:248] = (90, 90, 230)
         modal = np.zeros_like(card)
         modal[1145:1218, 375:658] = (20, 210, 140) if green else (230, 230, 230)
         def match(frame, *args, **kwargs):
-            if frame is card:
-                return None
             return self.match(LEGEND_ENTRY if frame is modal else frame, *args, **kwargs)
         self.engine.match.side_effect = match
-        self.engine.ocr_roi_text.side_effect = ['剩餘1/1', '每日傳奇競賽', '日本打比 HARD 主要報酬 草地2400m',
+        self.engine.ocr_roi_text.side_effect = ['剩餘1/1', '日本打比 HARD 主要報酬 草地2400m',
                                                 '1/1', entry, *select, 'WIN']
         self.engine.ocr_roi.side_effect = [next(self.engine.ocr_roi.side_effect),
             (OcrItem('取消', .99, (165, 1165, 72, 33)), OcrItem('参赛！', .75, (471, 1165, 83, 33)), *extra),
@@ -481,7 +497,8 @@ class LegendRaceTests(unittest.TestCase):
         calls = self.engine.tap.call_args_list
         self.assertEqual([c.args for c in calls], [(505, 1003), (360, 1173), (513, 910),
                          (464, 1174), (355, 1170), (360, 918), (515, 1177), (360, 1178), (200, 834), (360, 1178)])
-        self.assertEqual(self.engine.ocr_roi.call_args.args[1], (80, 1140, 560, 70))
+        self.assertEqual(self.engine.ocr_roi.call_args.args[1], (170, 20, 380, 50))
+        self.assertNotIn((80, 1140, 560, 70), [c.args[1] for c in self.engine.ocr_roi.call_args_list])
         self.assertEqual(self.engine.ocr_roi_text.call_args.args[1], (575, 830, 55, 30))
         for call, screen in zip(calls[3:5], ('paddock', 'paid_lineup')):
             self.assertEqual(call.kwargs, dict(asserted_screen='legend_race.' + screen, allow_danger_band=True))
@@ -489,13 +506,13 @@ class LegendRaceTests(unittest.TestCase):
     @patch('maaura.tasks.legend_race.runner.time.sleep')
     def test_summary(self, sleep):
         self.ctx = replace(self.ctx, allow_unverified=True)
-        buttons = (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))
-        self.engine.ocr_roi.side_effect = [(), buttons, (), buttons, buttons]
-        self.engine.ocr_roi_text.side_effect = ['', '恭喜獲勝！'] * 3 + ['勝利報酬', '參賽報酬', '繼續',
-                                                '', '限時特賣開放', '取消', '前往限時特賣']
-        self.assertEqual(self.play('watch', enabled=True, dry_run=True).status, TaskStatus.SKIPPED)
+        summary = self.visual(s.SUMMARY_BUTTONS, s.VICTORY)
+        self.assertEqual(self.play(summary, enabled=True, dry_run=True).status, TaskStatus.SKIPPED)
         self.engine.tap.assert_not_called()
-        result = self.play('watch', 'watch', 'watch', COMMON_HOME, enabled=True, dry_run=False)
+        result = self.play(summary, self.visual(s.WIN_REWARD), self.visual(s.SALE), COMMON_HOME,
+                           enabled=True, dry_run=False)
+        self.engine.ocr_roi.assert_not_called()
+        self.engine.ocr_roi_text.assert_not_called()
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list], [(515, 1177), (360, 1178), (200, 834)])
 
@@ -514,7 +531,7 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(taps[0].kwargs, dict(asserted_screen='legend_race.paddock', allow_danger_band=True))
 
     def item_race(self, *, selected=None, missing=None, before='1', row='消耗1', pre=False, paddock=False,
-                  title=None, skip_frames=(), mismatch=False, dim=False):
+                  title=None, skip_frames=(), mismatch=False):
         frame = np.full((1280, 720, 3), 250, np.uint8)
         for x, y in ((186, 830), (396, 912)):
             if missing != x:
@@ -524,16 +541,10 @@ class LegendRaceTests(unittest.TestCase):
         self.ctx = replace(self.ctx, allow_unverified=True)
         self.engine.match.side_effect = lambda f, *a, **kw: None if f is frame else self.match(f, *a, **kw)
         prefix = [] if pre else ['1/1']*3
-        transition = ['', '', '', '', title or '東京優駿（日本打比）HARD', 'EX'] if paddock else []
-        tail = ['', '限時特賣開放', '取消', '前往限時特賣', '勝利報酬', '參賽報酬', '繼續', '0/1'] if paddock else ['每日傳奇競賽', '返回']
-        if paddock:
-            transition += ['', '', '']
-        if dim:
-            transition += ['', '', '']
+        transition = [title or '東京優駿（日本打比）HARD'] if paddock else []
+        tail = ['0/1'] if paddock else []
         self.engine.ocr_roi_text.side_effect = prefix + ['', '選擇道具', '請選擇道具', row,
-            '取消', '參賽！', '消耗1', before, '1', '0', '1', *transition, '', '', '',
-            '新的獎盃已置於獎盃室', '傳奇競賽VS東海帝皇', '關閉', '恭喜獲勝！', '勝利報酬',
-            '參賽報酬', '繼續', *tail]
+            '取消', '參賽！', '消耗1', before, '1', '0', '1', *transition, '傳奇競賽VS東海帝皇', *tail]
         start = (LEGEND_LIST, LEGEND_SELECT, LEGEND_SELECT)
         items = [(OcrItem('東海帝皇', .99, (100, 500, 100, 30)),), (OcrItem('繼續', .99, (320, 1150, 80, 40)),)]
         if pre:
@@ -542,18 +553,15 @@ class LegendRaceTests(unittest.TestCase):
             if title:
                 items[1] = (OcrItem(title, .96, items[1][0].box),)
         if paddock:
-            frame[1145:1200, 380:550] = (50, 214, 154)
-            items.extend((OcrItem(text, .96, roi),) for text, roi in (
-                ('前往競賽', (380, 1148, 170, 55)), ('觀看結果', (175, 1148, 155, 55)),
-                ('返回', (32, 1150, 90, 50))))
             shown = '其他競賽HARD' if mismatch else title or '東京優駿（日本打比)HARD'
             items.append((OcrItem(shown, .979 if title else .96, (170, 20, 380, 50)),))
-            items.append((OcrItem('參賽！', .96, (313, 1152, 85, 36)),))
-        self.engine.ocr_roi.side_effect = [*items,
-            (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
+        self.engine.ocr_roi.side_effect = items
+        entry = [self.visual(s.PADDOCK), self.visual(s.PAID_LINEUP), 'watch'] if paddock else []
+        end = ([self.visual(s.SALE), self.visual(s.WIN_REWARD), LEGEND_CHALLENGE_HUB] if paddock
+               else [self.visual(s.OPPONENT_BACK), LEGEND_LIST])
         with patch('maaura.tasks.legend_race.runner.time.sleep'):
-            return self.play(*start, 'watch', frame, frame, *([frame, frame] if paddock else []),
-                             *skip_frames, *(['watch']*(6 if paddock else 4)), LEGEND_CHALLENGE_HUB if paddock else LEGEND_LIST,
+            return self.play(*start, 'watch', frame, *entry, *skip_frames, 'watch', self.visual(s.TROPHY),
+                              self.visual(s.SUMMARY_BUTTONS, s.VICTORY), self.visual(s.WIN_REWARD), *end,
                              enabled=True, dry_run=False,
                              mode='target_name', target_name='東海帝皇')
 
@@ -591,10 +599,9 @@ class LegendRaceTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.engine.reset_mock()
                 animation[1192:1254, 532:592] = value
-                result = self.item_race(pre=True, paddock=True, skip_frames=[animation]*2 if count else [animation],
-                                        dim=not count)
+                result = self.item_race(pre=True, paddock=True, skip_frames=[animation]*2 if count else [animation])
                 reads = [c for c in self.engine.ocr_roi_text.call_args_list if c.args[0] is animation]
-                self.assertEqual(len(reads), 0 if count else 3)
+                self.assertEqual(len(reads), 0)
                 self.assertEqual((result.status, result.payload['outcome']), (TaskStatus.SUCCESS, 'WIN'))
                 taps = [c for c in self.engine.tap.call_args_list if c.args == (561, 1223)]
                 self.assertEqual(len(taps), count)
@@ -606,10 +613,8 @@ class LegendRaceTests(unittest.TestCase):
     def test_summary_loading_20s(self, clock, sleep):
         self.ctx = replace(self.ctx, allow_unverified=True)
         clock.side_effect = lambda: 20 if self.engine.capture.call_count >= 3 else 0
-        buttons = (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))
-        self.engine.ocr_roi.side_effect = [(), buttons, buttons]
-        self.engine.ocr_roi_text.side_effect = ['', '恭喜獲勝！'] * 2 + ['勝利報酬', '參賽報酬', '繼續', '', '']
-        result = self.play('watch', 'watch', 'watch', COMMON_HOME, enabled=True, dry_run=False)
+        result = self.play(self.visual(s.SUMMARY_BUTTONS, s.VICTORY), self.visual(s.WIN_REWARD),
+                           'watch', COMMON_HOME, enabled=True, dry_run=False)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual([c.args for c in self.engine.tap.call_args_list], [(515, 1177), (360, 1178)])
 

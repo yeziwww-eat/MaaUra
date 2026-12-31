@@ -22,6 +22,12 @@ from maaura.vision.redline import RedlineViolationError
 
 
 def _hub_target(ctx, page):
+    if page.match.screen_id == LEGEND_CHALLENGE_HUB.screen_id:
+        hit = _hub_match(ctx, page.frame, s.HUB_FINISHED, s.HUB_CARD)
+        if hit and hit.screen_id == s.HUB_FINISHED.screen_id:
+            raise _Skip('每日传奇竞赛本日分已结束')
+        if hit:
+            return (508, 1001), LEGEND_LIST
     # 左下卡片文字跨过旧搜索框下缘，不能只截到字的上半部分。
     roi = (40, 245, 640, 865)
     items = _items(ctx, page, roi)
@@ -59,9 +65,8 @@ def _navigate(ctx, targets, retry):
 
     def recover(frame):
         if LEGEND_LIST in targets:
-            hit = _is_resume_dialog(ctx, frame) or _is_pre_lineup(ctx, frame)
-            if not hit and COMMON_HOME in targets:
-                hit = _settlement(ctx, frame, 'summary', None)
+            hit = _settlement(ctx, frame, 'summary', None) if COMMON_HOME in targets else None
+            hit = hit or _is_resume_dialog(ctx, frame) or _is_pre_lineup(ctx, frame)
             if hit:
                 raise _LocalPage(hit, frame)
         # 通用清障不认识右上删除区，必须先过本插件的禁点过滤与连续未命中门槛。

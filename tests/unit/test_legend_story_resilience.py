@@ -39,7 +39,7 @@ class ResilienceTests(unittest.TestCase):
             self.now += step
             self.page = next(queue)
             engine.perf.captures += 1
-            return self.frame
+            return self.page if isinstance(self.page, np.ndarray) else self.frame
 
         def fullscreen(frame, *, reason):
             engine.perf.count_ocr(True)
@@ -48,11 +48,14 @@ class ResilienceTests(unittest.TestCase):
 
         engine.capture.side_effect = capture
         def match(frame, candidates, **kw):
+            if isinstance(self.page, np.ndarray):
+                return matcher.match_candidates(frame, candidates, **kw)
             if self.page in candidates:
                 if self.page == legend.DAILY_CARD:
                     return MatchResult(self.page.screen_id, 1, (122, 1064, 250, 32), 1, False)
                 return self.page
 
+        matcher = TemplateMatcher()
         engine.match.side_effect = match
         engine.fullscreen_ocr_fallback.side_effect = fullscreen
         engine.ocr_roi.side_effect = self.read
@@ -66,6 +69,7 @@ class ResilienceTests(unittest.TestCase):
         ctx = TaskContext(plugin.id, settings, engine, nav, None, runtime_root=self.root,
                           log_sink=self.logs.append, allow_unverified=True)
         result = plugin.run(ctx)
+        self.result = result
         self.taps = [call.args for call in engine.tap.call_args_list]
         self.assertEqual(result.perf.fullscreen_ocr_calls, len(self.scans))
         return result.status
@@ -104,6 +108,31 @@ class ResilienceTests(unittest.TestCase):
                       (458, 829, 24, 34): '1'}
             return labels.get(roi, '')
         return ''
+
+    def test_legend_daily_hub_finished_and_available(self):
+        from datetime import datetime
+        from PIL import Image
+
+        def load(name):
+            path = Path('.runtime/tmp/dumps') / name
+            if not path.is_file():
+                self.skipTest(f'缺少本地离线帧 {path.name}')
+            with Image.open(path) as image:
+                return np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+
+        done = load('20270101_032528_132212_home_failed/001020.png')
+        ready = load('20270101_032306_786111_home_failed/000800.png')
+        with patch('maaura.tasks.legend_race.runner.now_local', return_value=datetime(2027, 1, 1, 12)):
+            self.assertEqual(self.replay(LegendRacePlugin(), [done]), Status.SKIPPED)
+        self.assertEqual(self.result.next_run, datetime(2027, 1, 2, 5))
+        self.assertEqual(self.taps, [])
+        self.engine.ocr_roi.assert_not_called()
+        self.engine.ocr_roi_text.assert_not_called()
+        self.assertEqual(self.scans, [])
+        route = [ready, legend.LEGEND_LIST, legend.LEGEND_ENTRY]
+        self.assertEqual(self.replay(LegendRacePlugin(), route, dry=True), Status.SKIPPED)
+        self.assertEqual(self.taps, [(508, 1001), (110, 515)])
+        self.assertIn('dry_run', self.result.reason)
 
     def test_legend_hubs_use_ui_loop(self):
         route = [COMMON_HOME, legend.LEGEND_RACE_HUB, legend.DAILY_CARD, legend.LEGEND_CHALLENGE_HUB,

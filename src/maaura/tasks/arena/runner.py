@@ -6,7 +6,7 @@ from maaura.core.clock import RP_MAX, RP_RECOVERY_SECONDS, next_game_day_reset, 
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.arena import screens as s
 from maaura.tasks.arena.plugin import ArenaPlugin
-from maaura.vision.common_screens import COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, race_skip_bright
+from maaura.vision.common_screens import COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS, race_skip_bright
 from maaura.vision.matcher import is_black_frame
 from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
 
@@ -78,11 +78,10 @@ def _tap(ctx, sid, pos):
 
 
 def _settlement(ctx, page, frame, expected):
-    if page == s.ARENA_SUMMARY:
-        items = ctx.engine.ocr_roi(frame, (210, 1060, 300, 100), only_rec=False)
-        _guard(''.join(i.text for i in items))
-        if len(items) != 1 or items[0].score < .9 or items[0].text != '繼續':
-            return None
+    if page == s.ARENA_SUMMARY and not _match(ctx, frame, (s.SUMMARY_CONTINUE,)):
+        return None
+    if page == s.ARENA_DONE_SINGLE and s.detail_buttons(frame)[1]:
+        return s.ARENA_DONE
     if page != s.ARENA_WIN_DETAIL:
         return page
     # 明细图标早于按钮出现，且報酬关闭后的 LOSE 双钮页保留同一图标。
@@ -179,12 +178,7 @@ def _navigate(ctx, expected, retry_select_pos):
             retried = True
             if entering:
                 # 入口会滑动，只用同帧标题和唯一入口定位，绝不沿用旧坐标。
-                items = ctx.engine.ocr_roi(frame, (10, 232, 700, 800), only_rec=False)
-                _guard(''.join(i.text for i in items))
-                points = _card_points(items)
-                if len(points) == 1 and not any(i.text.strip().upper() in OPERATIONS for i in items):
-                    return points[0]
-                return None
+                return _card_point(ctx, frame)
             return point
 
     def recover(frame):
@@ -266,6 +260,14 @@ def _wait_stage(ctx, expected, skips):
                 return ready, frame, False
             time.sleep(interval)
             continue
+        if not strict and popups < popup_limit and _match(ctx, frame, tuple(p for p, _ in COMMON_SAFE_POPUPS)):
+            outcome = ctx.navigator.probe_unknown(
+                frame, asserted_prefix='arena', redline_specs=COMMON_REDLINE_SPECS,
+                cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
+            if outcome.action == 'dismissed':
+                popups += 1
+                started, misses = time.monotonic(), 0
+                continue
         elapsed = time.monotonic() - started
         if not misses:
             unknown_since = elapsed
@@ -300,11 +302,10 @@ def _wait_stage(ctx, expected, skips):
     raise TimeoutError('无法确认竞技场后继屏')
 
 
-def _card_points(items):
-    # 新赛季标签靠近卡片下边缘，向上偏移至卡面中心。
-    return [(x+w//2, y+h//2 - (70 if 900 <= y+h//2 <= 950 else 0))
-            for i in items for x, y, w, h in [i.box] if i.score >= .9
-            and i.text in ('隊伍競技場', '队伍竞技场') and 10 <= x+w//2 < 710 and 232 <= y+h//2 < 1032]
+def _card_point(ctx, frame):
+    if hit := _match(ctx, frame, (s.ARENA_CARD,)):
+        x, y, w, h = hit.matched_roi
+        return x + w//2, y + h//2 - 70
 
 
 def _entrance(ctx, frame):
@@ -312,13 +313,8 @@ def _entrance(ctx, frame):
     for attempt in range(2):
         if attempt:
             _, frame, _ = _wait(ctx, (s.ARENA_RACE,))
-        items = ctx.engine.ocr_roi(frame, (10, 232, 700, 800), only_rec=False)
-        _guard(''.join(i.text for i in items))
-        points = _card_points(items)
-        if len(points) == 1:
-            return points[0]
-        if points:
-            break
+        if point := _card_point(ctx, frame):
+            return point
     raise TimeoutError('未唯一定位隊伍競技場入口')
 
 

@@ -4,7 +4,8 @@ from maaura.vision.common_screens import COMMON_HOME
 
 def _screen(name, image, roi, threshold=0.90, alternate=None):
     def anchor(stem):
-        tolerance = {'result_btn': 20, 'entry_race2': 30, 'reward': 45, 'done': 45, 'race_end': 45}.get(stem)
+        tolerance = {'result_btn': 20, 'entry_race2': 30, 'reward': 45, 'done': 45,
+                     'done2': 45, 'done_lose': 45, 'race_end': 45}.get(stem)
         return ScreenAnchor(f'arena/arena_{stem}.png', roi, threshold, offset=(6, 6), color_tolerance=tolerance)
     return ScreenSpec('arena.' + name, (anchor(image),), (anchor(alternate),) if alternate else ())
 
@@ -27,7 +28,17 @@ def detail_buttons(frame):
     return single, dual
 
 
-ARENA_RACE = _screen('race', 'race_title', (5, 158, 200, 74))
+def _color(name, roi):
+    return ScreenAnchor(f'arena/{name}.png', roi, .92, offset=(6, 6), color_tolerance=28)
+
+
+ARENA_RACE = ScreenSpec('arena.race', (_color('race_heading', (50, 165, 82, 42)),),
+                        _screen('race', 'race_title', (5, 158, 200, 74)).anchors)
+ARENA_CARD = ScreenSpec('arena.card', (_color('race_arena_card', (128, 902, 166, 40)),))
+SUMMARY_CONTINUE = ScreenSpec('arena.summary_continue', (_color('summary_continue_btn', (306, 1090, 108, 43)),))
+ARENA_DONE_LOSE = ScreenSpec('arena.done_lose', (
+    _color('lose_banner', (255, 355, 195, 56)), _color('lose_retry', (123, 1186, 156, 44)),
+    _color('lose_continue', (482, 1186, 76, 44))))
 ARENA_LOBBY = _screen('lobby', 'lobby_logo', (110, 312, 520, 100))
 ARENA_SELECT = _screen('select', 'select_title', (258, 184, 220, 62), 0.85)
 ARENA_ENTRY = _screen('entry', 'entry_race2', (10, 752, 220, 62))
@@ -44,7 +55,7 @@ ARENA_SUMMARY = _screen('summary', 'race_end', (130, 10, 460, 115))
 
 OPPONENTS = {1: (135, 370), 2: (135, 670), 3: (135, 980)}
 START = (ARENA_LOBBY, ARENA_RACE, COMMON_HOME)
-DONE = (ARENA_DONE, ARENA_DONE_SINGLE)
+DONE = (ARENA_DONE_LOSE, ARENA_DONE, ARENA_DONE_SINGLE)
 ROUTE = {
     COMMON_HOME: ((545, 1215), (ARENA_RACE,)),  # 右侧紧邻轉蛋，禁止右移。
     ARENA_RACE: (None, (ARENA_LOBBY,)),
@@ -53,12 +64,13 @@ ROUTE = {
     ARENA_SELECT: (None, (ARENA_ENTRY,)),
     ARENA_ENTRY: ((357, 1085), (ARENA_ITEM_SELECT,)),
     ARENA_ITEM_SELECT: ((505, 905), (ARENA_RESULT,)),
-    ARENA_RESULT: ((360, 1180), (ARENA_SUMMARY, ARENA_WIN, ARENA_WIN_DETAIL, ARENA_REWARD, *DONE)),
-    ARENA_WIN: ((360, 640), (ARENA_SUMMARY, ARENA_WIN_DETAIL, ARENA_REWARD, *DONE)),
-    ARENA_SUMMARY: ((360, 1110), (ARENA_WIN_DETAIL, ARENA_REWARD, *DONE)),
+    ARENA_RESULT: ((360, 1180), (ARENA_SUMMARY, ARENA_WIN, *DONE, ARENA_WIN_DETAIL, ARENA_REWARD)),
+    ARENA_WIN: ((360, 640), (ARENA_SUMMARY, *DONE, ARENA_WIN_DETAIL, ARENA_REWARD)),
+    ARENA_SUMMARY: ((360, 1110), (*DONE, ARENA_WIN_DETAIL, ARENA_REWARD)),
     ARENA_WIN_DETAIL: ((359, 1173), (ARENA_REWARD, *DONE)),
     ARENA_REWARD: ((360, 1179), (*DONE, ARENA_WIN_DETAIL)),
     ARENA_DONE: ((573, 1179), (ARENA_RACE_END, *START)),  # 左钮再次參賽会重复扣款。
+    ARENA_DONE_LOSE: ((520, 1208), (ARENA_RACE_END, *START)),
     ARENA_DONE_SINGLE: ((360, 1188), (ARENA_RACE_END, *START)),
     ARENA_RACE_END: ((79, 1163), START),
 }
