@@ -1,6 +1,7 @@
 import re
 import time
 from datetime import timedelta
+from threading import Event
 
 from maaura.core.clock import now_local
 from maaura.core.text_norm import normalize_for_match, normalize_text, parse_remaining_seconds
@@ -44,6 +45,7 @@ class Tour:
         self.cfg = NationwideTourPlugin().validate_settings(ctx.settings)
         self.cursor = self.cfg['venue_seq_index']
         self.pending = None
+        self.home_taps = 0
         self.targets = set(self.cfg['venues'])
 
     def read(self, roi, *, detect=False):
@@ -59,15 +61,67 @@ class Tour:
             return line
         return ''
 
-    def capture(self):
+    def enter_home(self, hit, frame):
         self.ctx.check_cancelled()
-        self.frame = self.engine.capture(tag='nationwide_tour')
-        hit = self.engine.match(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS)
-        if hit and hit.is_redline:
-            raise Stop(hit.screen_id, Status.BLOCKED_REDLINE)
+        if self.home_taps >= 2:
+            return None
+        self.frame = frame
         for roi in s.POPUP:
             self.read(roi)
-        return hit
+        icon = self.engine.match(frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
+        if icon and icon.is_redline:
+            raise Stop(icon.screen_id, Status.BLOCKED_REDLINE)
+        if not icon or icon.screen_id != s.TOUR_HOME_ENTRY.screen_id:
+            raise Stop('未核实主页巡演入口', Status.RECOVERABLE)
+        self.home_taps += 1
+        x, y, w, h = icon.matched_roi
+        return x+w//2, y+h//2
+
+    def capture(self, expected=None, source=None, *, detail=None, timeout=15., interval=4., entry=False):
+        self.ctx.check_cancelled()
+        pages = s.PAGES
+        targets = [pages[expected]] if expected else [s.TOUR_HUB, *s.REWARDS]
+        if detail or source == s.MAP:
+            targets.insert(0, s.TOUR_DETAIL)
+        for page in (source, s.CONFIRM):
+            if page and pages[page] not in targets:
+                targets.append(pages[page])
+        # 通用清障不认识缩时禁区。首个未识别帧交还巡演专属检查，L3 仍须通过 Probe 双门控。
+        missing = Event()
+
+        def inspect_missing(frame):
+            missing.set()
+            return False
+
+        def wait_animation(hit, frame):
+            self.ctx.check_cancelled()
+            if hit.screen_id != s.TOUR_LOADING.screen_id:
+                self.frame = frame
+                for roi in s.POPUP:
+                    self.read(roi)
+
+        handlers = [(s.TOUR_LOADING, wait_animation)]
+        if entry and not self.home_taps:
+            handlers.append((COMMON_HOME, self.enter_home))
+        handlers.extend((spec, wait_animation) for spec in s.INCOMPLETE
+                        if any(spec.anchors[0] in target.anchors for target in targets))
+        out = self.ctx.navigator.ui_loop(targets, handlers, gentle_recover=inspect_missing,
+                                         fallback_after_frames=1, fallback_after_s=0, cancel_event=missing,
+                                         click_interval_s=interval, stuck_timeout_s=max(.01, timeout),
+                                         runtime_root=self.ctx.runtime_root)
+        self.ctx.check_cancelled()
+        if out.status == 'timeout':
+            raise Stop('巡演加载或按钮等待超时', Status.NEEDS_REVIEW if self.committed else Status.RECOVERABLE)
+        self.frame = out.frame
+        hit = out.match
+        self.spec = next((t for t in targets if hit and t.screen_id == hit.screen_id), None)
+        for roi in s.POPUP:
+            self.read(roi)
+        if self.spec == s.TOUR_DETAIL:
+            return s.MAP
+        if self.spec in s.REWARDS:
+            return self.spec.screen_id
+        return next((name for name, spec in pages.items() if spec == self.spec), None)
 
     def fallback(self):
         # 通用词库不认识巡演缩时；异常弹窗先补查巡演专属禁词及遮住标题的确认面板。
@@ -97,13 +151,7 @@ class Tour:
         return True
 
     def retry(self, source, roi):
-        if source == 'home':
-            icon = self.engine.match(self.frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
-            if icon and icon.is_redline:
-                raise Stop(icon.screen_id, Status.BLOCKED_REDLINE)
-            if icon and icon.screen_id == s.TOUR_HOME_ENTRY.screen_id:
-                self.tap(icon.matched_roi)
-        elif source == s.HUB and self.read(roi) == '請選擇巡演':
+        if source == s.HUB:
             slots = self.read_slots()
             if slots and roi in slots[1]:
                 self.tap(roi)
@@ -111,12 +159,12 @@ class Tour:
             light = s.CARD_LIGHTS[s.CARDS.index(roi)]
             if match_color_points(self.frame, (light,)) and self.read(roi).removesuffix('賽場') == self.venue:
                 self.tap(roi)
-        elif source == s.MAP and roi == s.NEXT and self.read(s.DETAIL) == self.venue and self.read(roi) == '繼續':
+        elif source == s.MAP and roi == s.NEXT and self.read(s.DETAIL) == self.venue and self.ready(s.TOUR_DETAIL):
             self.tap(roi)
-        elif (source == s.OPTIONS and self.read(s.OPTION) == self.name and self.read(roi) == '前往選擇賽馬娘'
+        elif (source == s.OPTIONS and self.read(s.OPTION) == self.name and self.ready(s.TOUR_OPTIONS)
               and parse_remaining_seconds(self.read(s.DURATION)) == self.duration):
             self.tap(roi)
-        elif source == s.TEAM and self.read(roi) == '繼續' and self.read(s.TUTORIAL) != '繼續':
+        elif source == s.TEAM and self.ready(s.TOUR_TEAM) and self.read(s.TUTORIAL) != '繼續':
             if self.read(s.SELECTED) == self.read(s.CAPACITY) == self.count:
                 self.tap(roi)
 
@@ -127,21 +175,14 @@ class Tour:
         retry_at = time.monotonic() + click_interval_s
         strict = expected is not None and not retry_roi
         while time.monotonic() < probe.deadline:
-            hit = self.capture()
-            if hit and hit.screen_id == COMMON_HOME.screen_id and not expected:
-                icon = self.engine.match(self.frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
-                if icon and icon.is_redline:
-                    raise Stop(icon.screen_id, Status.BLOCKED_REDLINE)
-                if icon and icon.screen_id == s.TOUR_HOME_ENTRY.screen_id:
-                    self.page, self.entry = 'home', icon.matched_roi
-                    return
-                raise Stop('未核实主页巡演入口', Status.RECOVERABLE)
-            self.page = 'home' if hit and hit.screen_id == COMMON_HOME.screen_id else self.read(s.HEADER)
+            page = self.capture(expected, source, detail=detail, timeout=probe.deadline-time.monotonic(),
+                                interval=click_interval_s, entry=expected is None)
+            self.page = page or self.read(s.HEADER)
             if expected == s.MAP and not self.page:
                 self.page = self.read(s.MAP_HEADER)
             if not expected and (self.page in (s.HUB, s.CONFIRM) or self.reward_action()):
                 return
-            if self.page == expected and (not detail or self.read(s.DETAIL) == detail):
+            if self.page == expected and (not detail or (self.spec != s.TOUR_MAP and self.read(s.DETAIL) == detail)):
                 return
             if self.page == s.CONFIRM and not strict:
                 raise Stop('意外进入巡演确认页')
@@ -150,9 +191,13 @@ class Tour:
                 if retry_roi and time.monotonic() >= retry_at:
                     self.retry(source, retry_roi)
                     retry_roi = None
-            elif not strict:
+            elif not strict and expected != s.CONFIRM:
                 retry_roi = None
                 probe.unknown(self)
+            elif expected == s.CONFIRM and not strict:
+                retry_roi = None
+                if time.monotonic() >= probe.after and '開始巡演' in self.read(s.QUESTION):
+                    raise Stop('疑似巡演确认页，禁止兜底')
             time.sleep(.15)
         reason = f'等待 {expected} 超时，不重放输入' if expected else '缺少巡演目录上下文'
         raise Stop(reason, Status.NEEDS_REVIEW if strict else Status.RECOVERABLE)
@@ -160,9 +205,8 @@ class Tour:
     def tap(self, roi):
         self.ctx.check_cancelled()
         x, y, w, h = roi
-        home = self.page == 'home'
-        self.engine.tap(x+w//2, y+h//2, asserted_screen=COMMON_HOME.screen_id if home else 'nationwide_tour.' + self.page,
-                        allow_danger_band=home or roi in (s.CLOSE, s.RETURN))
+        self.engine.tap(x+w//2, y+h//2, asserted_screen='nationwide_tour.' + self.page,
+                        allow_danger_band=roi in (s.CLOSE, s.RETURN))
         self.ctx.navigator.record_step()
 
     def advance(self, roi, target, detail=None):
@@ -170,6 +214,15 @@ class Tour:
         self.observe(target, detail, retry_roi=roi)
 
     def reward_action(self):
+        if self.spec == s.TOUR_RESULT:
+            return '全國巡演首頁', s.RETURN
+        if self.spec in (s.TOUR_STORY, s.TOUR_STORY_TALL):
+            _, _, close, green, white = s.STORIES[int(self.spec == s.TOUR_STORY_TALL)]
+            if s.story_green(self.frame, green) and match_color_points(self.frame, (white,)):
+                return '故事通知', close
+            raise Stop('故事通知正文或关闭按钮不明')
+        if self.spec:
+            return None
         for title, body, close, green, white in s.STORIES:
             if self.read(title) != '開放賽馬娘故事':
                 continue
@@ -192,10 +245,10 @@ class Tour:
         previous = None
         while time.monotonic() < probe.deadline:
             if not resume:
-                self.capture()
+                self.page = self.capture(timeout=probe.deadline-time.monotonic()) or self.read(s.HEADER)
             resume = False
             action = self.reward_action()
-            header = self.read(s.HEADER)
+            header = self.page
             if header == s.CONFIRM:
                 raise Stop('结算误入巡演确认页')
             if action and action != previous:
@@ -235,14 +288,16 @@ class Tour:
             time.sleep(min(.2, remaining))
             if time.monotonic() >= deadline:
                 raise Stop('槽位或倒计时无法核实', status)
-            self.capture()
-            self.page = self.read(s.HEADER)
+            self.page = self.capture(s.HUB, timeout=deadline-time.monotonic()) or self.read(s.HEADER)
 
     def read_slots(self):
         done, empty, timers = [], [], []
-        for banner, blank, clock in s.SLOTS:
-            complete = self.read(banner).rstrip('!！') == '巡演完成'
-            vacant = self.read(blank) == '請選擇巡演'
+        for i, (banner, blank, clock) in enumerate(s.SLOTS):
+            if self.spec == s.TOUR_HUB:
+                complete, vacant = self.slot_hit(s.DONE[i]), self.slot_hit(s.EMPTY[i])
+            else:
+                complete = self.read(banner).rstrip('!！') == '巡演完成'
+                vacant = self.read(blank) == '請選擇巡演'
             seconds = parse_remaining_seconds(self.read(clock))
             if seconds is None and not vacant and not complete:
                 digits = self.read((480, clock[1]+1, 100, 34))
@@ -273,6 +328,17 @@ class Tour:
         if self.cfg['venue_mode'] == 'specific' and not self.targets and timers and not done:
             raise Stop('指定场地已派发', Status.WAITING, now_local() + timedelta(seconds=min(timers)+30))
         return done, empty
+
+    def slot_hit(self, spec):
+        hit = self.engine.match(self.frame, (spec,), redline_specs=COMMON_REDLINE_SPECS)
+        if hit and hit.is_redline:
+            raise Stop(hit.screen_id, Status.BLOCKED_REDLINE)
+        return hit is not None and hit.screen_id == spec.screen_id
+
+    def ready(self, spec):
+        if self.spec:
+            return self.spec == spec
+        return self.read(s.PICK) == '前往選擇賽馬娘' if spec == s.TOUR_OPTIONS else self.read(s.NEXT) == '繼續'
 
     def choose_venue(self):
         mode = self.cfg['venue_mode']
@@ -335,23 +401,23 @@ class Tour:
         index, card, venue = self.choose_venue()
         self.venue = venue
         self.advance(card, s.MAP, venue)
-        if self.read(s.NEXT) != '繼續':
+        if not self.ready(s.TOUR_DETAIL):
             raise Stop('场地未确认')
         self.advance(s.NEXT, s.OPTIONS)
         self.name = name = self.read(s.OPTION)
         self.duration = duration = parse_remaining_seconds(self.read(s.DURATION))
-        if not name.startswith(f'【{venue}賽場】') or not duration or self.read(s.PICK) != '前往選擇賽馬娘':
+        if not name.startswith(f'【{venue}賽場】') or not duration or not self.ready(s.TOUR_OPTIONS):
             raise Stop('场地、选项或时长不明')
         self.ctx.log(f'{name} duration_s={duration}')
         self.advance(s.PICK, s.TEAM)
         self.count = count = self.read(s.SELECTED)
         if not re.fullmatch('[1-9]', count) or count != self.read(s.CAPACITY):
             raise Stop('人数未满或不清')
-        if self.read(s.TUTORIAL) == '繼續' or self.read(s.NEXT) != '繼續':
+        if self.read(s.TUTORIAL) == '繼續' or not self.ready(s.TOUR_TEAM):
             raise Stop('无法核实选人页继续按钮')
         if self.cfg['member_mode'] == 'lowest_bond':
             self.select_lowest()
-            if self.read(s.NEXT) != '繼續':
+            if not self.ready(s.TOUR_TEAM):
                 raise Stop('无法核实选人页继续按钮')
         self.advance(s.NEXT, s.CONFIRM)
         # 标题比下方确认面板先到，空读时只刷新画面，不重放继续。
@@ -371,8 +437,6 @@ class Tour:
 
     def run(self):
         self.observe()
-        if self.page == 'home':
-            self.advance(self.entry, s.HUB)
         if self.page == s.CONFIRM:
             self.commit_guard()
             raise Stop('确认页缺少所选巡演上下文')

@@ -1,12 +1,15 @@
 from datetime import datetime, timedelta
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+
+import numpy as np
+from PIL import Image
 
 from maaura.runtime.context import TaskContext
 from maaura.tasks._base import RecoveryMode, TaskStatus as S, TaskTier
 from maaura.tasks.nationwide_tour import NationwideTourPlugin as Plugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.matcher import MatchResult
+from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.engine import PerfCounter
 from maaura.vision.fallback import FallbackCategory as Category, FallbackDecision
 from maaura.vision.navigator import Navigator
@@ -30,6 +33,9 @@ class Frame(dict):
 
 
 class TourTests(TestCase):
+    def setUp(self):
+        self.enterContext(patch('maaura.vision.navigator.is_black_frame', return_value=False))
+
     def play(self, *frames, hit=None, icon=None, manual=False, **settings):
         plugin = Plugin()
         engine = Mock(spec=['capture', 'match', 'tap', 'ocr_roi', 'dump_failure_frames'], perf=PerfCounter())
@@ -41,15 +47,19 @@ class TourTests(TestCase):
         cfg = plugin.default_settings() | {'enabled': True} | settings
         ctx = TaskContext(plugin.id, cfg, engine, Navigator(engine), None, allow_unverified=manual)
         result = plugin.run(ctx)
-        if result.status in (S.NEEDS_REVIEW, S.RECOVERABLE, S.BLOCKED_REDLINE):
+        if hit in COMMON_REDLINE_SPECS:
+            self.assertEqual(engine.dump_failure_frames.call_args_list, [
+                call('redline_' + hit.screen_id, runtime_root=ctx.runtime_root),
+                call('tour_stop', runtime_root=ctx.runtime_root)])
+        elif result.status in (S.NEEDS_REVIEW, S.RECOVERABLE, S.BLOCKED_REDLINE):
             engine.dump_failure_frames.assert_called_once_with('tour_stop', runtime_root=ctx.runtime_root)
         else:
             engine.dump_failure_frames.assert_not_called()
         self.assertEqual(len(frames) + int(hit == COMMON_HOME), engine.match.call_count)
         if hit == COMMON_HOME:
             self.assertEqual(engine.match.call_args_list[1].args[1], (s.TOUR_HOME_ENTRY,))
-        for call in engine.match.call_args_list:
-            self.assertEqual(call.kwargs['redline_specs'], COMMON_REDLINE_SPECS)
+        for invocation in engine.match.call_args_list:
+            self.assertEqual(invocation.kwargs['redline_specs'], COMMON_REDLINE_SPECS)
         self.taps = [c.args for c in engine.tap.call_args_list]
         return result
 
@@ -60,19 +70,72 @@ class TourTests(TestCase):
         self.assertEqual(self.play({}, hit=COMMON_HOME).status, S.RECOVERABLE)
         self.assertFalse(self.taps)
 
+    def test_color_templates(self):
+        matcher = TemplateMatcher()
+        files = set()
+        for spec in s.TEMPLATES[1:]:
+            for anchor in spec.anchors:
+                self.assertEqual(anchor.offset, (6, 6))
+                self.assertEqual(anchor.color_tolerance, 38.)
+                files.update((anchor.template, *anchor.alternates))
+            for variant in (0, 1) if spec == s.TOUR_STORY_TALL else (0,):
+                with self.subTest(spec=spec.screen_id, variant=variant):
+                    frame = self.frame_for(matcher, spec, variant)
+                    self.assertGreaterEqual(matcher.match_screen(frame, spec).score, .94)
+                    self.assertIsNone(matcher.match_screen(frame // 2, spec))
+                    other = s.TOUR_OPTIONS if spec in (s.TOUR_MAP, s.TOUR_HUB) else s.TOUR_MAP
+                    self.assertIsNone(matcher.match_screen(self.frame_for(matcher, other), spec))
+        self.assertEqual({p.name for p in (matcher.templates_root / 'nationwide_tour').glob('*.png')},
+                         {key.split('/')[-1] for key in files} | {'home_tour_icon.png'})
+
+    @staticmethod
+    def frame_for(matcher, spec, variant=0):
+        frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+        for anchor in spec.anchors:
+            x, y, w, h = anchor.roi
+            key = anchor.alternates[0] if variant and anchor.alternates else anchor.template
+            with Image.open(matcher.templates_root / key) as image:
+                frame[y:y+h, x:x+w] = np.asarray(image)[:, :, ::-1]
+        return frame
+
+    def test_color_navigation(self):
+        matcher = TemplateMatcher()
+        plugin = Plugin()
+        engine = Mock(perf=PerfCounter())
+        engine.match.side_effect = matcher.match_candidates
+        engine.capture.side_effect = [self.frame_for(matcher, spec) for spec in
+                                      (s.TOUR_RESULT, s.TOUR_LOADING, s.TOUR_HUB)]
+
+        def read(frame, roi, only_rec):
+            engine.perf.roi_ocr_calls += 1
+            self.assertIn(roi, (*s.POPUP, *(slot[2] for slot in s.SLOTS)))
+            return (OcrItem(BUSY[roi], .99, roi),) if roi in BUSY else ()
+
+        engine.ocr_roi.side_effect = read
+        nav = Navigator(engine, sleep_fn=lambda delay: None)
+        nav.ui_loop = Mock(wraps=nav.ui_loop)
+        ctx = TaskContext(plugin.id, plugin.default_settings() | {'enabled': True}, engine, nav, None,
+                          allow_unverified=True)
+        result = plugin.run(ctx)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(nav.ui_loop.call_count, 2)
+        self.assertEqual(result.perf.roi_ocr_calls, 9)
+        self.assertEqual([c.args for c in engine.tap.call_args_list], [(192, 1170)])
+
     @patch('maaura.tasks.nationwide_tour.runner.time')
     def test_swallowed_home_entry_retries_once(self, timer):
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * .15
         plugin = Plugin()
         engine = Mock(perf=PerfCounter())
-        engine.capture.side_effect = lambda **kw: {} if timer.monotonic() < 9 else BUSY
+        engine.capture.side_effect = lambda **kw: Frame() if timer.monotonic() < 9 else Frame(BUSY)
         icon = MatchResult(s.TOUR_HOME_ENTRY.screen_id, 1, (311, 1065, 39, 49), 1, False)
 
         def match(frame, specs, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
-            if frame is BUSY:
+            if frame == BUSY:
                 return None
-            if specs == (COMMON_HOME,):
+            if COMMON_HOME in specs:
+                self.assertIn(s.TOUR_HUB, specs)
                 return COMMON_HOME
             self.assertEqual(specs, (s.TOUR_HOME_ENTRY,))
             return icon
@@ -81,7 +144,8 @@ class TourTests(TestCase):
         engine.ocr_roi.side_effect = lambda f, r, only_rec: (OcrItem(f[r], .99, r),) if r in f else ()
         taps = []
         engine.tap.side_effect = lambda x, y, **kw: taps.append((timer.monotonic(), x, y, kw['asserted_screen']))
-        ctx = TaskContext(plugin.id, plugin.default_settings() | {'enabled': True}, engine, Navigator(engine), None)
+        nav = Navigator(engine, sleep_fn=timer.sleep, monotonic_fn=timer.monotonic)
+        ctx = TaskContext(plugin.id, plugin.default_settings() | {'enabled': True}, engine, nav, None)
         self.assertEqual(plugin.run(ctx).status, S.WAITING)
         self.assertEqual(taps, [(0, 330, 1089, COMMON_HOME.screen_id), (4.05, 330, 1089, COMMON_HOME.screen_id)])
 
