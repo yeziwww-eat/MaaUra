@@ -1,13 +1,16 @@
 from time import monotonic, sleep
 
-from maaura.core.text_norm import normalize_for_match
-from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.core.text_norm import normalize_for_match, parse_int
+from maaura.tasks._base import ColorPoint, ScreenAnchor, ScreenSpec, TaskStatus
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS
-from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
+from maaura.vision.fallback import classify_unknown_screen
+from maaura.vision.matcher import color_ratio_in_roi, match_color_points
+from maaura.vision.redline import (RedlineKind, RedlineVerdict, RedlineViolationError,
+                                 check_redline_screen, check_spend_guard)
 
 
-def _spec(name, image, roi, threshold=0.90):
-    return ScreenSpec('train.' + name, (ScreenAnchor(f'train/{image}.png', roi, threshold),))
+def _spec(name, image, roi, threshold=0.90, offset=(6, 6)):
+    return ScreenSpec('train.' + name, (ScreenAnchor(f'train/{image}.png', roi, threshold, offset=offset),))
 
 
 TRAIN_MODE = _spec('mode', 'mode_title', (220, 35, 280, 75))
@@ -58,6 +61,85 @@ class Review(RuntimeError):
     pass
 
 
+class Recoverable(RuntimeError):
+    pass
+
+
+class ServiceNotice(RuntimeError):
+    def __init__(self, kind):
+        super().__init__(kind)
+        self.status = {'common.maintenance': TaskStatus.MAINTENANCE,
+                       'common.app_update': TaskStatus.APP_UPDATE_REQUIRED}[kind]
+
+
+def is_end_skill_btn_ready(frame):
+    # 避开居中文字；局部高亮不能代替整条按钮已亮的判据。
+    points = (ColorPoint(x, 1063, (57, 207, 224), 60) for x in (111, 302))
+    return any(match_color_points(frame, (p,)) for p in points) and color_ratio_in_roi(
+        frame, (95, 1056, 225, 20), lambda b, g, r: (b > 175) & (g > 150) & (g-r > 65)) > .65
+
+
+def reject_destructive(text):
+    if any(w in text for w in ('放棄', '放弃', '刪除', '删除', '转籍')):
+        raise Review('疑似不可逆操作，停止培育')
+
+
+def protected_page(text):
+    return any(w in text.replace('後', '后') for w in (
+        '最后确认', '开始自主训练', '因子', '再次', '培育结束', '技能進化', '技能进化', '觉醒', '覺醒',
+        '自主训练中', '消耗', '租借', '殿堂', '技能pt'))
+
+
+def fallback_dismiss(ctx, frame, *, reason='train_unknown', expected_semantics=()) -> str:
+    decision = classify_unknown_screen(frame, engine=ctx.engine, expected_semantics=expected_semantics,
+                                       redline_specs=COMMON_REDLINE_SPECS, runtime_root=ctx.runtime_root)
+    if decision.action == 'abort_redline':
+        raise RedlineViolationError(RedlineVerdict(True, RedlineKind.NONE, reason=decision.reason))
+    if decision.action == 'service_notice':
+        if decision.service_kind in ('common.maintenance', 'common.app_update'):
+            raise ServiceNotice(decision.service_kind)
+        raise Recoverable(decision.reason)
+    if decision.action == 'wait':
+        return 'wait'
+    if decision.action in ('tap_dismiss', 'tap_target') and decision.target_pos is not None:
+        label = normalize_for_match(decision.matched_label)
+        if any(w in label for w in ('放棄', '放弃', '刪除', '删除', '结束', '开始', '确认', '再次', '转籍')):
+            return 'unknown'
+        if 1090 <= decision.target_pos[1] <= 1265:
+            return 'unknown'
+        tap(ctx, f'train.fallback.{decision.matched_label}', decision.target_pos)
+        ctx.log(f'{reason}: {decision.reason} {decision.target_pos}')
+        return 'tapped'
+    return 'unknown'
+
+
+class OpeningWatch:
+    def __init__(self, now):
+        self.last_action = now
+        self.deadline = now + 12
+        self.misses = self.dismissals = 0
+        self.protected = False
+
+    def progress(self, now):
+        self.last_action, self.deadline = now, now + 20
+        self.misses = 0
+
+    def unknown(self, ctx, frame, now):
+        self.misses += 1
+        if self.protected or self.misses < 3 or now - self.last_action < 3:
+            return
+        self.misses = 0
+        outcome = fallback_dismiss(ctx, frame, reason='train_opening_unknown')
+        if outcome == 'tapped':
+            self.dismissals += 1
+            if self.dismissals >= 5:
+                raise Recoverable('开局非消费弹窗反复出现')
+            self.progress(now)
+        elif outcome == 'wait':
+            # 每次动作最多宽限至 35 秒，黑屏不能无限续期。
+            self.deadline = max(self.deadline, min(now + 5, self.last_action + 35))
+
+
 def observe(ctx, specs):
     ctx.check_cancelled()
     frame = ctx.engine.capture(tag='train')
@@ -81,6 +163,19 @@ def is_grade(items):
     # URA 无进化时先出现等级页，尚无「主要獲勝經歷」模板。
     return (any(i.score >= .9 and i.text == '培育等級' and i.box[1] < 100 for i in items)
             and any(i.score >= .9 and i.text == '評價分數' and 600 <= i.box[1] <= 660 for i in items))
+
+
+def settlement_score(ctx, frame, spec, text, items):
+    if '赛馬娘詳情' in text and '培育資訊' in text:
+        score = parse_int(ctx.engine.ocr_roi_text(frame, (91, 265, 104, 27)).replace(',', ''))
+        if score is not None:
+            return score
+    if is_grade(items):
+        values = [i.text for i in items if i.score >= .9 and 320 <= i.box[0] <= 400 and 600 <= i.box[1] <= 660]
+        if len(values) == 1 and (score := parse_int(values[0].replace(',', ''))) is not None:
+            return score
+    if spec == TRAIN_RANK:
+        return parse_int(ctx.engine.ocr_roi_text(frame, (300, 525, 390, 110)))
 
 
 def settlement(ctx, frame):

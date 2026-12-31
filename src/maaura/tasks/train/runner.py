@@ -85,8 +85,7 @@ def _enter_skills(ctx, frame):
     attempts = 0
     retry_at = 0
     while monotonic() < deadline:
-        if attempts < 3 and monotonic() >= retry_at and spec == s.TRAIN_END and color_ratio_in_roi(
-                frame, (95, 1056, 225, 20), lambda b, g, r: (b > 175) & (g > 150) & (g-r > 65)) > .65:
+        if attempts < 3 and monotonic() >= retry_at and spec == s.TRAIN_END and s.is_end_skill_btn_ready(frame):
             s.tap(ctx, spec, (207, 1063))
             attempts += 1
             started = monotonic()
@@ -130,16 +129,11 @@ def _settle(ctx, spec, frame=None):
             break
         idle += 1
         text, items = s.settlement(ctx, frame)
+        s.reject_destructive(text)
         fans = fans or _gain(items, r'(?:新增|获得)粉[絲丝]数?|粉[絲丝]数')
         exp = exp or _gain(items, r'exp|(?:获得|玩家|支援卡)[經经][驗验]值?|[經经][驗验]值')
-        if score is None and '赛馬娘詳情' in text and '培育資訊' in text:
-            score = parse_int(ctx.engine.ocr_roi_text(frame, (91, 265, 104, 27)).replace(',', ''))
-        if score is None and s.is_grade(items):
-            values = [i.text for i in items if i.score >= .9 and 320 <= i.box[0] <= 400 and 600 <= i.box[1] <= 660]
-            if len(values) == 1:
-                score = parse_int(values[0].replace(',', ''))
-        if spec == s.TRAIN_RANK and score is None:
-            score = parse_int(ctx.engine.ocr_roi_text(frame, (300, 525, 390, 110)))
+        if score is None:
+            score = s.settlement_score(ctx, frame, spec, text, items)
         # 确认淡出时可能只剩左键费用，不能依赖两个按钮文字都被识别。
         if factor_confirm_at is not None and _factor_afterimage(text, items):
             if monotonic() - factor_confirm_at >= 4.0:
@@ -154,6 +148,15 @@ def _settle(ctx, spec, frame=None):
             idle = 0
             if action[0] in ('train.factor', 'train.factor_confirm'):
                 sent.add(action[0])
+        elif (not action and idle >= 3 and text and not s.protected_page(text)
+              and ('train.factor' not in sent or factor_confirm_at is not None)):
+            outcome = s.fallback_dismiss(ctx, frame, reason='train_settle_unknown')
+            if outcome == 'tapped':
+                idle = 0
+            elif outcome == 'wait':
+                idle -= 1
+        elif not text:
+            idle -= 1
         sleep(.2)
         frame, spec = s.observe(ctx, (s.TRAIN_RANK, COMMON_HOME))
     raise s.Review('结算未回到主页')
@@ -213,6 +216,8 @@ def _result_action(spec, text, items):
             return None
         raise s.Review('因子确认疑似扣费')
     footer = [i for i in items if i.score >= .9 and i.box[1] >= 925]
+    if ('再次培育' in text or '培育结束' in text) and not any(t in text for t in ('前往主頁面', '前往主页面')):
+        return None
     if any(t in text for t in ('前往主頁面', '前往主页面', '再次培育', '开放赛馬娘故事', '培育结束')) or _is_event_complete(text):
         home = ('前往主頁面', '前往主页面')
         labels = home if any(t in text for t in home) else ('关闭',)
@@ -343,6 +348,7 @@ def _confirm(ctx, frame, items, payload):
     while monotonic() < deadline:
         frame, spec = s.observe(ctx, (s.TRAIN_PANEL,))
         if spec == s.TRAIN_PANEL:
+            payload['panel_entered'] = True
             result = _panel(ctx, frame, spent=ctx.settings['tp_cost'])
             return replace(result, payload=payload | result.payload)
         text, items = _running(ctx, frame)
@@ -424,8 +430,35 @@ class _Opening:
         self.requested = self.accepted = self.switched = False
         self.toggles = self.turns = 0
         self.last_deck = None
+        self.confirm_ready_at = None
+        self.watch = s.OpeningWatch(monotonic())
+
+    def await_final(self, frame, text, items, footer, buttons, seen):
+        # 支援页后底层确认会先于赛程弹窗出现；已处理弹窗或直接恢复确认页时无需等待。
+        if ('开始自主训练培育' in footer and (('support', '開始培育！') in seen or self.switched)
+                and not seen.intersection({('schedule', '決定'), ('schedule', '取消'), ('loaded', '關閉')})):
+            self.confirm_ready_at = self.confirm_ready_at or monotonic() + 1.5
+            if monotonic() < self.confirm_ready_at:
+                sleep(.2)
+                return
+        before = self.switched, 'schedule_applied' in self.payload
+        if result := self.final(frame, text, items, footer, buttons, seen):
+            return result
+        if before != (self.switched, 'schedule_applied' in self.payload):
+            self.watch.progress(monotonic())
+        sleep(.15)
 
     def rental(self, frame, text, items):
+        self.watch.misses = 0
+        before = self.toggles, self.accepted
+        if result := self.handle_rental(frame, text, items):
+            return result
+        if before != (self.toggles, self.accepted):
+            self.watch.progress(monotonic())
+        else:
+            sleep(.15)
+
+    def handle_rental(self, frame, text, items):
         if self.accepted:
             return
         if not self.requested or self.inherit not in ('auto', 'auto_with_rental'):
@@ -676,31 +709,22 @@ def _start(ctx, payload, *, allow_retire=True):
     opening = _Opening(ctx, payload)
     settlement = (s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_AWAKEN, s.TRAIN_EVO, s.TRAIN_RANK)
     expected = (s.TRAIN_PANEL, *settlement, s.TRAIN_MODE, COMMON_HOME)
-    seen = set()
-    seen_retry_home = False
-    carousel = _Carousel()
-    confirm_ready_at = None
-    prev_frame, last_action = None, float('-inf')
-    deadline = monotonic() + 12
-    while monotonic() < deadline:
+    seen, seen_retry_home, carousel = set(), False, _Carousel()
+    prev_frame, watch = None, opening.watch
+    while monotonic() < watch.deadline:
         frame, spec = s.observe(ctx, expected)
         if spec == s.TRAIN_PANEL:
             return _panel(ctx, frame)
         if spec in settlement:
             return _settle(ctx, spec, frame)
         previous, prev_frame = prev_frame, frame
-        if previous is not None and monotonic() - last_action < .8 and frame_diff_score(previous, frame) < .012:
+        if previous is not None and monotonic() - watch.last_action < .8 and frame_diff_score(previous, frame) < .012:
             sleep(.15)
             continue
         text, items = s.read(ctx, frame, (45, 270, 630, 650))
         if is_rental_auto_select_dialog(text):
-            toggles = opening.toggles
             if result := opening.rental(frame, text, items):
                 return result
-            if opening.toggles != toggles:
-                deadline = monotonic() + 20
-            else:
-                sleep(.15)
             continue
         header, _ = s.read(ctx, frame, (0, 0, 720, 210))
         if not allow_retire and (is_hall_of_fame_limit_dialog(text) or '殿堂赛馬娘一覽' in header):
@@ -710,27 +734,19 @@ def _start(ctx, payload, *, allow_retire=True):
                 return _start(ctx, payload, allow_retire=False)
             return result
         footer, buttons = s.read(ctx, frame, (35, 925, 650, 320))
-        # 支援页后底层确认会先于赛程弹窗出现；已处理弹窗或直接恢复确认页时无需等待。
+        page = header + text + footer
+        s.reject_destructive(page)
+        watch.protected |= s.protected_page(page)
         if not any(t in text for t in SCHEDULE_OVERLAYS) and '最后确认' in header.replace('後', '后'):
-            if ('开始自主训练培育' in footer and (('support', '開始培育！') in seen or opening.switched)
-                    and not seen.intersection({('schedule', '決定'), ('schedule', '取消'), ('loaded', '關閉')})):
-                confirm_ready_at = confirm_ready_at or monotonic() + 1.5
-                if monotonic() < confirm_ready_at:
-                    sleep(.2)
-                    continue
-            before = opening.switched, 'schedule_applied' in payload
-            if result := opening.final(frame, text, items, footer, buttons, seen):
+            if result := opening.await_final(frame, text, items, footer, buttons, seen):
                 return result
-            if before != (opening.switched, 'schedule_applied' in payload):
-                deadline = monotonic() + 20
-            sleep(.15)
             continue
-        confirm_ready_at = None
+        opening.confirm_ready_at = None
         if spec != COMMON_HOME and (result := _balance(ctx)):
             return result
         # 连接常需 4～6 秒，过早补点会在切页瞬间打开劇本一覽。
         retry_home = (not seen_retry_home and spec == COMMON_HOME and seen == {('', '培育')}
-                      and monotonic() - last_action >= 8.0)
+                      and monotonic() - watch.last_action >= 8.0)
         if retry_home:
             s.tap(ctx, COMMON_HOME, _button((*items, *buttons), '培育'))
             seen_retry_home = True
@@ -739,10 +755,15 @@ def _start(ctx, payload, *, allow_retire=True):
                 expected = (s.TRAIN_PANEL, s.TRAIN_MODE, COMMON_HOME)
             elif ('', '培育') in seen or ('', '一般模式') in seen or any(label == '下一步' for _, label in seen):
                 expected = (s.TRAIN_PANEL, s.TRAIN_MODE)
-            last_action = monotonic()
-            deadline = last_action + 20
+            watch.progress(monotonic())
+        elif spec or _setup(header, text, footer, seen) or _next_label(spec, seen, header, footer):
+            watch.misses = 0
+        elif allow_retire and not (opening.requested and not opening.accepted):
+            watch.unknown(ctx, frame, monotonic())
         sleep(0.15)
-    raise s.Review('开局后继页未确认')
+    if watch.protected or not allow_retire or (opening.requested and not opening.accepted):
+        raise s.Review('开局后继页未确认')
+    raise s.Recoverable('开局非消费导航未收敛，交调度器排后重入')
 
 
 def run_train(ctx):
@@ -753,9 +774,14 @@ def run_train(ctx):
         result = _start(ctx, payload)
     except RedlineViolationError as exc:
         result = TaskResult(Status.BLOCKED_REDLINE, str(exc), payload=payload)
+    except s.ServiceNotice as exc:
+        result = TaskResult(exc.status, str(exc), payload=payload)
+    except s.Recoverable as exc:
+        committed = payload['confirm_clicked'] or 'backgrounded' in payload or payload.get('hall_retired', 0) > 0
+        result = TaskResult(Status.NEEDS_REVIEW if committed else Status.RECOVERABLE, str(exc), payload=payload)
     except s.Review as exc:
         result = TaskResult(Status.NEEDS_REVIEW, str(exc), payload=payload)
-    if result.status in (Status.BLOCKED_REDLINE, Status.NEEDS_REVIEW):
+    if result.status in (Status.BLOCKED_REDLINE, Status.NEEDS_REVIEW, Status.RECOVERABLE):
         try:
             ctx.engine.dump_failure_frames(result.status.value, runtime_root=ctx.runtime_root)
         except OSError as exc:
@@ -763,5 +789,5 @@ def run_train(ctx):
     perf = ctx.navigator.snapshot_perf(started)
     ctx.log(perf.format_line('train'))
     # 训练已启动后即使菜单阶段触发红线也不能丢账。
-    spent = ctx.settings['tp_cost'] if 'backgrounded' in payload else result.spent_tp
+    spent = ctx.settings['tp_cost'] if 'backgrounded' in payload or 'panel_entered' in payload else result.spent_tp
     return replace(result, perf=perf, spent_tp=spent)
