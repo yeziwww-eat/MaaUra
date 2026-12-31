@@ -61,13 +61,17 @@ class Tour:
             return line
         return ''
 
+    def check_popup(self):
+        text = normalize_for_match(''.join(self.read(roi) for roi in s.POPUP))
+        if any(word in text for word in ('连线错误', '通信错误', '通讯错误', '连接失败', '連線錯誤')):
+            raise Stop('巡演连线错误', Status.RECOVERABLE)
+
     def enter_home(self, hit, frame):
         self.ctx.check_cancelled()
         if self.home_taps >= 2:
             return None
         self.frame = frame
-        for roi in s.POPUP:
-            self.read(roi)
+        self.check_popup()
         icon = self.engine.match(frame, (s.TOUR_HOME_ENTRY,), redline_specs=COMMON_REDLINE_SPECS)
         if icon and icon.is_redline:
             raise Stop(icon.screen_id, Status.BLOCKED_REDLINE)
@@ -95,10 +99,6 @@ class Tour:
 
         def wait_animation(hit, frame):
             self.ctx.check_cancelled()
-            if hit.screen_id not in (s.TOUR_LOADING.screen_id, s.REWARD_BANNER.screen_id):
-                self.frame = frame
-                for roi in s.POPUP:
-                    self.read(roi)
 
         handlers = [(s.TOUR_LOADING, wait_animation)]
         # 结算放大动画先出现报酬栏与赛场名，标题和返回键尚未就绪；此时只等，不走确认页兜底。
@@ -118,8 +118,8 @@ class Tour:
         self.frame = out.frame
         hit = out.match
         self.spec = next((t for t in targets if hit and t.screen_id == hit.screen_id), None)
-        for roi in s.POPUP:
-            self.read(roi)
+        if self.spec is None:
+            self.check_popup()
         if self.spec == s.TOUR_DETAIL:
             return s.MAP
         if self.spec in s.REWARDS:

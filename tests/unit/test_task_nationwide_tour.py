@@ -36,7 +36,7 @@ class TourTests(TestCase):
     def setUp(self):
         self.enterContext(patch('maaura.vision.navigator.is_black_frame', return_value=False))
 
-    def play(self, *frames, hit=None, icon=None, manual=False, **settings):
+    def play(self, *frames, hit=None, icon=None, manual=False, popup_stop=False, **settings):
         plugin = Plugin()
         engine = Mock(spec=['capture', 'match', 'tap', 'ocr_roi', 'dump_failure_frames'], perf=PerfCounter())
         engine.capture.side_effect = map(Frame, frames)
@@ -55,8 +55,9 @@ class TourTests(TestCase):
             engine.dump_failure_frames.assert_called_once_with('tour_stop', runtime_root=ctx.runtime_root)
         else:
             engine.dump_failure_frames.assert_not_called()
-        self.assertEqual(len(frames) + int(hit == COMMON_HOME), engine.match.call_count)
-        if hit == COMMON_HOME:
+        check_icon = hit == COMMON_HOME and not popup_stop
+        self.assertEqual(len(frames) + int(check_icon), engine.match.call_count)
+        if check_icon:
             self.assertEqual(engine.match.call_args_list[1].args[1], (s.TOUR_HOME_ENTRY,))
         for invocation in engine.match.call_args_list:
             self.assertEqual(invocation.kwargs['redline_specs'], COMMON_REDLINE_SPECS)
@@ -117,7 +118,7 @@ class TourTests(TestCase):
 
         def read(frame, roi, only_rec):
             engine.perf.roi_ocr_calls += 1
-            self.assertIn(roi, (*s.POPUP, *(slot[2] for slot in s.SLOTS)))
+            self.assertIn(roi, [slot[2] for slot in s.SLOTS])
             return (OcrItem(BUSY[roi], .99, roi),) if roi in BUSY else ()
 
         engine.ocr_roi.side_effect = read
@@ -128,8 +129,14 @@ class TourTests(TestCase):
         result = plugin.run(ctx)
         self.assertEqual(result.status, S.WAITING)
         self.assertEqual(nav.ui_loop.call_count, 2)
-        self.assertEqual(result.perf.roi_ocr_calls, 9)
+        self.assertEqual(result.perf.roi_ocr_calls, 3)
         self.assertEqual([c.args for c in engine.tap.call_args_list], [(192, 1170)])
+
+    def test_connection_popup_stops_before_tap(self):
+        for hit in (None, COMMON_HOME):
+            result = self.play({s.POPUP[0]: '連線錯誤'}, hit=hit, popup_stop=True)
+            self.assertEqual(result.status, S.RECOVERABLE)
+            self.assertFalse(self.taps)
 
     @patch('maaura.tasks.nationwide_tour.runner.time')
     def test_swallowed_home_entry_retries_once(self, timer):
