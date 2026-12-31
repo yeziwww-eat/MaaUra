@@ -4,8 +4,26 @@ from maaura.vision.common_screens import COMMON_HOME
 
 def _screen(name, image, roi, threshold=0.90, alternate=None):
     def anchor(stem):
-        return ScreenAnchor(f'arena/arena_{stem}.png', roi, threshold)
+        return ScreenAnchor(f'arena/arena_{stem}.png', roi, threshold, offset=(6, 6))
     return ScreenSpec('arena.' + name, (anchor(image),), (anchor(alternate),) if alternate else ())
+
+
+def reward_bright(frame):
+    if frame.ndim != 3:
+        return False
+    button = frame[1140:1210, 220:500].astype('int16')
+    g, r = button[:, :, 1], button[:, :, 2]
+    return ((g > 140) & (g - r > 35)).mean() > .65
+
+
+def detail_buttons(frame):
+    if frame.ndim != 3:
+        return False, False
+    b, g, r = map(int, frame[1225, 300])
+    blue, green, red = map(int, frame[1225, 580])
+    single = g > 160 and g - max(b, r) > 40
+    dual = r > 200 and g < 150 and green > 160 and green - max(blue, red) > 40
+    return single, dual
 
 
 ARENA_RACE = _screen('race', 'race_title', (5, 158, 200, 74))

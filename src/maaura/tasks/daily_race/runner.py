@@ -1,4 +1,5 @@
 import re
+import time
 from dataclasses import replace
 
 from maaura.core.clock import next_game_day_reset, now_local
@@ -8,9 +9,10 @@ from maaura.tasks.daily_race import screens as s
 from maaura.runtime.race_selector import SelectorStatus, select_best_runner
 from maaura.tasks.daily_race.plugin import DailyRacePlugin, downgrade_difficulty
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.navigator import NavigationTimeoutError, Navigator
+from maaura.vision.matcher import is_black_frame
+from maaura.vision.navigator import NavigationTimeoutError, Navigator, WaitOutcome
 from maaura.vision.redline import (RedlineKind, RedlineVerdict, RedlineViolationError,
-                                   check_gem_screen, check_spend_guard)
+                                   check_gem_screen, check_redline_screen, check_spend_guard)
 
 POPUPS = (s.DATE_CHANGED, s.DAILY_SALE_POPUP)
 ENTRY_BUTTON = (410, 1145, 220, 72)
@@ -105,22 +107,87 @@ def _route(settings):
     return difficulty, transitions
 
 
+class _NoTickets(Exception):
+    pass
+
+
+def _guard_match(ctx, nav, hit):
+    verdict = check_redline_screen(hit.screen_id)
+    if not verdict.blocked and (hit.is_redline or any(t.screen_id == hit.screen_id for t in nav.redline_specs)):
+        verdict = RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (hit.screen_id,), hit.screen_id)
+    if verdict.blocked:
+        try:
+            ctx.engine.dump_failure_frames('redline_daily', runtime_root=ctx.runtime_root)
+        except OSError as exc:
+            raise RedlineViolationError(verdict) from exc
+        raise RedlineViolationError(verdict)
+
+
+def _wait(ctx, nav, expected, current=None, pos=None):
+    retry = current in (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB, s.DAILY_EVENTS, s.DAILY_SELECT) or (
+        current is not None and current.screen_id == s.DAILY_DIFFICULTY.screen_id and pos[1] < 929)
+    candidates = (*expected, current) if retry else expected
+    started = time.monotonic()
+    deadline = started + 8
+    misses = attempts = dismissals = 0
+    while time.monotonic() < deadline:
+        ctx.check_cancelled()
+        frame = ctx.engine.capture(tag='daily_race')
+        attempts += 1
+        hit = ctx.engine.match(frame, candidates, redline_specs=nav.redline_specs)
+        now = time.monotonic()
+        if hit:
+            _guard_match(ctx, nav, hit)
+            if not current or hit.screen_id != current.screen_id:
+                return WaitOutcome(hit, frame, attempts, now-started)
+            misses = 0
+            if retry and now-started >= 3:
+                ctx.check_cancelled()
+                ctx.engine.tap(*pos, asserted_screen=current.screen_id, allow_danger_band=1090 <= pos[1] <= 1265)
+                nav.record_step()
+                retry = False
+        else:
+            if not misses:
+                since = now
+            misses += 1
+            if frame is not None and nav.should_trigger_l3(misses, now-since):
+                if current and current.screen_id == s.DAILY_DIFFICULTY.screen_id:
+                    sale = _cancel_out_of_tickets(ctx, frame)
+                    if sale:
+                        raise _NoTickets
+                    if sale is None:
+                        nav.inspect_unknown_l3(frame, reason='daily_sale', runtime_root=ctx.runtime_root)
+                        break
+                if dismissals >= 3:
+                    break
+                outcome = s.fallback_dismiss(ctx, nav, frame)
+                if outcome == 'stop':
+                    break
+                if outcome == 'dismissed':
+                    dismissals += 1
+                    deadline = time.monotonic() + 8
+                misses = 0
+        time.sleep(.15)
+    paths = ctx.engine.dump_failure_frames('timeout', runtime_root=ctx.runtime_root)
+    raise NavigationTimeoutError(tuple(t.screen_id for t in expected), tuple(paths))
+
+
 def _advance(ctx, nav, current, pos, expected):
     options = dict(asserted_screen=current.screen_id, runtime_root=ctx.runtime_root,
                    allow_danger_band=1090 <= pos[1] <= 1265)
     # 弹窗是切页期间的旁路候选，不能影响回主页的加载预算。
     timeout = 20 if current == s.DAILY_BATCH_CONFIRM or expected == (COMMON_HOME,) else 8
     expected = tuple(t for t in (*POPUPS, *expected) if t != current)
-    if current != s.DAILY_SELECT:
+    if s.DAILY_SUMMARY in expected or current == s.DAILY_SALE_POPUP:
         return nav.tap_and_wait(pos, expected, timeout_s=timeout, **options)
-    try:
-        return nav.tap_and_wait(pos, expected, timeout_s=4, **options)
-    except NavigationTimeoutError:
-        fresh = nav.wait_for_screen((*expected, current), timeout_s=1, runtime_root=ctx.runtime_root)
-        if fresh.match.screen_id != current.screen_id:
-            return fresh
-        ctx.check_cancelled()
-        return nav.tap_and_wait(pos, expected, timeout_s=4, **options)
+    if timeout == 20:
+        try:
+            return nav.tap_and_wait(pos, expected, timeout_s=timeout, **options)
+        except NavigationTimeoutError:
+            return _wait(ctx, nav, expected)
+    ctx.engine.tap(*pos, asserted_screen=current.screen_id, allow_danger_band=options['allow_danger_band'])
+    nav.record_step()
+    return _wait(ctx, nav, expected, current, pos)
 
 
 def _navigate(ctx, nav, settings, plugin, payload):
@@ -128,7 +195,7 @@ def _navigate(ctx, nav, settings, plugin, payload):
     targets = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB)
     settled = False
     ctx.check_cancelled()
-    hit = nav.wait_for_screen((*POPUPS, *targets), runtime_root=ctx.runtime_root)
+    hit = _wait(ctx, nav, (*POPUPS, *targets))
     for _ in range(20):
         current = next(t for t in (*POPUPS, *targets) if t.screen_id == hit.match.screen_id)
         if current in POPUPS:
@@ -171,10 +238,11 @@ def _navigate(ctx, nav, settings, plugin, payload):
         if current == s.DAILY_BATCH_CONFIRM:
             payload['spend_attempted'] = True
         hit = _advance(ctx, nav, current, pos, targets)
-    return Status.NEEDS_REVIEW, '每日竞赛超出步数上限'
+    paths = ctx.engine.dump_failure_frames('step_limit', runtime_root=ctx.runtime_root)
+    raise NavigationTimeoutError(tuple(t.screen_id for t in targets), tuple(paths))
 
 
-def _cancel_out_of_tickets(ctx, frame) -> bool:
+def _cancel_out_of_tickets(ctx, frame) -> bool | None:
     rois = ((210, 385, 300, 60), (210, 585, 300, 45), (110, 800, 180, 65))
     groups = [ctx.engine.ocr_roi(frame, roi, only_rec=True) for roi in rois]
     text = normalize_for_match(''.join(item.text for group in groups for item in group))
@@ -186,13 +254,19 @@ def _cancel_out_of_tickets(ctx, frame) -> bool:
         if word in text:
             kind = RedlineKind.GACHA_FORBIDDEN if word == '转蛋' else RedlineKind.GEM_SPEND_FORBIDDEN
             raise RedlineViolationError(RedlineVerdict(True, kind, (word,), f'购券弹窗含{word}'))
-    if not all(len(group) == 1 and group[0].score >= .90 for group in groups):
+    # 疑似购券但锚点不全时只诊断，不让通用兜底点到 OK。
+    white = frame.ndim == 3 and (frame[800:860, 80:320, :3].min(axis=2) > 215).mean() > .70
+    if not text and white and is_black_frame(frame):
+        return None
+    if not any(w in text for w in ('购买', '竞赛券', '票券不足')):
         return False
+    if not all(len(group) == 1 and group[0].score >= .90 for group in groups):
+        return None
     title, body, cancel = (normalize_for_match(group[0].text) for group in groups)
     if title != '购买每日竞赛券' or '每日竞赛券不足' not in body or cancel != '取消':
-        return False
-    if not (frame[800:860, 80:320, :3].min(axis=2) > 215).mean() > .70:
-        return False
+        return None
+    if not white:
+        return None
     ctx.check_cancelled()
     ctx.engine.tap(200, 832, asserted_screen='daily_race.no_tickets_cancel', allow_danger_band=False)
     return True
@@ -210,20 +284,23 @@ def run_daily_race(ctx):
         try:
             status, reason = _navigate(ctx, nav, settings, plugin, payload)
         except NavigationTimeoutError as exc:
-            frame = ctx.engine.capture(tag='daily_race_unknown')
-            red = ctx.engine.match(frame, (), redline_specs=nav.redline_specs)
-            if red:
-                status, reason = Status.BLOCKED_REDLINE, red.screen_id
-                try:
-                    ctx.engine.dump_failure_frames('redline_unknown', runtime_root=ctx.runtime_root)
-                except OSError as error:
-                    ctx.log(f'红线留证失败：{error}')
-            elif not payload['spend_attempted'] and _cancel_out_of_tickets(ctx, frame):
-                status, reason = Status.SKIPPED, '今日每日竞赛免费券已用完'
-            else:
+            status = Status.NEEDS_REVIEW if payload['spend_attempted'] else Status.RECOVERABLE
+            reason = str(exc)
+            if payload['spend_attempted'] and exc.expected[-1] == s.DAILY_SUMMARY.screen_id:
+                frame = ctx.engine.capture(tag='daily_race_unknown')
+                red = ctx.engine.match(frame, (), redline_specs=nav.redline_specs)
+                if red:
+                    _guard_match(ctx, nav, red)
                 nav.inspect_unknown_l3(frame, reason='daily_race_unknown', runtime_root=ctx.runtime_root)
-                status = Status.NEEDS_REVIEW if payload['spend_attempted'] else Status.RECOVERABLE
-                reason = str(exc)
+    except _NoTickets:
+        status, reason = Status.SKIPPED, '今日每日竞赛免费券已用完'
+    except s.ServiceNotice as exc:
+        reason = str(exc)
+        status = Status.NEEDS_REVIEW if payload['spend_attempted'] else Status.RECOVERABLE
+        if reason == 'common.maintenance':
+            status = Status.MAINTENANCE
+        elif reason == 'common.app_update':
+            status = Status.APP_UPDATE_REQUIRED
     except RedlineViolationError as exc:
         status, reason = Status.BLOCKED_REDLINE, str(exc)
     perf = nav.snapshot_perf(started)

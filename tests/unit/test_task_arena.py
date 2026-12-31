@@ -42,6 +42,9 @@ class ArenaTests(TestCase):
         def capture(*, tag):
             self.current = next(screens)
             frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+            if self.current == 'popup':
+                frame.fill(125)
+                frame[1150:1160, 300:400] = 255
             if self.current in ('common.race_skip', 'arena.item_select', 'arena.done'):
                 frame[1192:1254, 532:592] = 255
             if self.current == 'reward_glitter':
@@ -56,7 +59,7 @@ class ArenaTests(TestCase):
 
         def match(frame, expected, *, redline_specs):
             self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
-            if self.current in ('loading', 'reward_glitter'):
+            if self.current in ('loading', 'reward_glitter', 'popup'):
                 return None
             sid = 'arena.win_detail' if self.current in ('early', 'dual') else self.current
             if sid in ('arena.race', 'arena.lobby', 'arena.select', 'arena.item_select') and all(p.screen_id != sid for p in expected):
@@ -78,6 +81,47 @@ class ArenaTests(TestCase):
         with patch('maaura.tasks.arena.runner.time.monotonic', clock), \
                 patch('maaura.tasks.arena.runner.time.sleep', advance):
             return self.play(frames, fallback_calls=len(popups))
+
+    def test_fallback_sample_and_continue(self):
+        popup = [OcrItem('活動公告', .99, (200, 300, 120, 40)), OcrItem('關閉', .99, (300, 800, 100, 40))]
+        frames = START[:1] + ['popup'] * 3 + START[1:] + ROUND
+        result = self.delayed(frames, [popup], step=.75)
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertEqual(self.taps[1], (350, 820))
+        self.assertEqual(len(list((self.ctx.runtime_root / 'tmp/fallback_hits').glob('*.png'))), 1)
+        self.assertEqual(self.delayed(START[:1] + ['popup'] * 3 + START[1:] + ROUND, [], step=.5).status,
+                         Status.SUCCESS)
+
+    def test_fallback_stop_and_service(self):
+        for title, button, status in [('消耗寶石', 'OK', Status.BLOCKED_REDLINE), ('恢復藥', 'OK', Status.BLOCKED_REDLINE),
+                                      ('購買', 'OK', Status.BLOCKED_REDLINE), ('再次參賽', 'OK', Status.BLOCKED_REDLINE),
+                                      ('取消', '確定', Status.RECOVERABLE), ('连接失败', 'OK', Status.RECOVERABLE),
+                                      ('新版本', '前往商店', Status.APP_UPDATE_REQUIRED),
+                                      ('服务器维护', '确定', Status.MAINTENANCE), ('公告', '未知', Status.RECOVERABLE)]:
+            with self.subTest(title=title):
+                items = [OcrItem(title, .99, (100, 800, 100, 40)), OcrItem(button, .99, (470, 800, 100, 40))]
+                result = self.delayed(['popup'] * 3, [items], step=1)
+                self.assertEqual(result.status, status)
+                self.assertFalse(self.taps)
+        result = self.delayed(['popup'] * 3, [[OcrItem('關閉', .99, (300, 1140, 100, 40))]], step=1)
+        self.assertEqual(result.status, Status.RECOVERABLE)
+        self.assertFalse(self.taps)
+
+    def test_wait_then_post_spend_connection_error(self):
+        frames = START + ROUND[:4] + ['popup'] * 6
+        popups = [[OcrItem(label, .99, (300, 800, 100, 40))] for label in ('Connecting', '连接失败')]
+        result = self.delayed(frames, popups, step=1)
+        self.assertEqual((result.status, result.spent_rp), (Status.NEEDS_REVIEW, 1))
+        self.assertEqual(self.taps.count((505, 905)), 1)
+
+    @patch('maaura.tasks.arena.runner.classify_unknown_screen')
+    def test_no_fallback_around_commit(self, classify):
+        for n, status in [(2, Status.RECOVERABLE), (3, Status.NEEDS_REVIEW)]:
+            result = self.delayed(START + ROUND[:n] + ['popup'] * 10, [[OcrItem('關閉', .99, (300, 800, 100, 40))]])
+            self.assertEqual(result.status, status)
+            self.assertEqual(self.taps.count((505, 905)), n-2)
+            self.assertNotIn((350, 820), self.taps)
+            classify.assert_not_called()
 
     def test_swallowed_opponent_tap_retries_once(self):
         self.ctx.settings.update(opponent_slot=3)

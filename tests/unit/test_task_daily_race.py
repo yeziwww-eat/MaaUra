@@ -1,5 +1,7 @@
 import unittest
 from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -21,7 +23,7 @@ RESET = datetime(2026, 12, 27, 5)
 
 class DailyRaceTest(unittest.TestCase):
     def play(self, frames=PATH, tickets=('3', '3'), verified=False, entry='一併參賽', button=False,
-             manual=False, result='WIN', selected=SelectorStatus.SELECTED, dialog=None, **settings):
+             manual=False, result='WIN', selected=SelectorStatus.SELECTED, dialog=None, popup=(), **settings):
         plugin = DailyRacePlugin()
         engine = self.engine = Mock()
         engine.capture.side_effect = frames
@@ -31,7 +33,7 @@ class DailyRaceTest(unittest.TestCase):
                 return ()
             if isinstance(frame, np.ndarray):
                 self.assertIs(only_rec, True)
-                return dialog[roi]
+                return dialog[roi] if dialog else ()
             text = result if roi == s.SUMMARY_RANKS else settings['difficulty'].upper()
             return (OcrItem(text, .99, (90, 1010, 100, 25)),)
 
@@ -53,18 +55,76 @@ class DailyRaceTest(unittest.TestCase):
         engine.match.side_effect = match
         engine.perf.fullscreen_ocr_calls = 0
         engine.dump_failure_frames.return_value = ()
-        engine.fullscreen_ocr_fallback.return_value = ()
+        engine.fullscreen_ocr_fallback.return_value = popup
         clock = Mock(return_value=0)
         def advance(_):
             clock.return_value += 1
         nav = Navigator(engine, redline_specs=COMMON_REDLINE_SPECS, sleep_fn=advance, monotonic_fn=clock)
         self.tap_and_wait = Mock(wraps=nav.tap_and_wait)
         nav.tap_and_wait = self.tap_and_wait
-        ctx = TaskContext(plugin.id, plugin.default_settings() | {'dry_run': True} | settings, engine, nav, None, allow_unverified=manual)
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        ctx = TaskContext(plugin.id, plugin.default_settings() | {'dry_run': True} | settings, engine, nav, None,
+                          self.root, allow_unverified=manual)
         selector = patch('maaura.tasks.daily_race.runner.select_best_runner', return_value=SelectionOutcome(selected, None))
-        with selector as self.select, patch.object(DailyRacePlugin, 'verified', verified), patch('maaura.tasks.daily_race.runner.now_local',
+        with patch('maaura.tasks.daily_race.runner.time', monotonic=clock, sleep=advance), \
+                selector as self.select, patch.object(DailyRacePlugin, 'verified', verified), patch('maaura.tasks.daily_race.runner.now_local',
                                                              return_value=datetime(2026, 12, 26, 12)):
             return plugin.run(ctx)
+
+    def test_fallback_sample_and_continue(self):
+        frame = np.full((1280, 720, 3), 125, np.uint8)
+        popup = [OcrItem('活動公告', .99, (200, 300, 120, 40)), OcrItem('關閉', .99, (300, 800, 100, 40))]
+        for prefix, suffix in [(PATH[:2], (*PATH[2:], s.DAILY_SUMMARY, COMMON_HOME)),
+                               ((*PATH, s.DAILY_SUMMARY), (COMMON_HOME,))]:
+            result = self.play((*prefix, frame, frame, frame, *suffix), popup=popup, manual=True,
+                               enabled=True, dry_run=False)
+            self.assertEqual(result.status, Status.SUCCESS)
+            self.assertEqual(self.clicks.count((350, 820)), 1)
+            self.assertEqual(self.clicks.count((516, 819)), 1)
+            self.assertEqual(len(list((self.root / 'tmp/fallback_hits').glob('*.png'))), 1)
+            self.engine.fullscreen_ocr_fallback.assert_called_once()
+
+    def test_fallback_stop_and_service(self):
+        frame = np.full((1280, 720, 3), 125, np.uint8)
+        for title, label, status in [('消耗寶石', 'OK', Status.BLOCKED_REDLINE), ('恢復藥', 'OK', Status.BLOCKED_REDLINE),
+                                     ('購買', 'OK', Status.BLOCKED_REDLINE), ('再次參賽', 'OK', Status.BLOCKED_REDLINE),
+                                     ('取消', '確定', Status.RECOVERABLE), ('连接失败', 'OK', Status.RECOVERABLE),
+                                     ('新版本', '前往商店', Status.APP_UPDATE_REQUIRED),
+                                     ('服务器维护', '确定', Status.MAINTENANCE), ('公告', '未知', Status.RECOVERABLE)]:
+            with self.subTest(title=title):
+                popup = [OcrItem(title, .99, (100, 800, 100, 40)), OcrItem(label, .99, (470, 800, 100, 40))]
+                self.assertEqual(self.play([frame]*3, popup=popup).status, status)
+                self.assertFalse(self.clicks)
+        frame[1150:1160, 300:400] = 255
+        popup = [OcrItem('關閉', .99, (300, 1140, 100, 40))]
+        self.assertEqual(self.play([frame]*3, popup=popup).status, Status.RECOVERABLE)
+        self.assertFalse(self.clicks)
+
+    def test_wait_then_post_spend_connection_error(self):
+        frame = np.full((1280, 720, 3), 125, np.uint8)
+        label = OcrItem('Connecting', .99, (300, 800, 100, 40))
+        self.assertIn('dry_run', self.play((frame, frame, frame, *PATH), popup=[label]).reason)
+        label = OcrItem('连接失败', .99, (300, 800, 100, 40))
+        result = self.play((*PATH, s.DAILY_SUMMARY, frame, frame, frame), popup=[label], manual=True,
+                           enabled=True, dry_run=False)
+        self.assertEqual(result.status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.clicks.count((516, 819)), 1)
+
+    @patch('maaura.tasks.daily_race.screens.classify_unknown_screen')
+    def test_strict_commit_and_sale(self, classify):
+        self.assertIn('dry_run', self.play().reason)
+        self.assertEqual(self.play_dialog().status, Status.SKIPPED)
+        self.assertEqual(self.play_dialog(spent=True).status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.clicks.count((516, 819)), 1)
+        classify.assert_not_called()
+
+    def test_swallowed_navigation_once(self):
+        result = self.play((*([COMMON_HOME]*8), *PATH[1:]))
+        self.assertIn('dry_run', result.reason)
+        self.assertEqual(self.clicks.count((545, 1215)), 2)
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
 
     def test_select_returns_to_entry(self):
         result = self.play((*PATH[:-1], s.DAILY_ENTRY, s.DAILY_BATCH_CONFIRM), button=True)

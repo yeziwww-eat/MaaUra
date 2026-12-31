@@ -1,8 +1,47 @@
+from types import SimpleNamespace
+
 from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.vision.fallback import classify_unknown_screen
+from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError
+
+
+class ServiceNotice(Exception):
+    pass
+
+
+def fallback_dismiss(ctx, nav, frame):
+    labels = []
+
+    def read(image, *, reason):
+        items = ctx.engine.fullscreen_ocr_fallback(image, reason=reason)
+        labels.extend(i.text.strip().lower() for i in items)
+        return items
+
+    # 取消与确定共存时不能只看分类器选出的单一按钮。
+    engine = SimpleNamespace(match=ctx.engine.match, fullscreen_ocr_fallback=read)
+    decision = classify_unknown_screen(frame, engine=engine, redline_specs=nav.redline_specs,
+                                       runtime_root=ctx.runtime_root)
+    if decision.action == 'abort_redline':
+        reason = decision.reason
+        kind = RedlineKind.REFILL_ASK_USER if '药' in reason or '恢复' in reason else RedlineKind.GEM_SPEND_FORBIDDEN
+        raise RedlineViolationError(RedlineVerdict(True, kind, (reason,), reason))
+    if decision.action == 'service_notice':
+        raise ServiceNotice(decision.service_kind)
+    pos = decision.target_pos
+    forbidden = ('购买', '購', '再次', '参赛', '參賽', '决定', '決定', '使用', '消耗')
+    if (decision.action == 'tap_dismiss' and pos and 0 <= pos[0] < frame.shape[1] and 0 <= pos[1] < 1090
+            and not any(w in ''.join(labels) + decision.matched_label for w in forbidden)
+            and not ('取消' in labels and set(labels) & {'ok', '确定', '確定', '确认', '確認'})):
+        ctx.check_cancelled()
+        ctx.engine.tap(*pos, asserted_screen='daily_race.fallback', allow_danger_band=False)
+        nav.record_step()
+        ctx.log(f'每日竞赛清障 {decision.matched_label} 样本={decision.sample_path}')
+        return 'dismissed'
+    return 'wait' if decision.action == 'wait' else 'stop'
 
 
 def _anchor(name, x, y, w, h):
-    return ScreenAnchor(f'daily_race/{name}.png', (x-5, y-5, w+10, h+10), 0.92)
+    return ScreenAnchor(f'daily_race/{name}.png', (x-5, y-5, w+10, h+10), 0.92, offset=(6, 6))
 
 
 def center(roi):
