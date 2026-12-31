@@ -22,7 +22,15 @@ STORY_TAB = ScreenSpec('home.story_tab', (
     ScreenAnchor('home/story_tab_heading.png', (5, 161, 150, 49), offset=(6, 6), color_tolerance=38.),
     ScreenAnchor('home/story_main_label.png', (139, 901, 149, 41), offset=(6, 6), color_tolerance=38.),
 ))
-SCREENS = (CLOSE, BACK, LOGIN_SKIP, CONTINUE, TRAIN, GACHA_LEAVE, STORY_TAB)
+BACK_GREEN = ScreenSpec('home.back_green', (
+    ScreenAnchor('home/common_btn_back_green.png', (55, 1020, 165, 140), offset=(6, 6), color_tolerance=25.),
+))
+# 转籍弹窗会压暗底栏，必须同帧确认选中态和未选中的主页图标。
+ENHANCE_TAB = ScreenSpec('home.enhance_tab', (
+    ScreenAnchor('home/enhance_tab_active.png', (14, 1158, 124, 116), offset=(6, 6), color_tolerance=25.),
+    ScreenAnchor('home/home_tab_unselected.png', (315, 1170, 84, 66), offset=(6, 6), color_tolerance=25.),
+))
+SCREENS = (CLOSE, BACK, LOGIN_SKIP, CONTINUE, TRAIN, GACHA_LEAVE, STORY_TAB, ENHANCE_TAB, BACK_GREEN)
 # 恢复框可能覆盖转蛋背景，优先停手；培育卡可能被气泡遮挡，不用于断言主页。
 REDLINES = tuple(sorted(COMMON_REDLINE_SPECS, key=lambda s: s == COMMON_GACHA))
 # 「繼續」不能单独证明登录奖励页，不作为通用点击目标。

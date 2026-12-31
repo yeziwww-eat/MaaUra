@@ -13,7 +13,7 @@ from maaura.runtime.recovery import AwakeGuard as LegacyGuard
 from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.home import HomePlugin
 from maaura.tasks.home.runner import run_home
-from maaura.tasks.home.screens import BACK, HOME_TAB, STORY_TAB
+from maaura.tasks.home.screens import BACK, BACK_GREEN, ENHANCE_TAB, HOME_TAB, STORY_TAB
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import MatchResult, TemplateMatcher
@@ -436,6 +436,40 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
         self.engine.tap.assert_called_once_with(79, 1077, asserted_screen='home.back', allow_danger_band=False)
+
+    def test_hall_color_navigation(self):
+        matcher = TemplateMatcher()
+        specs = (BACK_GREEN, ENHANCE_TAB)
+        if not all((matcher.templates_root / a.template).is_file() for s in specs for a in s.anchors):
+            self.skipTest('缺少本地殿堂模板')
+
+        def render(*screens):
+            frame = np.zeros((1280, 720, 3), np.uint8)
+            for screen in screens:
+                for anchor in screen.anchors:
+                    x, y = (84, 1052) if screen == BACK_GREEN else anchor.roi[:2]
+                    with Image.open(matcher.templates_root / anchor.template) as im:
+                        frame[y:y+im.height, x:x+im.width] = np.asarray(im.convert('RGB'))[:, :, ::-1]
+            return frame
+
+        hall = render(*specs)
+        gray = np.repeat(hall.mean(axis=2, keepdims=True).astype(np.uint8), 3, axis=2)
+        for spec in specs:
+            self.assertGreaterEqual(matcher.match_screen(hall, spec).score, .99)
+            for negative in (render(COMMON_HOME), render(STORY_TAB), gray, hall // 2):
+                self.assertIsNone(matcher.match_screen(negative, spec))
+        for anchor in ENHANCE_TAB.anchors:
+            covered = hall.copy()
+            x, y, w, h = anchor.roi
+            covered[y:y+h, x:x+w] //= 2
+            self.assertIsNone(matcher.match_screen(covered, ENHANCE_TAB))
+        for frame, target, screen in ((hall, HOME_TAB, ENHANCE_TAB), (render(BACK_GREEN), (131, 1088), BACK_GREEN),
+                                      (render(ENHANCE_TAB), HOME_TAB, ENHANCE_TAB)):
+            result = self.simulate([frame, HOME], ('特殊轉籍',), matcher=matcher)
+            self.assertEqual(result.status, TaskStatus.SUCCESS)
+            self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
+            self.engine.tap.assert_called_once_with(*target, asserted_screen=screen.screen_id,
+                                                    allow_danger_band=screen == ENHANCE_TAB)
 
     def test_story_color_pair(self):
         matcher = TemplateMatcher()

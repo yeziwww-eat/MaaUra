@@ -10,7 +10,8 @@ from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.runtime.recovery import classify_recovery_frame, login_close_point, login_reward_allowed, wait_data_download
 from maaura.tasks._base import TaskResult, TaskStatus
-from maaura.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, LOGIN_SKIP, REDLINES, STORY_TAB
+from maaura.tasks.home.screens import (BACK, BACK_GREEN, BACK_KEY, CLOSE, ENHANCE_TAB, EXPECTED,
+                                       HOME_TAB, LOGIN_SKIP, REDLINES, STORY_TAB)
 from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
                                           COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE)
 from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
@@ -279,8 +280,9 @@ def _expected(ctx):
     if not root.joinpath(template).is_file():
         ctx.log(f'缺少 {template}，本轮禁用登录奖励图标跳过')
         expected = tuple(spec for spec in expected if spec != LOGIN_SKIP)
-    if all(root.joinpath(a.template).is_file() for a in STORY_TAB.anchors):
-        expected += (STORY_TAB,)
+    for spec in (STORY_TAB, ENHANCE_TAB, BACK_GREEN):
+        if all(root.joinpath(a.template).is_file() for a in spec.anchors):
+            expected += (spec,)
     return expected
 
 
@@ -304,9 +306,9 @@ def _known(ctx, frame, hit, escaping, sleep_fn):
         if ctx.settings['sync_resources'] and (failure := _refresh(ctx, frame, sleep_fn=sleep_fn)):
             return failure
         return TaskStatus.SUCCESS, '已回主页'
-    elif sid == STORY_TAB.screen_id:
+    elif sid in (STORY_TAB.screen_id, ENHANCE_TAB.screen_id):
         ctx.engine.tap(*HOME_TAB, asserted_screen=sid, allow_danger_band=True)
-    elif sid in (CLOSE.screen_id, BACK.screen_id, LOGIN_SKIP.screen_id):
+    elif sid in (CLOSE.screen_id, BACK.screen_id, BACK_GREEN.screen_id, LOGIN_SKIP.screen_id):
         x, y, w, h = hit.matched_roi
         cy = y + h // 2
         ctx.engine.tap(x + w // 2, cy, asserted_screen=sid, allow_danger_band=DANGER_Y_MIN <= cy <= DANGER_Y_MAX)
