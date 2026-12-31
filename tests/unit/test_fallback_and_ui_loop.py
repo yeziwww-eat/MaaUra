@@ -10,6 +10,7 @@ from PIL import Image
 from maaura.tasks._base import ScreenSpec
 from maaura.vision import FrameRingBuffer, MatchResult, Navigator, OcrItem, RedlineViolationError
 from maaura.vision.fallback import FallbackCategory as Category, classify_unknown_screen
+from maaura.vision.redline import RedlineKind, check_spend_guard
 
 
 DONE = ScreenSpec('test.done', ())
@@ -65,7 +66,9 @@ class FallbackTests(unittest.TestCase):
     def test_redline_templates_and_extra(self):
         for match in (hit(RED), hit(POP, True)):
             self.engine.match.return_value = match
-            self.assertEqual(self.classify(extra_templates=[POP]).action, 'abort_redline')
+            result = self.classify(extra_templates=[POP])
+            self.assertEqual(result.action, 'abort_redline')
+            self.assertTrue(result.redline_verdict.blocked)
         self.engine.match.return_value = hit(POP)
         result = self.classify(extra_templates=[POP])
         self.assertEqual((result.action, result.target_pos), ('tap_dismiss', (250, 720)))
@@ -73,14 +76,29 @@ class FallbackTests(unittest.TestCase):
         self.engine.tap.assert_not_called()
 
     def test_danger(self):
-        for word in ('寶石', '恢復藥', '購買', '交換', '兌換', '刪除', '放棄', '轉籍', '重置', '消耗',
-                     '確定要繼續', '確認要繼續', '花費', '付費', '支付', '再次獲得因子', '再次培育',
-                     '一起縮短時間', '轉蛋', '抽卡', '恢復道具', '回復道具', '彩虹結晶', '使用道具',
-                     '獲得寶石後購買', '再次參賽', '使用TP', '使用RP', '使用票券', '使用金幣', '培育結束'):
+        for word in ('寶石', '恢復藥', '使用寶石', '抽卡', '轉蛋確認', '消耗彩虹結晶', '使用道具',
+                     '恢復道具', '回復道具', '獲得寶石後購買', '補充TP', '補充RP', '回復TP', '回復RP',
+                     'TP恢復藥水', 'RP回復藥水'):
             with self.subTest(word=word):
                 result = self.classify(item(word, .4), item('取消'), item('OK'), expected_semantics=['OK'])
                 self.assertEqual((result.category, result.action, result.target_pos),
                                  (Category.REDLINE_SPEND, 'abort_redline', None))
+                self.assertTrue(result.redline_verdict.blocked)
+                self.assertEqual(self.classify(item('OK'), expected_semantics=[word, 'OK']).action, 'unknown_stop')
+        self.engine.tap.assert_not_called()
+        self.assertFalse(list(self.root.rglob('*.png')))
+
+    def test_non_fallback_pages(self):
+        for word in ('購買', '交換', '兌換', '刪除', '放棄', '轉籍', '重置', '消耗',
+                     '確定要繼續', '確認要繼續', '花費', '付費', '支付', '再次獲得因子', '再次培育',
+                     '一起縮短時間', '轉蛋', '彩虹結晶', '獲得寶石後需要', '再次參賽', '使用TP',
+                     '使用RP', '使用票券', '使用金幣', '培育結束'):
+            with self.subTest(word=word):
+                result = self.classify(item(word, .4), item('取消'), item('OK'), expected_semantics=['OK'])
+                self.assertEqual((result.category, result.action, result.target_pos),
+                                 (Category.UNKNOWN_UNSAFE, 'unknown_stop', None))
+                self.assertIsNone(result.redline_verdict)
+                self.assertTrue(result.reason.startswith('不可兜底页面：'))
                 self.assertEqual(self.classify(item('OK'), expected_semantics=[word, 'OK']).action, 'unknown_stop')
         self.engine.tap.assert_not_called()
         self.assertFalse(list(self.root.rglob('*.png')))
@@ -122,11 +140,76 @@ class FallbackTests(unittest.TestCase):
     def test_loop_redline(self):
         for match in (hit(DONE, True), hit(RED), None):
             self.engine.match.return_value = match
-            self.ocr.return_value = [item('刪除'), item('OK')]
-            with self.assertRaises(RedlineViolationError):
+            self.ocr.return_value = [item('補充RP'), item('OK')]
+            with self.assertRaises(RedlineViolationError) as caught:
                 self.loop(fallback_after_frames=1, fallback_after_s=0)
+            if match is None:
+                self.assertEqual(caught.exception.verdict, check_spend_guard('補充RP'))
         self.assertEqual(self.engine.dump_failure_frames.call_count, 3)
         self.engine.tap.assert_not_called()
+
+    def test_loop_waits_out_unsafe_page(self):
+        self.engine.match.side_effect = [None, None, hit(DONE)]
+        self.ocr.return_value = [item('刪除'), item('OK')]
+        self.assertEqual(self.loop(fallback_after_frames=1, fallback_after_s=0).status, 'matched')
+        self.engine.tap.assert_not_called()
+        self.engine.dump_failure_frames.assert_not_called()
+
+    def probe(self, **kwargs):
+        return self.nav.probe_unknown(self.frame, asserted_prefix='test', runtime_root=self.root, **kwargs)
+
+    def test_probe_reuses_items(self):
+        self.assertEqual(self.probe(items=[]).action, 'wait')
+        notice = self.probe(items=[item('連線錯誤'), item('OK')])
+        self.assertEqual((notice.action, notice.service_kind), ('service_notice', 'common.connection_error'))
+        for word in ('再次參賽', '轉籍', '刪除資料'):
+            self.assertEqual(self.probe(items=[item(word), item('OK')]).action, 'unknown')
+        result = self.probe(items=[item('領取')], expected_semantics=['领取'])
+        self.assertEqual((result.action, result.matched_label, self.nav.steps), ('dismissed', '领取', 1))
+        self.assertTrue(result.sample_path.is_file())
+        self.engine.tap.assert_called_once_with(250, 720, asserted_screen='test.fallback', allow_danger_band=False)
+        self.ocr.assert_not_called()
+
+    def test_probe_vetoes(self):
+        cancel = Event()
+        cancel.set()
+        for options in (dict(forbid_labels=['取消']), dict(forbid_words=['公告']),
+                        dict(forbid_cancel_with_confirm=True), dict(cancel_event=cancel)):
+            result = self.probe(items=[item('公告'), item('取消'), item('OK')], save_sample=False, **options)
+            self.assertEqual(result.action, 'unknown')
+        self.frame[1130:1140, 225:275] = 255
+        items = [item('關閉', y=1120)]
+        self.assertEqual(self.probe(items=items).action, 'unknown')
+        self.engine.tap.assert_not_called()
+        self.assertEqual(self.nav.steps, 0)
+        self.assertEqual(self.probe(items=items, allow_danger_band=True).action, 'dismissed')
+        self.engine.tap.assert_called_once_with(250, 1140, asserted_screen='test.fallback', allow_danger_band=True)
+        self.ocr.assert_not_called()
+
+    def test_probe_redlines(self):
+        verdict = check_spend_guard('補充RP')
+        guard = Mock(return_value=verdict)
+        self.ocr.return_value = [item('OK')]
+        with self.assertRaises(RedlineViolationError) as caught:
+            self.probe(extra_guard=guard)
+        self.assertIs(caught.exception.verdict, verdict)
+        guard.assert_called_once_with('ok', self.ocr.return_value)
+        self.ocr.assert_called_once()
+        for match, word, kind in ((None, '轉蛋確認', RedlineKind.GACHA_FORBIDDEN),
+                                  (hit(RED), 'OK', RedlineKind.REFILL_ASK_USER),
+                                  (hit(POP), '使用寶石', RedlineKind.GEM_SPEND_FORBIDDEN)):
+            self.engine.match.return_value = match
+            with self.assertRaises(RedlineViolationError) as caught:
+                self.probe(items=[item(word)], extra_templates=[POP])
+            self.assertEqual(caught.exception.verdict.kind, kind)
+        self.assertEqual(self.engine.dump_failure_frames.call_count, 4)
+        self.engine.tap.assert_not_called()
+
+    def test_probe_single_ocr(self):
+        self.ocr.return_value = [item('關閉')]
+        result = self.probe(extra_guard=lambda text, items: None, forbid_words=['公告'], save_sample=False)
+        self.assertEqual((result.action, result.sample_path), ('dismissed', None))
+        self.ocr.assert_called_once_with(self.frame, reason='fallback_classify')
 
     def test_popup_and_retry(self):
         self.engine.match.side_effect = [hit(POP), *[hit(STEP)]*5, hit(DONE)]

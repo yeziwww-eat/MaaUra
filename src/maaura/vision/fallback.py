@@ -17,7 +17,7 @@ from maaura.vision.maintenance import classify_service_notice, is_date_changed_t
 from maaura.vision.matcher import is_black_frame
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import (
-    DANGER_Y_MAX, DANGER_Y_MIN, check_gem_screen, check_redline_screen, check_spend_guard,
+    DANGER_Y_MAX, DANGER_Y_MIN, RedlineVerdict, check_redline_screen, check_spend_guard, verdict_for_fallback,
 )
 
 
@@ -40,29 +40,27 @@ class FallbackDecision:
     service_kind: str | None = None
     matched_label: str = ''
     sample_path: Path | None = None
+    redline_verdict: RedlineVerdict | None = None
 
 
 _VARIANTS = str.maketrans('刪棄縮領報藥線錯誤敗訊連遊戲啟資載過參', '删弃缩领报药线错误败讯连游戏启资载过参')
-_DANGER = ('购买', '交换', '兑换', '删除', '放弃', '转籍', '重置', '消耗', '确定要继续', '确认要继续',
-           '花费', '付费', '支付', '再次获得因子', '再次培育', '一起缩短时间', '转蛋', '抽卡', '恢复道具',
-           '回复道具', '恢复药', '回复药', '药水', '彩虹结晶', '再次参赛', '使用道具', '培育结束',
-           '使用tp', '使用rp', '使用票', '使用金币', 'tp回复', 'rp回复', 'tp恢复', 'rp恢复')
+_NON_FALLBACK_WORDS = (
+    '购买', '交换', '兑换', '删除', '放弃', '转籍', '重置', '消耗', '确定要继续', '确认要继续',
+    '花费', '付费', '支付', '再次获得因子', '再次培育', '一起缩短时间', '再次参赛', '培育结束',
+    '使用tp', '使用rp', '使用票', '使用金币',
+)
 _EXIT = ('关闭', '取消', '返回', '跳过', '略过')
 _ADVANCE = ('ok', '确定', '继续', 'tap')
 _LOADING = ('loading', 'connecting', '游戏启动中', '下载中')
 _UNKNOWN = FallbackDecision(FallbackCategory.UNKNOWN_UNSAFE, 'unknown_stop', '无唯一安全按钮')
 
 
-def _norm(text: str) -> str:
+def normalize_fallback_text(text: str) -> str:
     return normalize_for_match(text).translate(_VARIANTS)
 
 
-def _danger(text: str, *, semantics: bool = False) -> str:
-    for guard in (check_gem_screen, check_spend_guard):
-        verdict = guard(text)
-        if verdict.blocked:
-            return verdict.reason
-    for word in _DANGER:
+def _unsafe_word(text: str, *, semantics: bool = False) -> str:
+    for word in _NON_FALLBACK_WORDS + ('转蛋', '彩虹结晶', '药水', '有偿'):
         if word in text:
             return word
     if '宝石' in text and (semantics or not any(w in text for w in ('获得', '领取', '报酬'))
@@ -108,9 +106,7 @@ def _button(frame, item: OcrItem, label: str, *, target: bool) -> bool:
 
 
 def _choose(frame, pairs, semantics, root, save) -> FallbackDecision:
-    expected = {_norm(s) for s in semantics} - {''}
-    if any(_danger(s, semantics=True) for s in expected):
-        return _UNKNOWN
+    expected = {normalize_fallback_text(s) for s in semantics} - {''}
     labels = {s for s, _ in pairs}
     # 即使取消置信度过低也不降级去点旁边的确定。
     if '取消' in labels:
@@ -137,23 +133,36 @@ def _choose(frame, pairs, semantics, root, save) -> FallbackDecision:
 def classify_unknown_screen(frame: np.ndarray, *, engine: Any, expected_semantics: Sequence[str] = (),
                             extra_templates: Sequence[ScreenSpec] = (),
                             redline_specs: Sequence[ScreenSpec] = COMMON_REDLINE_SPECS,
-                            runtime_root: str | Path | None = None, save_sample: bool = True) -> FallbackDecision:
+                            runtime_root: str | Path | None = None, save_sample: bool = True,
+                            items: Sequence[OcrItem] | None = None) -> FallbackDecision:
     if frame.ndim != 3 or frame.shape[0] < frame.shape[1] or not frame.size or is_black_frame(frame):
         return FallbackDecision(FallbackCategory.LOADING_OR_TRANSITION, 'wait', '非竖屏或黑屏')
     hit = engine.match(frame, extra_templates, redline_specs=redline_specs)
     if hit is not None:
         sid = hit.screen_id
-        if hit.is_redline or check_redline_screen(sid).blocked or any(s.screen_id == sid for s in redline_specs):
-            return FallbackDecision(FallbackCategory.REDLINE_SPEND, 'abort_redline', sid, matched_label=sid)
-        if any(s.screen_id == sid for s in extra_templates):
-            return _tap(frame, sid, hit.matched_roi, runtime_root, save_sample)
-        return _UNKNOWN
-    items = engine.fullscreen_ocr_fallback(frame, reason='fallback_classify')
-    pairs = [(_norm(i.text), i) for i in items]
+        if hit.is_redline or check_redline_screen(sid).blocked:
+            return FallbackDecision(FallbackCategory.REDLINE_SPEND, 'abort_redline', sid, matched_label=sid,
+                                    redline_verdict=verdict_for_fallback(sid))
+    if items is None and hit is None:
+        items = engine.fullscreen_ocr_fallback(frame, reason='fallback_classify')
+    if items is None:
+        items = ()
+    pairs = [(normalize_fallback_text(i.text), i) for i in items]
     # 只排除底栏独立页签，不放过正文里的抽卡提示。
     text = ''.join(s for s, i in pairs if not (s == '转蛋' and i.box[1] + i.box[3] // 2 >= 1225))
-    if danger := _danger(text):
-        return FallbackDecision(FallbackCategory.REDLINE_SPEND, 'abort_redline', danger)
+    verdict = check_spend_guard(text)
+    if verdict.blocked:
+        return FallbackDecision(FallbackCategory.REDLINE_SPEND, 'abort_redline', verdict.reason,
+                                redline_verdict=verdict)
+    if word := _unsafe_word(text):
+        return FallbackDecision(FallbackCategory.UNKNOWN_UNSAFE, 'unknown_stop', f'不可兜底页面：{word}')
+    if any(check_spend_guard(s).blocked or _unsafe_word(s, semantics=True)
+           for s in map(normalize_fallback_text, expected_semantics)):
+        return _UNKNOWN
+    if hit is not None:
+        if any(s.screen_id == hit.screen_id for s in extra_templates):
+            return _tap(frame, hit.screen_id, hit.matched_roi, runtime_root, save_sample)
+        return _UNKNOWN
     labels = {s for s, _ in pairs}
     button = next((s for s in ('确定', '确认', 'ok', '返回标题', '下载') if s in labels), '')
     kind = classify_service_notice(text, text, button)

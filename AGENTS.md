@@ -34,6 +34,14 @@
    - 用事件驱动 `tap_and_wait(...)` / `ui_loop(...)` 替代固定 `time.sleep(>=1.0)`。
    - 每次实机运行必须输出 `[perf] task=... total=... caps=... tpl_hits=... roi_ocr=... full_ocr=...`。
 
+### 共享兜底五禁
+
+- `tasks/*` 只经 `Navigator.ui_loop` / `Navigator.probe_unknown` 兜底，禁止直接导入 `classify_unknown_screen` 或私写 `fallback_dismiss`。
+- 插件禁止手拼 `RedlineViolationError(RedlineVerdict(...))`；普通业务词不得升级为 `BLOCKED_REDLINE`。
+- `unknown_stop` 不点击、不立即抛错，由外层等待预算收敛。
+- `vision/engine.py` 禁止业务弹窗 OCR 特例；误撞应修模板锚点。
+- 禁止新增固定页面或按钮 OCR 认屏；`cli/hygiene.py` OCR 棘轮只降不涨。
+
 ## 3. 代码与工作区硬标准
 
 - **包导入唯一**：全仓统一 `from maaura.xxx import ...`，严禁 `sys.path.insert/append` 或双轨 `try/except ImportError`。

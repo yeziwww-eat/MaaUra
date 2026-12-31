@@ -11,7 +11,7 @@ DANGER_Y_MIN, DANGER_Y_MAX = 1090, 1265
 SCREEN_WIDTH, SCREEN_HEIGHT = 720, 1280
 
 # 绝不把单独「轉蛋」加入整屏红线，否则首页常驻底栏也会误拦。
-GEM_STRONG_WORDS = ('转蛋确认', '抽转蛋', '抽1次', '抽10次')
+GEM_STRONG_WORDS = ('转蛋确认', '确认转蛋', '抽转蛋', '抽1次', '抽10次', '抽卡')
 FORBID_CURRENCY_WORDS = ('宝石', '有偿')
 # 结晶仅拦消耗动词，不拦商店买入的结晶或结晶片商品。
 CRYSTAL_WORDS = ('彩虹结晶',)
@@ -21,7 +21,8 @@ REWARD_MARKERS = ('获得', '奖励', '報酬', '报酬', '領取', '领取')
 ASK_REFILL_WORDS = ('使用道具', '道具回复', '回复道具', '使用物品', '消耗道具',
                     '补充tp', '补充rp', 'tp补充', 'rp补充', '补充体力', '体力补充',
                     '补充體力', '體力补充', '补充道具', '道具补充',
-                    '恢复tp', '恢复rp', '回复tp', '回复rp', 'tp恢复', 'rp恢复')
+                    '恢复tp', '恢复rp', '回复tp', '回复rp', 'tp恢复', 'rp恢复', 'tp回复', 'rp回复',
+                    '恢复道具', '恢复药', '回复药', 'tp药水', 'rp药水')
 
 
 class RedlineKind(StrEnum):
@@ -84,12 +85,23 @@ def check_spend_guard(text: str) -> RedlineVerdict:
     verdict = check_gem_screen(text)
     if verdict.blocked:
         return verdict
-    text = normalize_for_match(text)
+    text = normalize_for_match(text).replace('藥', '药')
     if word := _hit(text, ASK_REFILL_WORDS):
         return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (word,), '恢复需询问用户')
     if (word := _hit(text, FORBID_CURRENCY_WORDS)) and not _hit(text, REWARD_MARKERS):
         return RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (word,), '疑似付费确认')
     return _SAFE
+
+
+def verdict_for_fallback(reason: str) -> RedlineVerdict:
+    """仅用于已标记为红线的自定义模板或旧版拦截决策。"""
+    verdict = check_redline_screen(reason)
+    if verdict.blocked:
+        return verdict
+    verdict = check_spend_guard(reason)
+    if verdict.blocked:
+        return verdict
+    return RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (reason,), reason)
 
 
 def assert_safe_click(x: int, y: int, *, asserted_screen: str | None,

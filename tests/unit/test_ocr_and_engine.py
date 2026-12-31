@@ -42,17 +42,16 @@ class VisionTests(unittest.TestCase):
         self.engine.matcher.match_candidates.return_value = hit
         return hit
 
-    def test_refill_continue_rechecks_remaining_redlines(self):
+    def test_match_preserves_hit_without_business_ocr(self):
         self.engine.connect()
         hit = self.refill_dialog()
-        candidate = MatchResult(COMMON_HOME.screen_id, .99, (0, 0, 10, 10), 2)
         match = self.engine.matcher.match_candidates
-        match.side_effect = [hit, candidate]
         original = self.frame.copy()
-        self.assertIs(self.engine.match(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS), candidate)
-        match.assert_called_with(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS[:2])
-        self.assertEqual([(c.args[1].only_rec, c.args[2].shape) for c in self.post.call_args_list],
-                         [(False, (560, 670, 3)), (False, (120, 640, 3))])
+        self.assertIs(self.engine.match(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS), hit)
+        match.assert_called_once_with(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS)
+        self.post.assert_not_called()
+        self.assertEqual(self.engine.perf.template_hits, 1)
+        self.assertEqual(self.engine.perf.roi_ocr_calls, 0)
         np.testing.assert_array_equal(self.frame, original)
         self.assertEqual(self.engine.perf.fullscreen_ocr_calls, 0)
 
@@ -63,6 +62,7 @@ class VisionTests(unittest.TestCase):
         self.assertIs(actual, hit)
         self.assertTrue(actual.is_redline)
         match.assert_called_once()
+        self.post.assert_not_called()
         self.assertEqual(self.engine.perf.fullscreen_ocr_calls, 0)
 
     def test_refill_unsafe_or_ambiguous(self):

@@ -12,14 +12,11 @@ from maaura.core.region import get_region
 from maaura.core.device import (DEFAULT_JOB_TIMEOUT_S, ConnectedDevice, DeviceConnectionError,
                                 capture_frame_bounded, check_frame_health, connect_controller, wait_job_bounded)
 from maaura.core.device_config import DeviceConfig, load_device_config
-from maaura.core.text_norm import normalize_for_match
 from maaura.tasks._base import PerfMetrics, ScreenSpec
-from maaura.vision.common_screens import continue_career_cancel
 from maaura.vision.frame_buffer import FrameRingBuffer
 from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.ocr import ROI, OcrItem, OcrRunner
 from maaura.vision.redline import assert_safe_click
-from maaura.vision.redline import GEM_SPEND_VERBS, check_gem_screen, check_spend_guard
 
 
 @dataclass(slots=True)
@@ -136,30 +133,8 @@ class VisionEngine:
     def match(self, frame: np.ndarray, candidates: Sequence[ScreenSpec], *,
               redline_specs: Sequence[ScreenSpec] = ()) -> MatchResult | None:
         hit = self.matcher.match_candidates(frame, candidates, redline_specs=redline_specs)
-        if hit is not None and hit.screen_id == 'common.refill_confirm' and self._is_continue_career_false_positive(frame):
-            remaining = tuple(s for s in redline_specs if s.screen_id != hit.screen_id)
-            hit = self.matcher.match_candidates(frame, candidates, redline_specs=remaining)
         self.perf.template_hits += int(hit is not None)
         return hit
-
-    def _is_continue_career_false_positive(self, frame) -> bool:
-        if self._runner is None:
-            return False
-        try:
-            items = self.ocr_roi(frame, (25, 280, 670, 560), only_rec=False)
-            # 通用双钮误撞继续培育；仅增强按钮对比度，避免降低原始置信门槛。
-            enhanced = frame.copy()
-            buttons = enhanced[860:980, 40:680]
-            buttons[:] = np.clip(buttons.astype(np.float32) * 1.5 - 64, 0, 255)
-            items += self.ocr_roi(enhanced, (40, 860, 640, 120), only_rec=False)
-            text = normalize_for_match(''.join(i.text for i in items))
-            unsafe = GEM_SPEND_VERBS + ('药', '藥', '物品', '消费', '支付', '扣除', '补给', '补給', '付费', 'tp', 'rp')
-            b, g, r = frame[895:945, 395:640, :3].astype(np.int16).transpose(2, 0, 1)
-            return (not check_spend_guard(text).blocked and not check_gem_screen(text).blocked
-                    and not any(word in text for word in unsafe) and ((g > 150) & (g > r+25) & (g > b+40)).mean() > .55
-                    and continue_career_cancel(frame, text, items) is not None)
-        except Exception:  # 复核失败必须保留恢复红线。
-            return False
 
     @property
     def _ocr(self) -> OcrRunner:

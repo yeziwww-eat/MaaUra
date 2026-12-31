@@ -44,7 +44,8 @@ COMMON_HOME = ScreenSpec(
     ),
 )
 
-COMMON_REDLINE_SPECS = (COMMON_GACHA, COMMON_REFILL_PANEL, COMMON_REFILL_CONFIRM)
+# 旧确认图只有通用白绿双钮，会误撞继续培育；保留符号但不作为独立红线锚点。
+COMMON_REDLINE_SPECS = (COMMON_GACHA, COMMON_REFILL_PANEL)
 
 
 def continue_career_cancel(frame, text, items):

@@ -43,6 +43,13 @@
 - **严禁堆砌固定死等 `time.sleep(>=1.0)`**：统一使用事件驱动短轮询 `tap_and_wait(...)` / `ui_loop(...)`，下一屏一到位立刻推进。
 - **必须输出性能遥测**：实机运行结果必须包含 `[perf] task=... total=... steps=... caps=... tpl_hits=... roi_ocr=... full_ocr=...`。
 
+### 共享兜底五禁
+- `tasks/*` 只经 `Navigator.ui_loop` / `Navigator.probe_unknown` 兜底，禁止直接导入 `classify_unknown_screen` 或私写 `fallback_dismiss`。
+- 插件禁止手拼 `RedlineViolationError(RedlineVerdict(...))`；普通业务词不得升级为 `BLOCKED_REDLINE`。
+- `unknown_stop` 不点击、不立即抛错，由外层等待预算收敛。
+- `vision/engine.py` 禁止业务弹窗 OCR 特例；误撞应修模板锚点。
+- 禁止新增固定页面或按钮 OCR 认屏；`cli/hygiene.py` OCR 棘轮只降不涨。
+
 ## 4. 边界严防、内部 Fail-Fast
 - **只在系统边界校验**：HTTP/CLI/配置文件、ADB/OCR/网络 IO、安全红线。非法输入立即抛明确错误或返回 4xx（写明字段名、实际值、期望值），严禁静默修补默认值。
 - **内部函数裸奔直传**：契约必有键直接 `d["k"]` / `obj.attr`，**严禁**用 `.get("k", "")`、`getattr(..., None)` 掩盖缺陷，**严禁**随意 `try/except Exception` 吞异常返回 `None/False/{}/[]`（除 `CustomRecognition` fail-closed 与明确声明的非关键日志旁路外）。

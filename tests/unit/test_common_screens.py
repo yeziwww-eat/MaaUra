@@ -7,6 +7,7 @@ from maaura.vision.common_screens import (
     COMMON_GACHA, COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_CONFIRM, COMMON_REFILL_PANEL,
 )
 from maaura.vision.matcher import TemplateMatcher
+from maaura.vision.redline import RedlineKind, check_redline_screen
 
 
 class CommonScreensTest(unittest.TestCase):
@@ -32,7 +33,9 @@ class CommonScreensTest(unittest.TestCase):
         self.assertIsNone(matcher.match_screen(other, COMMON_REFILL_CONFIRM))
 
     def test_redline_order_and_flags(self):
-        self.assertEqual(COMMON_REDLINE_SPECS, (COMMON_GACHA, COMMON_REFILL_PANEL, COMMON_REFILL_CONFIRM))
+        self.assertEqual(COMMON_REDLINE_SPECS, (COMMON_GACHA, COMMON_REFILL_PANEL))
+        self.assertNotIn(COMMON_REFILL_CONFIRM, COMMON_REDLINE_SPECS)
+        self.assertEqual(check_redline_screen(COMMON_REFILL_CONFIRM.screen_id).kind, RedlineKind.REFILL_ASK_USER)
         for spec in COMMON_REDLINE_SPECS:
             self.assertTrue(spec.is_redline, spec.screen_id)
         self.assertFalse(COMMON_HOME.is_redline)

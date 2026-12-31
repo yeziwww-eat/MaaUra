@@ -10,16 +10,25 @@ import numpy as np
 
 from maaura.tasks._base import PerfMetrics, ScreenSpec
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS
-from maaura.vision.fallback import FallbackDecision, classify_unknown_screen
+from maaura.vision.fallback import FallbackDecision, classify_unknown_screen, normalize_fallback_text
 from maaura.vision.matcher import MatchResult, is_black_frame
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import (
     DANGER_Y_MAX, DANGER_Y_MIN, RedlineKind, RedlineVerdict, RedlineViolationError, check_gem_screen,
-    check_redline_screen, check_spend_guard,
+    check_redline_screen, check_spend_guard, verdict_for_fallback,
 )
 
 Root = str | Path | None
 Handler = Callable[[MatchResult, np.ndarray], tuple[int, int] | bool | None]
+
+
+@dataclass(frozen=True, slots=True)
+class ProbeOutcome:
+    action: Literal['dismissed', 'wait', 'service_notice', 'unknown']
+    reason: str = ''
+    service_kind: str | None = None
+    matched_label: str = ''
+    sample_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,12 +253,57 @@ class Navigator:
         return decision
 
     def _fallback_guard(self, decision: FallbackDecision, root: Root) -> None:
-        verdict = check_redline_screen(decision.matched_label)
-        if not verdict.blocked:
-            refill = any(w in decision.reason for w in ('恢复', '回复', '药水', '使用道具'))
-            kind = RedlineKind.REFILL_ASK_USER if refill else RedlineKind.GEM_SPEND_FORBIDDEN
-            verdict = RedlineVerdict(True, kind, (decision.reason,), decision.reason)
+        verdict = decision.redline_verdict or verdict_for_fallback(decision.reason)
         self._guard(verdict, 'fallback', root)
+
+    def probe_unknown(
+        self, frame: np.ndarray, *, asserted_prefix: str, items: Sequence[OcrItem] | None = None,
+        expected_semantics: Sequence[str] = (), extra_templates: Sequence[ScreenSpec] = (),
+        redline_specs: Sequence[ScreenSpec] | None = None, allow_danger_band: bool = False,
+        forbid_labels: Sequence[str] = (), forbid_words: Sequence[str] = (),
+        forbid_cancel_with_confirm: bool = False,
+        extra_guard: Callable[[str, Sequence[OcrItem]], RedlineVerdict | None] | None = None,
+        cancel_event: Any = None, runtime_root: Root = None, save_sample: bool = True,
+    ) -> ProbeOutcome:
+        if redline_specs is None:
+            redline_specs = self.redline_specs or COMMON_REDLINE_SPECS
+        text = ''
+        labels = set()
+        if extra_guard or forbid_words or forbid_cancel_with_confirm:
+            if items is None and frame.ndim == 3 and frame.shape[0] >= frame.shape[1] and frame.size and not is_black_frame(frame):
+                items = self.engine.fullscreen_ocr_fallback(frame, reason='fallback_classify')
+            if items is not None:
+                normalized = [normalize_fallback_text(i.text) for i in items]
+                text, labels = ''.join(normalized), set(normalized)
+                if extra_guard is not None and (verdict := extra_guard(text, items)) is not None:
+                    self._guard(verdict, 'fallback', runtime_root)
+        decision = classify_unknown_screen(
+            frame, engine=self.engine, items=items, expected_semantics=expected_semantics,
+            extra_templates=extra_templates, redline_specs=redline_specs, runtime_root=runtime_root,
+            save_sample=save_sample,
+        )
+        if decision.action == 'abort_redline':
+            self._fallback_guard(decision, runtime_root)
+        if decision.action == 'service_notice':
+            return ProbeOutcome('service_notice', decision.reason, service_kind=decision.service_kind)
+        if decision.action == 'wait':
+            return ProbeOutcome('wait', decision.reason)
+        pos = decision.target_pos
+        if decision.action not in ('tap_target', 'tap_dismiss') or pos is None:
+            return ProbeOutcome('unknown', decision.reason)
+        label = normalize_fallback_text(decision.matched_label)
+        if decision.allow_danger_band and not allow_danger_band:
+            return ProbeOutcome('unknown', '危险带未授权')
+        if label in map(normalize_fallback_text, forbid_labels) or any(normalize_fallback_text(w) in text for w in forbid_words):
+            return ProbeOutcome('unknown', '命中禁点标签或页面词')
+        if forbid_cancel_with_confirm and label == '取消' and labels.intersection(('确认', '确定', 'ok', '继续')):
+            return ProbeOutcome('unknown', '取消与确认同屏')
+        if cancel_event is not None and cancel_event.is_set():
+            return ProbeOutcome('unknown', '取消请求')
+        self.engine.tap(*pos, asserted_screen=f'{asserted_prefix}.fallback', allow_danger_band=decision.allow_danger_band)
+        self.record_step()
+        return ProbeOutcome('dismissed', decision.reason, matched_label=decision.matched_label,
+                            sample_path=decision.sample_path)
 
     def ui_loop(self, expected: Sequence[ScreenSpec], handlers: Sequence[tuple[ScreenSpec, Handler]] = (), *,
                 safe_popups: Sequence[tuple[ScreenSpec, tuple[int, int] | None]] = (),
