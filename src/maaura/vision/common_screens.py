@@ -1,3 +1,4 @@
+from maaura.core.text_norm import normalize_for_match
 from maaura.tasks._base import ScreenAnchor, ScreenSpec
 
 
@@ -19,7 +20,7 @@ COMMON_REFILL_PANEL = ScreenSpec(
 )
 COMMON_REFILL_CONFIRM = ScreenSpec(
     "common.refill_confirm",
-    anchors=(ScreenAnchor("common/refill_confirm.png", (40, 845, 650, 110)),),
+    anchors=(ScreenAnchor("common/refill_confirm.png", (40, 845, 650, 110), 0.95),),
     is_redline=True,
 )
 COMMON_RACE_SKIP = ScreenSpec(
@@ -44,3 +45,23 @@ COMMON_HOME = ScreenSpec(
 )
 
 COMMON_REDLINE_SPECS = (COMMON_GACHA, COMMON_REFILL_PANEL, COMMON_REFILL_CONFIRM)
+
+
+def continue_career_cancel(frame, text, items):
+    # 灰显的删除入口与继续存档同屏，只允许白色取消和右侧继续同时存在。
+    text = normalize_for_match(text)
+    unsafe = ('宝石', '回复', '恢复', '购买', '转蛋', '抽卡', '补充', '道具', '消耗', '有偿', '彩虹结晶', '花费', '放棄', '放弃')
+    if '继续培育' not in text or any(word in text for word in unsafe):
+        return None
+
+    def unique(label, left, right, top, bottom):
+        hits = [(x+w//2, y+h//2) for i in items for x, y, w, h in [i.box]
+                if i.score >= .9 and normalize_for_match(i.text) == label
+                and left <= x+w/2 <= right and top <= y+h/2 <= bottom]
+        return hits[0] if len(hits) == 1 else None
+
+    if unique('继续培育', 260, 460, 260, 380) and unique('继续', 375, 665, 870, 970):
+        cancel = unique('取消', 50, 345, 870, 970)
+        if cancel and (frame[895:945, 80:325, :3] > 190).all(axis=2).mean() > .55:
+            return cancel
+    return None

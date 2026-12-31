@@ -8,7 +8,7 @@ from maaura.core.text_norm import normalize_for_match, parse_int
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.train import TrainPlugin, scenarios as setup, screens as s
 from maaura.tasks.train.guards import (is_hall_of_fame_limit_dialog, is_rental_auto_select_dialog,
-                                      parse_panel_remaining, parse_tp_cost_line)
+                                      is_continue_career_dialog, opening_pages, parse_panel_remaining, parse_tp_cost_line)
 from maaura.tasks.train.skill_buy import buy_skills, resolve_evolutions
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.matcher import frame_diff_score
@@ -397,7 +397,9 @@ def _resume_settlement(ctx, frame, header, text):
         return _settle(ctx, None, frame)
 
 
-def _resume(ctx, spec, frame, text, items, header, payload):
+def _resume(ctx, spec, frame, text, items, header, payload, allow_retire):
+    if not allow_retire and (is_hall_of_fame_limit_dialog(text) or '殿堂赛馬娘一覽' in header):
+        raise s.Review('单轮转籍后仍遇殿堂上限，防止死循环停止')
     if spec is None and '培育结束' in text:
         final, _ = s.settlement(ctx, frame)
         if '再次培育' in final and '前往主頁面' in final:
@@ -412,16 +414,29 @@ def _resume(ctx, spec, frame, text, items, header, payload):
         return handle_limit(ctx, frame, items, payload, from_list=True)
 
 
-def _opening_pages(seen):
-    if ('support', '開始培育！') in seen:
-        return s.SCHEDULE_PROMPT, s.FINAL_TITLE
-    if ('inherit', '繼續') in seen:
-        return s.SUPPORT_READY, s.SUPPORT
-    if ('character', '繼續') in seen:
-        return s.INHERIT, s.INHERIT_TITLE
-    if ('scenario', '繼續') in seen:
-        return ()
-    return s.SCENARIO, s.SCENARIO_TITLE
+def _opening_dialog(opening, frame, text, items, payload, seen):
+    if '继续培育' not in text:
+        return opening.rental(frame, text, items)
+    ctx, watch = opening.ctx, opening.watch
+    edges, _ = s.read(ctx, frame, (0, 0, 720, 210), (35, 925, 650, 320))
+    page = edges + text
+    # 原正文与页脚恰好切断两钮，保留原红线文本并同帧补读完整按钮。
+    extra, dialog = s.read(ctx, frame, (45, 270, 630, 710))
+    if not is_continue_career_dialog(frame, page + extra, dialog):
+        s.reject_destructive(page + extra)
+        sleep(.15)
+        return
+    if ctx.settings['dry_run']:
+        return TaskResult(Status.SKIPPED, '演练模式跳过继续培育弹窗', payload=payload)
+    key = ('continue_career', '繼續')
+    if key not in seen:
+        seen.add(key)
+        s.tap(ctx, 'train.continue_career', (520, 920))
+        watch.progress(monotonic())
+    elif monotonic() - watch.last_action > 8:
+        raise s.Review('继续培育弹窗点击未生效')
+    else:
+        sleep(.15)
 
 
 def _navigate(opening, frame, spec, seen, carousel):
@@ -448,7 +463,7 @@ def _start(ctx, payload, *, allow_retire=True):
     seen, seen_retry_home, carousel = set(), False, setup.Carousel()
     prev_frame, watch = None, opening.watch
     while monotonic() < watch.deadline:
-        frame, spec = s.observe(ctx, (*_opening_pages(seen), *expected))
+        frame, spec = s.observe(ctx, (*opening_pages(seen), *expected))
         if spec == s.TRAIN_PANEL:
             return _panel(ctx, frame)
         if spec in settlement:
@@ -463,14 +478,12 @@ def _start(ctx, payload, *, allow_retire=True):
             sleep(.15)
             continue
         text, items = s.read(ctx, frame, (45, 270, 630, 650))
-        if is_rental_auto_select_dialog(text):
-            if result := opening.rental(frame, text, items):
+        if is_rental_auto_select_dialog(text) or '继续培育' in text:
+            if result := _opening_dialog(opening, frame, text, items, payload, seen):
                 return result
             continue
         header, _ = s.read(ctx, frame, (0, 0, 720, 210))
-        if not allow_retire and (is_hall_of_fame_limit_dialog(text) or '殿堂赛馬娘一覽' in header):
-            raise s.Review('单轮转籍后仍遇殿堂上限，防止死循环停止')
-        if result := _resume(ctx, spec, frame, text, items, header, payload):
+        if result := _resume(ctx, spec, frame, text, items, header, payload, allow_retire):
             if allow_retire and payload.get('hall_home') and payload['hall_retired'] > 0 and not ctx.settings['dry_run']:
                 return _start(ctx, payload, allow_retire=False)
             return result

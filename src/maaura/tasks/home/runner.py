@@ -13,7 +13,7 @@ from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.home.screens import (BACK, BACK_GREEN, BACK_KEY, CLOSE, ENHANCE_TAB, EXPECTED,
                                        HOME_TAB, LOGIN_SKIP, REDLINES, STORY_TAB)
 from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
-                                          COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE)
+                                          COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE, continue_career_cancel)
 from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
                                        is_date_changed_text, is_title_screen, unsafe_download)
 from maaura.vision.ocr import OcrItem
@@ -116,6 +116,10 @@ def _recover(ctx, frame, *, starting, localized=False):
             return None, action
     if not text or any(word in text for word in ('connecting', 'loading', '下載中', '下载中')):
         return None, 'loading'
+    if cancel := continue_career_cancel(frame, text, items):
+        ctx.check_cancelled()
+        ctx.engine.tap(*cancel, asserted_screen='home.continue_career', allow_danger_band=False)
+        return None, 'advance'
     if dialog := _startup_dialog(ctx, frame, items, text):
         return dialog
     reason, action = _navigate(ctx, frame, items, text, starting)

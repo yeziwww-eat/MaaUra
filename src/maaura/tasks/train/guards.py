@@ -6,6 +6,7 @@ import numpy as np
 
 from maaura.core.text_norm import normalize_for_match, parse_remaining_seconds
 from maaura.tasks.train import screens as s
+from maaura.vision.common_screens import continue_career_cancel
 from maaura.vision.ocr import OcrItem
 
 
@@ -56,6 +57,23 @@ def _channels(frame, roi):
 def _green(frame, roi):
     _, g, r = _channels(frame, roi)
     return float(((g > 140) & (g-r > 35)).mean())
+
+
+def opening_pages(seen):
+    if ('support', '開始培育！') in seen:
+        return s.SCHEDULE_PROMPT, s.FINAL_TITLE
+    if ('inherit', '繼續') in seen:
+        return s.SUPPORT_READY, s.SUPPORT
+    if ('character', '繼續') in seen:
+        return s.INHERIT, s.INHERIT_TITLE
+    if ('scenario', '繼續') in seen:
+        return ()
+    return s.SCENARIO, s.SCENARIO_TITLE
+
+
+def is_continue_career_dialog(frame, text, items) -> bool:
+    return (continue_career_cancel(frame, text, items) is not None
+            and _green(frame, (390, 895, 250, 50)) > .55)
 
 
 def is_support_start_disabled(frame) -> bool:

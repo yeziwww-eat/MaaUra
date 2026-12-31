@@ -126,6 +126,19 @@ class HomeTests(unittest.TestCase):
                 self.assertEqual(self.popup(word, '關閉'), TaskStatus.BLOCKED_REDLINE)
                 self.engine.tap.assert_not_called()
 
+    def test_continue_career_only_cancels(self):
+        frame = np.full((1280, 720, 3), 150, np.uint8)
+        frame[895:945, 80:325] = 245
+        frame[895:945, 390:640] = (0, 210, 80)
+        items = [OcrItem('繼續培育', .99, (295, 308, 129, 38)), OcrItem('刪除資料', .99, (500, 340, 80, 30)),
+                 OcrItem('取消', .99, (164, 904, 74, 36)), OcrItem('繼續', .98, (480, 900, 75, 36))]
+        result = self.simulate([frame] * 11 + [HOME], items)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.tap.assert_called_once_with(201, 922, asserted_screen='home.continue_career', allow_danger_band=False)
+        for extra in ('使用道具', '寶石', items[-1]):
+            self.simulate([frame] * 11 + [HOME], [*items, extra])
+            self.engine.tap.assert_not_called()
+
     def test_fallback_cancel_or_hold(self):
         cancel = OcrItem('取消', .99, (120, 800, 120, 60))
         self.assertEqual(self.popup(cancel, '確定'), TaskStatus.SUCCESS)

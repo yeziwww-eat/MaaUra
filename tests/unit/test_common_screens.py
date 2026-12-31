@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 import numpy as np
 
@@ -9,6 +10,27 @@ from maaura.vision.matcher import TemplateMatcher
 
 
 class CommonScreensTest(unittest.TestCase):
+    def test_refill_rejects_similar_gray_buttons(self):
+        anchor, = COMMON_REFILL_CONFIRM.anchors
+        self.assertGreaterEqual(anchor.threshold, .95)
+        x, y, w, h = anchor.roi
+        tile = np.zeros((h, w), np.uint8)
+        tile[15:95, 20:290] = tile[15:95, 360:630] = 200
+        matcher = TemplateMatcher()
+        matcher.register_template_array(anchor.template, tile)
+        frame = np.zeros((1280, 720), np.uint8)
+        frame[y:y+h, x:x+w] = tile
+        hit = matcher.match_screen(frame, COMMON_REFILL_CONFIRM)
+        self.assertAlmostEqual(hit.score, 1., places=5)
+        self.assertTrue(hit.is_redline)
+        # 上下对称的模板与交替行噪声正交，按目标相关系数构造双钮负例。
+        noise = tile.std() * (1/.899**2 - 1)**.5
+        other = frame.astype(np.float32)
+        other[y:y+h, x:x+w] += noise * np.where(np.arange(h)[:, None] % 2, 1, -1)
+        probe = replace(COMMON_REFILL_CONFIRM, anchors=(replace(anchor, threshold=.8),))
+        self.assertAlmostEqual(matcher.match_screen(other, probe).score, .899, places=3)
+        self.assertIsNone(matcher.match_screen(other, COMMON_REFILL_CONFIRM))
+
     def test_redline_order_and_flags(self):
         self.assertEqual(COMMON_REDLINE_SPECS, (COMMON_GACHA, COMMON_REFILL_PANEL, COMMON_REFILL_CONFIRM))
         for spec in COMMON_REDLINE_SPECS:

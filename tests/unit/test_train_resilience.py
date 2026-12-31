@@ -24,6 +24,13 @@ NEWS = [item('周年活動公告', 200, 380), CLOSE]
 
 
 class ReplayWithFallback(Replay):
+    def capture(self, *, tag):
+        frame = super().capture(tag=tag)
+        if isinstance(self.screen, list) and any(i.text == '繼續培育' for i in self.screen):
+            frame[895:945, 80:325] = 245
+            frame[895:945, 390:640] = (0, 210, 80)
+        return frame
+
     def fullscreen_ocr_fallback(self, frame, *, reason):
         self.perf.fullscreen_ocr_calls += 1
         return self.screen
@@ -144,6 +151,23 @@ class TestTrainResilience(TestCase):
                 clock.return_value += seconds + .9
             with patch('maaura.tasks.train.runner.sleep', side_effect=advance):
                 return TrainPlugin().run(ctx)
+
+    def test_continue_career_once_or_rehearse(self):
+        dialog = [item('繼續培育', 350, 310), item('刪除資料', 530, 345),
+                  item('取消', 190, 911), item('繼續', 510, 911)]
+        result = self.play(dialog)
+        self.assertEqual((result.status, result.reason), (Status.SKIPPED, '演练模式跳过继续培育弹窗'))
+        self.assertEqual(self.engine.clicks, [])
+        result = self.play(*([dialog] * 14), dry_run=False)
+        self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '继续培育弹窗点击未生效'))
+        self.assertEqual(self.engine.clicks, [(520, 920)])
+        for page in (dialog[1:], dialog[:-1], dialog + [dialog[-1]]):
+            result = self.play(page, dry_run=False)
+            self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '疑似不可逆操作，停止培育'))
+            self.assertEqual(self.engine.clicks, [])
+        result = self.play(dialog + [item('使用道具', 300, 500)], dry_run=False)
+        self.assertEqual(result.status, Status.BLOCKED_REDLINE)
+        self.assertEqual(self.engine.clicks, [])
 
     def test_dry_run_preserves_pending_factor(self):
         factor = [item('因子獲得', 180, 10), item('再次獲得因子', 118, 1145), item('確定因子', 452, 1160)]
