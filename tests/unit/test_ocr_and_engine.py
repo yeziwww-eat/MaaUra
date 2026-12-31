@@ -11,7 +11,9 @@ from maaura.core.device import DEFAULT_PACKAGE_NAME, DeviceConnectionError, JobT
 from maaura.core.device_config import DeviceConfig
 from maaura.runtime.context import TaskContext
 from maaura.tasks._base import PerfMetrics
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import VisionEngine
+from maaura.vision.matcher import MatchResult
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import DangerZoneClickError, RedlineViolationError
 
@@ -26,6 +28,66 @@ class VisionTests(unittest.TestCase):
         self.post = self.tasker.post_recognition
         self.post.return_value.done, self.post.return_value.succeeded = True, False
         self.result = self.post.return_value.get
+
+    def refill_dialog(self, body='', title='繼續培育', right='繼續', score=.99):
+        self.frame[895:945, 80:325] = 255
+        self.frame[895:945, 395:640] = (25, 210, 135)
+        self.result.side_effect = [
+            SimpleNamespace(all_results=[OcrItem(title, .99, (271, 33, 126, 34)),
+                                         OcrItem(body, .95, (200, 200, 140, 32))]),
+            SimpleNamespace(all_results=[OcrItem('取消', .99, (124, 40, 75, 34)),
+                                         OcrItem(right, score, (440, 40, 77, 34))]),
+        ]
+        hit = MatchResult('common.refill_confirm', .983, (55, 858, 615, 82), 6, True)
+        self.engine.matcher.match_candidates.return_value = hit
+        return hit
+
+    def test_refill_continue_rechecks_remaining_redlines(self):
+        self.engine.connect()
+        hit = self.refill_dialog()
+        candidate = MatchResult(COMMON_HOME.screen_id, .99, (0, 0, 10, 10), 2)
+        match = self.engine.matcher.match_candidates
+        match.side_effect = [hit, candidate]
+        original = self.frame.copy()
+        self.assertIs(self.engine.match(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS), candidate)
+        match.assert_called_with(self.frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS[:2])
+        self.assertEqual([(c.args[1].only_rec, c.args[2].shape) for c in self.post.call_args_list],
+                         [(False, (560, 670, 3)), (False, (120, 640, 3))])
+        np.testing.assert_array_equal(self.frame, original)
+        self.assertEqual(self.engine.perf.fullscreen_ocr_calls, 0)
+
+    def assert_refill_blocked(self, hit):
+        match = self.engine.matcher.match_candidates
+        match.reset_mock()
+        actual = self.engine.match(self.frame, (), redline_specs=COMMON_REDLINE_SPECS)
+        self.assertIs(actual, hit)
+        self.assertTrue(actual.is_redline)
+        match.assert_called_once()
+        self.assertEqual(self.engine.perf.fullscreen_ocr_calls, 0)
+
+    def test_refill_unsafe_or_ambiguous(self):
+        self.engine.connect()
+        for body in ('回復TP', '補充RP', '使用寶石', '獲得寶石', '購買', '消費', '消耗', '藥水', '药', '道具',
+                     '恢復', '彩虹結晶', '轉蛋', '抽10次', '兌換', '支付'):
+            with self.subTest(body=body):
+                self.assert_refill_blocked(self.refill_dialog(body))
+        for title, right in (('回復RP', 'OK'), ('', 'OK'), ('', '繼續'), ('繼續培育', 'OK')):
+            self.assert_refill_blocked(self.refill_dialog(title=title, right=right))
+        self.assert_refill_blocked(self.refill_dialog(score=.89))
+        for left in (80, 395):
+            hit = self.refill_dialog()
+            self.frame[895:945, left:left+245] = 120
+            self.assert_refill_blocked(hit)
+
+    def test_refill_missing_or_failed_ocr(self):
+        hit = self.refill_dialog()
+        self.assert_refill_blocked(hit)
+        self.tasker.bind.assert_not_called()
+        self.engine.connect()
+        empty = SimpleNamespace(all_results=[])
+        for results in ([empty, empty], [RuntimeError('OCR')], [empty, TimeoutError()]):
+            self.result.side_effect = results
+            self.assert_refill_blocked(hit)
 
     def test_crop_and_fallback(self):
         self.result.return_value.all_results = [OcrItem(t, .9, (1, 2, 3, 4)) for t in ('票', ' ')]
