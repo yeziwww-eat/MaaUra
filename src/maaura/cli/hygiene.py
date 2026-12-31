@@ -36,11 +36,11 @@ MAX_FILES_PER_PLUGIN = 8
 # 每次迁移固定页面到模板后同步调低预算，防止旧调用回流。
 DEFAULT_NEW_PLUGIN_OCR_BUDGET = 3
 PLUGIN_OCR_BUDGET: dict[str, int] = {
-    "arena": 8,
+    "arena": 5,
     "daily_gifts": 0,
     "daily_race": 3,
     "home": 2,
-    "legend_race": 27,
+    "legend_race": 25,
     "monthly_shop": 1,
     "nationwide_tour": 1,
     "story": 5,

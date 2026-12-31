@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from maaura.cli.hygiene import check_workspace, count_plugin_ocr_calls
+from maaura.cli.hygiene import PLUGIN_OCR_BUDGET, check_workspace, count_plugin_ocr_calls
 from maaura.tasks._base import RiskLevel, TaskCategory, get_plugin_category
 from maaura.tasks.registry import get_plugin, plugin_ids
 
@@ -75,6 +75,7 @@ class HygieneGateTests(unittest.TestCase):
             self.assertEqual(check_workspace(root), [])
 
     def test_ocr_call_ratchet(self) -> None:
+        self.assertEqual(sum(PLUGIN_OCR_BUDGET.values()), 56)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             tasks = root / 'src/maaura/tasks'
@@ -92,7 +93,7 @@ class HygieneGateTests(unittest.TestCase):
     def test_registered_plugin_ocr_limits(self) -> None:
         limits = {
             'daily_gifts': 0, 'monthly_shop': 1, 'home': 2, 'daily_race': 3,
-            'arena': 8, 'legend_race': 27, 'nationwide_tour': 1, 'story': 5, 'train': 14,
+            'arena': 5, 'legend_race': 25, 'nationwide_tour': 1, 'story': 5, 'train': 14,
         }
         for plugin, limit in limits.items():
             with self.subTest(plugin=plugin), tempfile.TemporaryDirectory() as tmp:
