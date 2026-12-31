@@ -8,15 +8,16 @@ from maaura.core.clock import next_game_day_reset, now_local
 from maaura.core.text_norm import normalize_for_match
 from maaura.runtime.race_selector import RACE_INFO_ROI, SORT_ROI, SelectorStatus, parse_track_condition, select_best_runner
 from maaura.tasks._base import TaskResult, TaskStatus
+from maaura.tasks.legend_race import screens as s
 from maaura.tasks.legend_race.plugin import CHARACTERS, LegendRacePlugin
 from maaura.tasks.legend_race.screens import (
-    DAILY_CARD, RESUME_BTN_ROI, RESUME_RACE_ROI, RESUME_TITLE_ROI,
+    DAILY_CARD, RESUME_BTN_ROI, RESUME_RACE_ROI, RESUME_TITLE_ROI, hub_match as _hub_match,
     DATE_CHANGED, LEGEND_CHALLENGE_HUB, LEGEND_ENTRY, LEGEND_LIST, LEGEND_RACE_HUB, LEGEND_RESULT, LEGEND_SELECT,
 )
 from maaura.vision.common_screens import COMMON_HOME, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, race_skip_bright
 from maaura.vision.matcher import MatchResult
 from maaura.vision.navigator import NavigationTimeoutError, WaitOutcome
-from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard
+from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
 
 class _Skip(Exception):
@@ -96,15 +97,6 @@ def _locate(items, roi, labels, *, first=False):
             and roi[1] <= y < y+h <= roi[1]+roi[3]):
         raise _Skip('目标框越界')
     return x + w//2, y + h//2
-
-
-def _hub_match(ctx, frame, *specs):
-    hit = ctx.engine.match(frame, specs, redline_specs=ctx.navigator.redline_specs)
-    if hit and hit.is_redline:
-        ctx.engine.dump_failure_frames('legend_redline', runtime_root=ctx.runtime_root)
-        raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN,
-                                                  (hit.screen_id,), hit.screen_id))
-    return hit
 
 
 def _hub_target(ctx, page):
@@ -458,70 +450,101 @@ def _opponent(ctx, frame):
     return None
 
 
-def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm: bool = False, initial_stage=None):
+def _playback(ctx, frame, playback, last):
+    # 限于演出底部，避免把尚未消失的存档「繼續」再次点击。
+    roi = (180, 1090, 540, 155)
+    items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
+    _guard(ctx, ' '.join(i.text for i in items))
+    labels = tuple(map(_label, ('觀看結果', '观看结果', '快進', '快进', '继续')))
+    if len(items) == 1 and items[0].score >= .9:
+        label = _label(items[0].text)
+        if items[0].text == '參賽！' and 'lineup' not in playback:
+            if title := _lineup(ctx, frame, items[0]):
+                playback.update(lineup=True, resumed_race=title)
+                _click(ctx, (360, 1170), 'legend_race.resumed_lineup')
+                return 'race', last
+        elif label in labels and label != last and 'pre_lineup' not in playback:
+            _click(ctx, _locate(items, roi, labels), 'legend_race.playback')
+            last = label
+    return None, last
+
+
+def _wait(ctx, *targets, playback=None, opponent=False, allow_item_confirm=False, initial_stage=None, retry=None):
     started = time.perf_counter()
+    guard = s.NavigationGuard()
     stage = initial_stage
-    skips = []
-    last = None
+    skips, last = [], None
     for attempt in range(1, 721):
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='legend_race')
         expected = (LEGEND_LIST, COMMON_HOME) if stage in ('defeat', 'reward', 'returning') else targets
         if stage == 'reward' and (initial_stage or 'item_confirmed' in playback or 'resumed_race' in playback):
             expected += (LEGEND_CHALLENGE_HUB,)
-        hit = _hub_match(ctx, frame, DATE_CHANGED, *expected)
+        hit = _hub_match(ctx, frame, DATE_CHANGED, *expected, *((retry[0],) if retry else ()))
         if hit and hit.screen_id == DATE_CHANGED.screen_id:
-            raise _Skip('日期已变更，停止本轮')
+            raise s.NavigationStop('日期已变更，停止本轮', spent=playback is not None)
         if stage == 'reward' and hit and hit.screen_id == LEGEND_CHALLENGE_HUB.screen_id:
             ticket = ctx.engine.ocr_roi_text(frame, (575, 830, 55, 30), only_rec=True)
             _guard(ctx, ticket or '')
             if ticket != '0/1':
                 hit = None
-        if not hit and playback is None:
+        if not hit and playback is None and (opponent or LEGEND_LIST in targets):
             hit = _opponent(ctx, frame) if opponent else _is_resume_dialog(ctx, frame)
             if not hit and LEGEND_LIST in targets:
                 hit = _is_pre_lineup(ctx, frame)
             if not hit and COMMON_HOME in targets:
                 hit = _settlement(ctx, frame, 'summary', None)
-        if hit:
+        now = time.perf_counter()
+        if hit and retry and hit.screen_id == retry[0].screen_id:
+            if guard.retry(frame, retry[1], retry[2], now-started):
+                if retry[0] == LEGEND_LIST:
+                    _ticket(ctx, WaitOutcome(hit, frame, attempt, now-started))
+                _click(ctx, retry[2], hit.screen_id)
+        elif hit:
             return WaitOutcome(hit, frame, attempt, time.perf_counter() - started)
-        if stage:
+        elif stage:
+            before = stage
             stage = _settlement(ctx, frame, stage, playback, skips)
-        elif playback is not None:
+            if stage != before:
+                guard.misses = 0
+            elif stage in ('victory', 'defeat', 'reward', 'returning') and guard.unknown(ctx, frame, now, spent=True):
+                started = time.perf_counter()
+        elif playback is None:
+            if guard.unknown(ctx, frame, now, spent=False):
+                started = time.perf_counter()
+        else:
             if allow_item_confirm and 'item_confirmed' not in playback and _item_confirm(ctx, frame):
                 playback.update(item_confirmed=True, lineup=True)
-                stage = 'race'
-                started = time.perf_counter()
+                stage, started = 'race', time.perf_counter()
                 continue
-            if 'resumed_race' in playback and _paddock(ctx, frame, playback):
-                stage = 'race'
+            elif 'resumed_race' in playback and _paddock(ctx, frame, playback):
                 playback.setdefault('lineup', True)
-                started = time.perf_counter()
+                stage, started = 'race', time.perf_counter()
                 continue
-            # 限于演出底部，避免把尚未消失的存档「繼續」再次点击。
-            roi = (180, 1090, 540, 155)
-            items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
-            _guard(ctx, ' '.join(i.text for i in items))
-            labels = tuple(map(_label, ('觀看結果', '观看结果', '快進', '快进', '继续')))
-            if len(items) == 1 and items[0].score >= .9:
-                label = _label(items[0].text)
-                if items[0].text == '參賽！' and 'lineup' not in playback:
-                    if title := _lineup(ctx, frame, items[0]):
-                        stage = 'race'
-                        playback.update(lineup=True, resumed_race=title)
-                        _click(ctx, (360, 1170), 'legend_race.resumed_lineup')
-                elif label in labels and label != last and 'pre_lineup' not in playback:
-                    _click(ctx, _locate(items, roi, labels), 'legend_race.playback')
-                    last = label
+            else:
+                stage, last = _playback(ctx, frame, playback, last)
         # 实机完整赛程超过一分钟，拍摄和快进图标均不是确认按钮。
         racing = playback and 'lineup' in playback
         if time.perf_counter() - started >= (360 if racing else 45 if initial_stage else 15):
             break
         time.sleep(.65 if racing else .15)
-    raise NavigationTimeoutError(tuple(t.screen_id for t in targets), ())
+    paths = ctx.engine.dump_failure_frames('legend_timeout', runtime_root=ctx.runtime_root)
+    error = NavigationTimeoutError(tuple(t.screen_id for t in targets), paths)
+    if playback is None:
+        raise s.NavigationStop(str(error))
+    raise error
 
 
 def _tap(ctx, page, pos, *targets, danger=False):
+    for source in (COMMON_HOME, LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB, LEGEND_LIST):
+        if page.match.screen_id == source.screen_id:
+            _click(ctx, pos, source.screen_id)
+            return _wait(ctx, *targets, opponent=source == LEGEND_LIST, retry=(source, page.frame, pos))
+    if page.match.screen_id in ('legend_race.opponent', LEGEND_RESULT.screen_id):
+        _click(ctx, pos, page.match.screen_id)
+        if page.match.screen_id == LEGEND_RESULT.screen_id:
+            return _wait(ctx, *targets, initial_stage='returning', playback={})
+        return _wait(ctx, *targets)
     ctx.check_cancelled()
     outcome = ctx.navigator.tap_and_wait(pos, (DATE_CHANGED, *targets), asserted_screen=page.match.screen_id,
                                          allow_danger_band=danger, timeout_s=15, runtime_root=ctx.runtime_root)
@@ -575,11 +598,7 @@ def _enter(ctx):
     for hub in (LEGEND_RACE_HUB, LEGEND_CHALLENGE_HUB):
         if page.match.screen_id == hub.screen_id:
             pos, target = _hub_target(ctx, page)
-            if target == LEGEND_LIST:
-                _click(ctx, pos, page.match.screen_id)
-                page = _wait(ctx, LEGEND_LIST)
-            else:
-                page = _tap(ctx, page, pos, target, danger=1090 <= pos[1] <= 1265)
+            page = _tap(ctx, page, pos, target)
     return page
 
 
@@ -628,8 +647,7 @@ def _challenge(ctx, page, settings, verified, failed, payload):
     had_failed = bool(failed)
     name, pos, cursor = _target(ctx, page, settings, failed)
     # 详情与普通每日竞赛共用模板，必须从双锚点传奇列表进入。
-    _click(ctx, pos, page.match.screen_id)
-    page = _wait(ctx, LEGEND_ENTRY, LEGEND_SELECT, opponent=True)
+    page = _tap(ctx, page, pos, LEGEND_ENTRY, LEGEND_SELECT)
     from_opponent = page.match.screen_id == 'legend_race.opponent'
     modal = False
     if from_opponent:
@@ -711,6 +729,10 @@ def run_legend_race(ctx, *, plugin=None):
         status, reason = TaskStatus.SKIPPED, str(exc)
     except RedlineViolationError as exc:
         status, reason = TaskStatus.BLOCKED_REDLINE, str(exc)
+    except s.NavigationStop as exc:
+        status, reason = exc.status, str(exc)
+        if status == TaskStatus.RECOVERABLE and 'resumed_race' in payload:
+            status = TaskStatus.NEEDS_REVIEW
     except NavigationTimeoutError as exc:
         status, reason = TaskStatus.NEEDS_REVIEW, str(exc)
     finally:

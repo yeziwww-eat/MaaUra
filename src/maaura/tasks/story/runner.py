@@ -141,8 +141,6 @@ def _ex_reader(ctx, frame):
 
 def _ex_detail(ctx, frame):
     read = _ex_reader(ctx, frame)
-    if read(s.EX_TITLE) != '競賽詳情':
-        return None
     rank = re.search(r'第\d+話開放條件[:：]?\s*(?:前(\d+)名|第(\d+)名(?:以[內内])?)', read(s.EX_REQUIREMENT))
     if not rank or not 1 <= int(rank[1] or rank[2]) <= 18:
         return None
@@ -178,9 +176,11 @@ def _ex(ctx, frame, phase, cfg, race, payload):
     read = _ex_reader(ctx, frame)
 
     if phase == 'play':
+        if read(s.EX_TITLE) != '競賽詳情':
+            return None, phase
         detail = _ex_detail(ctx, frame)
         if not detail:
-            return None, phase
+            return None, 'unsafe_detail'
         if cfg['dry_run']:
             if cancel := read(s.EX_CANCEL, '取消'):
                 ctx.check_cancelled()
@@ -235,7 +235,7 @@ def _ex(ctx, frame, phase, cfg, race, payload):
     return Status.NEEDS_REVIEW, reason
 
 
-def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
+def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload, retry=False):
     character = cfg['category'] == 'character'
     if phase == 'ex_live' and not sid:
         return _ex(ctx, frame, phase, cfg, race, payload)
@@ -246,8 +246,12 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
     items = read(_LIST if listing else _DIALOG)
     text = normalize_for_match(''.join(i.text for i in items))
     if check_spend_guard(text).blocked or re.search('解放道具|[鑰钥]匙|购买|消耗|解[鎖锁]确认', text) or (
-            not listing and re.search('解[鎖锁]', text)):
+            not listing and s.unlock_risk(text)):
         return Status.BLOCKED_REDLINE, '禁止付费或道具解锁'
+    if retry:
+        if listing:
+            return _unread(frame, items, dispatched[:-1]), phase
+        phase = 'start'
     if phase == 'back':
         if sid == s.STORY_CATEGORIES.screen_id:
             return (508, 923), 'character'
@@ -300,12 +304,14 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload):
     return None, phase
 
 
-def _match(ctx, frame, phase, scopes):
+def _match(ctx, frame, phase, scopes, source):
     if phase == 'ex_live':
         hit = ctx.engine.match(frame, (COMMON_RACE_SKIP,), redline_specs=COMMON_REDLINE_SPECS)
         if hit:
             return hit
     expected = (s.CONNECTION_LOST, s.PLAY_DIALOG, *scopes.get(phase, ()))
+    if source:
+        expected += (source,)
     return ctx.engine.match(frame, expected, redline_specs=COMMON_REDLINE_SPECS)
 
 
@@ -340,21 +346,54 @@ def _back_to_categories(ctx, sid, cfg, payload, dispatched):
     return scopes
 
 
+def _poll(ctx, frame, sid, phase, cfg, dispatched, race, payload, guard, now):
+    retry = guard.source is not None and guard.source.screen_id == sid
+    try:
+        pos, target = _action(ctx, frame, sid, phase, cfg, dispatched, race, payload, retry)
+        if target == 'unsafe_detail':
+            guard.unsafe = True
+        if sid or pos or guard.unsafe or phase in ('playing', 'skip') or (phase.startswith('ex_') and phase != 'ex_reward'):
+            guard.misses = 0
+        else:
+            return guard.unknown(ctx, frame, now)
+    except (RedlineViolationError, _UnlockBlocked) as exc:
+        return Status.BLOCKED_REDLINE, str(exc)
+    if retry and not isinstance(pos, Status):
+        guard.retry(ctx, pos, now)
+        return None, phase
+    return pos, target
+
+
+def _dispatch(ctx, sid, phase, pos, target, dispatched):
+    ctx.check_cancelled()
+    ctx.engine.tap(*pos, asserted_screen=sid or f'story.{phase}',
+                   allow_danger_band=sid == COMMON_HOME.screen_id or target == 'skip' or phase == 'skip' or
+                   target == 'ex_select' or phase in ('ex_result', 'ex_paddock', 'ex_start', 'ex_finish', 'ex_live'))
+    ctx.navigator.record_step()
+    # 开播后只接受播放器控件；加载残帧不得再次触发确认。
+    if target == 'play':
+        dispatched.append(pos)
+    elif target == 'ex_select':
+        dispatched.pop()
+
+
 def _run(ctx, cfg, payload):
     scopes = _scopes(cfg)
+    guard = s.NavigationGuard()
     phase, dispatched, skips = 'start', [], []
     race, landscape, deadline = {}, False, monotonic() + 15
-    while monotonic() < deadline:
+    while (now := monotonic()) < deadline:
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag=phase)
         if frame.shape[1] > frame.shape[0]:
+            guard = s.NavigationGuard()
             if not landscape:
                 landscape, deadline = True, monotonic() + 15
             sleep(.5)
             continue
         if landscape:
             landscape, deadline = False, monotonic() + 25
-        hit = _match(ctx, frame, phase, scopes)
+        hit = _match(ctx, frame, phase, scopes, guard.source)
         sid = hit.screen_id if hit else None
         if hit and hit.is_redline:
             status, reason = Status.BLOCKED_REDLINE, sid
@@ -365,40 +404,31 @@ def _run(ctx, cfg, payload):
         if sid == s.CONNECTION_LOST.screen_id:
             status, reason = Status.RECOVERABLE, '剧情通信断连'
             break
-        try:
-            pos, target = _action(ctx, frame, sid, phase, cfg, dispatched, race, payload)
-        except (RedlineViolationError, _UnlockBlocked) as exc:
-            status, reason = Status.BLOCKED_REDLINE, str(exc)
-            break
+        pos, target = _poll(ctx, frame, sid, phase, cfg, dispatched, race, payload, guard, now)
         if isinstance(pos, Status):
             status, reason = pos, target
             break
-        if target == 'back':
+        if target == 'tapped':
+            deadline = max(deadline, monotonic() + 15)
+        elif target == 'back':
+            guard = s.NavigationGuard()
             scopes = _back_to_categories(ctx, sid, cfg, payload, dispatched)
             phase, deadline = 'back', monotonic() + 15
         elif pos:
-            ctx.check_cancelled()
-            ctx.engine.tap(*pos, asserted_screen=sid or f'story.{phase}',
-                           allow_danger_band=sid == COMMON_HOME.screen_id or target == 'skip' or phase == 'skip' or
-                           target == 'ex_select' or phase in ('ex_result', 'ex_paddock', 'ex_start', 'ex_finish', 'ex_live'))
-            ctx.navigator.record_step()
+            _dispatch(ctx, sid, phase, pos, target, dispatched)
             if target == 'cancelled':
                 status, reason = Status.SKIPPED, 'dry_run 拦截：已核验免费未读话数，开播前停手'
                 break
-            # 开播后只接受播放器控件；加载残帧不得再次触发确认。
-            if target == 'play':
-                dispatched.append(pos)
-            elif target == 'ex_select':
-                dispatched.pop()
             # 首次练习赛没有观看结果按钮，3200 米全程播放超过三分钟。
             budget = {'play': 25, 'playing': 20, 'reward': 25, 'ex_live': 330, 'ex_start': 35}
-            phase, deadline = target, monotonic() + budget.get(target, 15)
+            tapped = monotonic()
+            guard.arm(sid, pos, tapped)
+            phase, deadline = target, tapped + budget.get(target, 15)
         elif target == 'ex_decide' and phase != target:
             phase, deadline = target, monotonic() + 15
         sleep(.08 if phase == 'ex_live' else .12)
     else:
-        navigation = phase in ('start', 'category', 'parts', 'chapters', 'character', 'list')
-        status = Status.RECOVERABLE if landscape or navigation else Status.NEEDS_REVIEW
+        status = Status.NEEDS_REVIEW if guard.unsafe else Status.RECOVERABLE
         reason = '剧情切入横屏过场未切回竖屏' if landscape else f'等待剧情 {phase} 超时'
     return status, reason, phase
 
