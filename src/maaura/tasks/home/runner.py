@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 
 import numpy as np
 
@@ -271,6 +272,10 @@ def _expected(ctx):
     template = LOGIN_SKIP.anchors[0].template
     root = ctx.engine.matcher.templates_root
     expected = EXPECTED
+    anchor = BACK.anchors[0]
+    if not root.joinpath(anchor.alternates[0]).is_file():
+        legacy = replace(BACK, anchors=(replace(anchor, alternates=(), color_tolerance=None),))
+        expected = tuple(legacy if spec == BACK else spec for spec in expected)
     if not root.joinpath(template).is_file():
         ctx.log(f'缺少 {template}，本轮禁用登录奖励图标跳过')
         expected = tuple(spec for spec in expected if spec != LOGIN_SKIP)

@@ -32,7 +32,7 @@ class HomeTests(unittest.TestCase):
         self.logs = []
 
     def simulate(self, frames, texts=(), tp=(26, 100), box=(300, 800, 120, 60), has_skip=True,
-                 assets=None, **settings):
+                 assets=None, matcher=None, **settings):
         plugin = HomePlugin()
         engine = self.engine = Mock(perf=PerfCounter(), package_name=DEFAULT_PACKAGE_NAME)
         engine.matcher.templates_root.joinpath.return_value.is_file.return_value = has_skip
@@ -49,7 +49,7 @@ class HomeTests(unittest.TestCase):
         def match(frame, candidates, *, redline_specs):
             self.assertCountEqual(redline_specs, COMMON_REDLINE_SPECS)
             if isinstance(frame, np.ndarray):
-                return None
+                return matcher.match_candidates(frame, candidates, redline_specs=redline_specs) if matcher else None
             for spec in (*redline_specs, *candidates):
                 if frame == spec.screen_id:
                     engine.perf.template_hits += 1
@@ -420,6 +420,22 @@ class HomeTests(unittest.TestCase):
         self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.challenge_hub', allow_danger_band=True)
         self.simulate([None] * 11 + [HOME], items)
         self.engine.tap.assert_not_called()
+
+    def test_plain_back_without_fallback(self):
+        matcher = TemplateMatcher()
+        frame = np.zeros((1280, 720, 3), np.uint8)
+        hall = frame.copy()
+        for a in COMMON_HOME.anchors:
+            x, y = a.roi[:2]
+            with Image.open(matcher.templates_root / a.template) as im:
+                frame[y:y+im.height, x:x+im.width] = np.asarray(im.convert('RGB'))[:, :, ::-1]
+        self.assertIsNone(matcher.match_screen(frame, BACK))
+        with Image.open(matcher.templates_root / BACK.anchors[0].alternates[0]) as image:
+            hall[1053:1101, 31:127] = np.asarray(image)[:, :, ::-1]
+        result = self.simulate([hall, frame], ('轉籍',), matcher=matcher)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
+        self.engine.tap.assert_called_once_with(79, 1077, asserted_screen='home.back', allow_danger_band=False)
 
     def test_story_color_pair(self):
         matcher = TemplateMatcher()
