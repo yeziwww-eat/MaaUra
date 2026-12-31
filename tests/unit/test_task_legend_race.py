@@ -352,11 +352,12 @@ class LegendRaceTests(unittest.TestCase):
                          enabled=True, dry_run=False)
 
     def test_modal_blank(self):
-        self.assertEqual(self.modal().status, TaskStatus.SUCCESS)
+        self.assertEqual(self.modal().status, TaskStatus.SKIPPED)
+        self.select.assert_not_called()
         self.assertEqual([c.args[1] for c in self.engine.ocr_roi_text.call_args_list if c.args[0] is LEGEND_SELECT],
-                         [(604, 9, 82, 30)] * 2)
+                         [(604, 9, 82, 30)])
         self.assertEqual([c.args for c in self.engine.tap.call_args_list],
-                         [(110, 515), (145, 686), (513, 1181), (360, 1080), (361, 1182)])
+                         [(110, 515), (145, 686), (513, 1181)])
         self.assertTrue(self.engine.tap.call_args_list[2].kwargs['allow_danger_band'])
 
     def test_modal_track_details(self):
@@ -382,7 +383,8 @@ class LegendRaceTests(unittest.TestCase):
 
     def test_modal_border_noise(self):
         result = self.modal(entry='[', select=('[', ']'))
-        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(result.status, TaskStatus.SKIPPED)
+        self.select.assert_not_called()
         self.assertEqual(self.engine.tap.call_args_list[2].args, (513, 1181))
 
     def test_modal_unknown_entry(self):
@@ -512,7 +514,7 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(taps[0].kwargs, dict(asserted_screen='legend_race.paddock', allow_danger_band=True))
 
     def item_race(self, *, selected=None, missing=None, before='1', row='消耗1', pre=False, paddock=False,
-                  title=None):
+                  title=None, skip_frames=(), mismatch=False, dim=False):
         frame = np.full((1280, 720, 3), 250, np.uint8)
         for x, y in ((186, 830), (396, 912)):
             if missing != x:
@@ -525,6 +527,8 @@ class LegendRaceTests(unittest.TestCase):
         transition = ['', '', '', '', title or '東京優駿（日本打比）HARD', 'EX'] if paddock else []
         tail = ['', '限時特賣開放', '取消', '前往限時特賣', '勝利報酬', '參賽報酬', '繼續', '0/1'] if paddock else ['每日傳奇競賽', '返回']
         if paddock:
+            transition += ['', '', '']
+        if dim:
             transition += ['', '', '']
         self.engine.ocr_roi_text.side_effect = prefix + ['', '選擇道具', '請選擇道具', row,
             '取消', '參賽！', '消耗1', before, '1', '0', '1', *transition, '', '', '',
@@ -542,21 +546,42 @@ class LegendRaceTests(unittest.TestCase):
             items.extend((OcrItem(text, .96, roi),) for text, roi in (
                 ('前往競賽', (380, 1148, 170, 55)), ('觀看結果', (175, 1148, 155, 55)),
                 ('返回', (32, 1150, 90, 50))))
-            items.append((OcrItem(title or '東京優駿（日本打比)HARD', .979 if title else .96, (170, 20, 380, 50)),))
+            shown = '其他競賽HARD' if mismatch else title or '東京優駿（日本打比)HARD'
+            items.append((OcrItem(shown, .979 if title else .96, (170, 20, 380, 50)),))
             items.append((OcrItem('參賽！', .96, (313, 1152, 85, 36)),))
         self.engine.ocr_roi.side_effect = [*items,
             (OcrItem('名次表', .99, (158, 1161, 91, 33)), OcrItem('繼續', .97, (479, 1162, 72, 31)))]
         with patch('maaura.tasks.legend_race.runner.time.sleep'):
             return self.play(*start, 'watch', frame, frame, *([frame, frame] if paddock else []),
-                             *(['watch']*(6 if paddock else 4)), LEGEND_CHALLENGE_HUB if paddock else LEGEND_LIST,
+                             *skip_frames, *(['watch']*(6 if paddock else 4)), LEGEND_CHALLENGE_HUB if paddock else LEGEND_LIST,
                              enabled=True, dry_run=False,
                              mode='target_name', target_name='東海帝皇')
 
+    def test_paid_paddock_mismatch(self):
+        result = self.item_race(pre=True, paddock=True, mismatch=True)
+        self.assertEqual(result.status, TaskStatus.NEEDS_REVIEW)
+        self.assertTrue(result.payload['ticket_spent'])
+        self.assertEqual(self.engine.tap.call_args.args, (513, 910))
+
+    def test_placeholder_loss_and_duplicate_badges(self):
+        self.ctx = replace(self.ctx, allow_unverified=True)
+        cards = (OcrItem('NEW', .99, (35, 474, 60, 30)), OcrItem('未首通', .99, (55, 488, 70, 30)),
+                 OcrItem('NEW', .99, (255, 480, 60, 30)), OcrItem('重砲', .99, (265, 540, 70, 30)))
+        self.engine.ocr_roi.side_effect = [cards, (OcrItem('出賽', .99, (300, 1020, 120, 40)),)]
+        self.engine.ocr_roi_text.side_effect = ['1/1', '1/1', '敗北']
+        result = self.play(LEGEND_LIST, LEGEND_ENTRY, LEGEND_RESULT, LEGEND_LIST, mode='sequence',
+                           sequence_cursor=2, enabled=True, dry_run=False)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(self.engine.tap.call_args_list[0].args, (135, 529))
+        self.assertEqual(result.payload['persist_settings'], {'sequence_cursor': 1})
+        self.assertNotIn('col0_', str(result.payload))
+
     def test_race_skip_brightness(self):
         match = self.match
+        animation = self.watch.copy()
 
         def with_skip(frame, candidates, *, redline_specs):
-            if frame is self.watch and candidates[0].screen_id == 'common.race_skip':
+            if frame is animation and candidates[0].screen_id == 'common.race_skip':
                 self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
                 return candidates[0]
             return match(frame, candidates, redline_specs=redline_specs)
@@ -565,8 +590,11 @@ class LegendRaceTests(unittest.TestCase):
         for value, count in ((110, 0), (250, 1)):
             with self.subTest(value=value):
                 self.engine.reset_mock()
-                self.watch[1192:1254, 532:592] = value
-                result = self.item_race(pre=True, paddock=True)
+                animation[1192:1254, 532:592] = value
+                result = self.item_race(pre=True, paddock=True, skip_frames=[animation]*2 if count else [animation],
+                                        dim=not count)
+                reads = [c for c in self.engine.ocr_roi_text.call_args_list if c.args[0] is animation]
+                self.assertEqual(len(reads), 0 if count else 3)
                 self.assertEqual((result.status, result.payload['outcome']), (TaskStatus.SUCCESS, 'WIN'))
                 taps = [c for c in self.engine.tap.call_args_list if c.args == (561, 1223)]
                 self.assertEqual(len(taps), count)

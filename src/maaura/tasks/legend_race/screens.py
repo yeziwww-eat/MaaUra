@@ -2,11 +2,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from maaura.core.text_norm import normalize_for_match
 from maaura.tasks._base import ScreenAnchor, ScreenSpec, TaskStatus
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS
-from maaura.vision.fallback import classify_unknown_screen
-from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError
+from maaura.vision.redline import RedlineViolationError, check_redline_screen
 
 
 def _anchor(name, x, y, w, h, tolerance=None):
@@ -39,35 +37,8 @@ def hub_match(ctx, frame, *specs):
     hit = ctx.engine.match(frame, specs, redline_specs=ctx.navigator.redline_specs)
     if hit and hit.is_redline:
         ctx.engine.dump_failure_frames('legend_redline', runtime_root=ctx.runtime_root)
-        raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN,
-                                                  (hit.screen_id,), hit.screen_id))
+        raise RedlineViolationError(check_redline_screen(hit.screen_id))
     return hit
-
-
-def fallback_dismiss(ctx, frame, *, reason='legend_unknown') -> tuple[str, str]:
-    decision = classify_unknown_screen(frame, engine=ctx.engine, redline_specs=COMMON_REDLINE_SPECS,
-                                       runtime_root=ctx.runtime_root)
-    if decision.action == 'service_notice':
-        if decision.service_kind in ('common.maintenance', 'common.app_update'):
-            return 'service', decision.service_kind
-        return 'recoverable', decision.reason
-    if decision.action == 'wait':
-        return 'wait', ''
-    label = normalize_for_match(decision.matched_label)
-    forbidden = ('删除', '刪除', '参赛', '參赛', '购买', '消耗', '使用', '开始', '放弃', '放棄')
-    if decision.action == 'abort_redline' or any(word in label for word in forbidden):
-        raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (label,), decision.reason))
-    if decision.action != 'tap_dismiss' or decision.target_pos is None:
-        return 'unknown', ''
-    x, y = decision.target_pos
-    # 续赛、名单和扣券框都可能只剩「繼續」可读，不能用它绕过完整核验。
-    if (534 <= x <= 669 and 459 <= y <= 521) or y >= 1090 or label == '继续':
-        return 'unknown', ''
-    ctx.check_cancelled()
-    ctx.engine.tap(x, y, asserted_screen=reason, allow_danger_band=False)
-    ctx.navigator.record_step()
-    ctx.log(f'[fallback] {reason} {label} sample={decision.sample_path}')
-    return 'tapped', decision.matched_label
 
 
 class NavigationStop(RuntimeError):
@@ -92,10 +63,15 @@ class NavigationGuard:
         if self.misses < 3 or now - self.since < 1.5 or self.dismissed >= 3:
             return False
         self.misses = 0
-        action, detail = fallback_dismiss(ctx, frame)
-        if action in ('service', 'recoverable'):
-            raise NavigationStop(detail, spent=spent)
-        if action == 'tapped':
+        # 防止误点刪除資料，或用繼續绕过出赛核验。
+        result = ctx.navigator.probe_unknown(
+            frame, asserted_prefix='legend_race', redline_specs=COMMON_REDLINE_SPECS,
+            allow_danger_band=False, forbid_labels=('继续',), forbid_boxes=((534, 459, 136, 63),),
+            cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
+        if result.action == 'service_notice':
+            raise NavigationStop(result.service_kind or result.reason, spent=spent)
+        if result.action == 'dismissed':
+            ctx.log(f'[fallback] {result.matched_label} sample={result.sample_path}')
             self.dismissed += 1
             return True
         return False

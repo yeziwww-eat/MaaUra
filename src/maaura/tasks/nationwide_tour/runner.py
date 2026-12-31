@@ -8,9 +8,8 @@ from maaura.core.text_norm import normalize_for_match, normalize_text, parse_rem
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.nationwide_tour import NationwideTourPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.fallback import classify_unknown_screen
-from maaura.vision.matcher import match_color_points
-from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError, check_spend_guard
+from maaura.vision.matcher import TemplateMatcher, match_color_points, to_gray_f32
+from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
 
 class Stop(Exception):
@@ -47,6 +46,7 @@ class Tour:
         self.pending = None
         self.home_taps = 0
         self.targets = set(self.cfg['venues'])
+        self.next_slot = None
 
     def read(self, roi, *, detect=False):
         items = self.engine.ocr_roi(self.frame, roi, only_rec=not detect)
@@ -55,8 +55,11 @@ class Tour:
         line = normalize_text(re.sub(r'^\s*①(?=\s*[還还]有)', '', raw))
         for raw_text in [line, *(i.text for i in items if len(items) > 1)]:
             text = normalize_for_match(raw_text).replace('縮', '缩')
-            if check_spend_guard(text).blocked or any(w in text for w in ('缩短时间', '消耗tp', '使用tp')):
-                raise Stop('禁止缩时或消费：' + text, Status.BLOCKED_REDLINE)
+            verdict = check_spend_guard(text)
+            if verdict.blocked:
+                raise RedlineViolationError(verdict)
+            if '消耗tp' in text or '使用tp' in text:
+                raise Stop('禁止巡演消耗 TP')
         if (detect or len(items) == 1) and all(.90 <= i.score <= 1 for i in items):
             return line
         return ''
@@ -127,31 +130,16 @@ class Tour:
         return next((name for name, spec in pages.items() if spec == self.spec), None)
 
     def fallback(self):
-        # 通用词库不认识巡演缩时；异常弹窗先补查巡演专属禁词及遮住标题的确认面板。
-        dialog = self.read((40, 90, 640, 1035), detect=True)
-        if (s.CONFIRM in dialog or '開始巡演' in dialog or '開始巡演' in self.read(s.QUESTION)
-                or self.read(s.START) in ('開始', '開始!') or '賽場】' in self.read(s.NAME)):
-            raise Stop('疑似巡演确认页，禁止兜底')
-        result = classify_unknown_screen(self.frame, engine=self.engine, redline_specs=COMMON_REDLINE_SPECS,
-                                         runtime_root=self.ctx.runtime_root)
-        if result.action == 'abort_redline':
-            verdict = check_spend_guard(result.reason)
-            if verdict.blocked:
-                raise RedlineViolationError(verdict)
-            raise RedlineViolationError(RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, reason=result.reason))
+        # 目录常驻缩时按钮不是消费确认；即使误识为关闭也不能点击。
+        result = self.ctx.navigator.probe_unknown(
+            self.frame, asserted_prefix='nationwide_tour', redline_specs=COMMON_REDLINE_SPECS,
+            allow_danger_band=False, forbid_boxes=((352, 1042, 167, 80),),
+            forbid_words=('缩短时间', '縮短時間', '消耗tp', '使用tp', '開始巡演', '开始巡演'),
+            cancel_event=self.ctx.cancel_event, runtime_root=self.ctx.runtime_root)
         if result.action == 'service_notice':
             status = {'common.maintenance': Status.MAINTENANCE, 'common.app_update': Status.APP_UPDATE_REQUIRED}
             raise Stop(result.reason, status.get(result.service_kind, Status.RECOVERABLE))
-        if result.action != 'tap_dismiss' or not result.target_pos:
-            return result.action == 'wait'
-        x, y = result.target_pos
-        if y >= 1090 or (352 <= x < 519 and 1042 <= y < 1122):
-            return False
-        self.ctx.check_cancelled()
-        self.ctx.log(f'巡演清障 {result.reason} sample={result.sample_path}')
-        self.engine.tap(x, y, asserted_screen='nationwide_tour.safe_popup', allow_danger_band=False)
-        self.ctx.navigator.record_step()
-        return True
+        return result.action in ('dismissed', 'wait')
 
     def retry(self, source, roi):
         if source == s.HUB:
@@ -203,7 +191,8 @@ class Tour:
                     raise Stop('疑似巡演确认页，禁止兜底')
             time.sleep(.15)
         reason = f'等待 {expected} 超时，不重放输入' if expected else '缺少巡演目录上下文'
-        raise Stop(reason, Status.NEEDS_REVIEW if strict else Status.RECOVERABLE)
+        uncertain = self.committed or (strict and expected == s.CONFIRM)
+        raise Stop(reason, Status.NEEDS_REVIEW if uncertain else Status.RECOVERABLE)
 
     def tap(self, roi):
         self.ctx.check_cancelled()
@@ -295,9 +284,13 @@ class Tour:
 
     def read_slots(self):
         done, empty, timers = [], [], []
+        # 目录由 ui_loop 同帧过红线，六个槽位锚点只需共享一次灰度转换。
+        gray = None
+        if self.spec == s.TOUR_HUB and hasattr(self.engine, 'matcher') and isinstance(self.engine.matcher, TemplateMatcher):
+            gray = to_gray_f32(self.frame)
         for i, (banner, blank, clock) in enumerate(s.SLOTS):
             if self.spec == s.TOUR_HUB:
-                complete, vacant = self.slot_hit(s.DONE[i]), self.slot_hit(s.EMPTY[i])
+                complete, vacant = self.slot_hit(s.DONE[i], gray), self.slot_hit(s.EMPTY[i], gray)
             else:
                 complete = self.read(banner).rstrip('!！') == '巡演完成'
                 vacant = self.read(blank) == '請選擇巡演'
@@ -326,13 +319,16 @@ class Tour:
                 self.cursor = (index + 1) % len(s.CARDS)
             self.targets.discard(venue)
             self.pending = None
+        self.next_slot = now_local() + timedelta(seconds=min(timers)+30) if timers else None
         if not done and not empty:
-            raise Stop('巡演进行中', Status.WAITING, now_local() + timedelta(seconds=min(timers)+30))
+            raise Stop('巡演进行中', Status.WAITING, self.next_slot)
         if self.cfg['venue_mode'] == 'specific' and not self.targets and timers and not done:
-            raise Stop('指定场地已派发', Status.WAITING, now_local() + timedelta(seconds=min(timers)+30))
+            raise Stop('指定场地已派发', Status.WAITING, self.next_slot)
         return done, empty
 
-    def slot_hit(self, spec):
+    def slot_hit(self, spec, gray=None):
+        if gray is not None:
+            return self.engine.matcher.match_screen(self.frame, spec, frame_gray=gray) is not None
         hit = self.engine.match(self.frame, (spec,), redline_specs=COMMON_REDLINE_SPECS)
         if hit and hit.is_redline:
             raise Stop(hit.screen_id, Status.BLOCKED_REDLINE)
@@ -346,11 +342,14 @@ class Tour:
     def choose_venue(self):
         mode = self.cfg['venue_mode']
         start = self.cursor if mode == 'sequence' else 0
+        occupied = set()
         for offset in range(len(s.CARDS)):
             index = (start + offset) % len(s.CARDS)
             card = s.CARDS[index]
             # 已派遣场地会灰掉，但仍能准确读出名称。
             if not match_color_points(self.frame, (s.CARD_LIGHTS[index],)):
+                if mode == 'specific' and self.next_slot:
+                    occupied.add(self.read(card).removesuffix('賽場'))
                 continue
             venue = self.read(card).removesuffix('賽場')
             if venue not in s.VENUES:
@@ -358,6 +357,8 @@ class Tour:
             if mode == 'specific' and venue not in self.targets:
                 continue
             return index, card, venue
+        if self.next_slot and mode == 'specific' and self.targets <= occupied:
+            raise Stop('指定场地已派发', Status.WAITING, self.next_slot)
         raise Stop('未识别目标场地', Status.RECOVERABLE)
 
     def check_bond_order(self):
@@ -426,13 +427,21 @@ class Tour:
                 raise Stop('无法核实选人页继续按钮')
         self.advance(s.NEXT, s.CONFIRM)
         # 标题比下方确认面板先到，空读时只刷新画面，不重放继续。
-        for _ in range(5):
-            question, selected, button = (self.read(r) for r in (s.QUESTION, s.NAME, s.START))
-            if question and selected and button:
+        for attempt in range(5):
+            selected = self.read(s.NAME)
+            if self.spec == s.TOUR_CONFIRM:
+                verified = True
+            else:
+                question, button = self.read(s.QUESTION), self.read(s.START)
+                verified = question == '要以此內容開始巡演嗎?' and button in ('開始', '開始!')
+                if question and button and not verified:
+                    raise Stop('确认页问题或开始按钮不符')
+            if verified and selected:
                 break
-            self.observe(s.CONFIRM, timeout_s=3)
-        if question != '要以此內容開始巡演嗎?' or selected != name or button not in ('開始', '開始!'):
-            raise Stop(f'确认页与所选巡演不符：{question!r} {selected!r} {button!r}')
+            if attempt < 4:
+                self.observe(s.CONFIRM, timeout_s=3)
+        if not verified or selected != name:
+            raise Stop(f'确认页与所选巡演不符：{selected!r}')
         self.commit_guard()
         self.committed = True
         self.tap(s.START)

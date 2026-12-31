@@ -11,8 +11,7 @@ from maaura.tasks.nationwide_tour import NationwideTourPlugin as Plugin, screens
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.engine import PerfCounter
-from maaura.vision.fallback import FallbackCategory as Category, FallbackDecision
-from maaura.vision.navigator import Navigator
+from maaura.vision.navigator import Navigator, ProbeOutcome
 from maaura.vision.ocr import OcrItem
 
 banner, blank, clock = s.SLOTS[0]
@@ -38,6 +37,7 @@ class TourTests(TestCase):
 
     def play(self, *frames, hit=None, icon=None, manual=False, popup_stop=False, **settings):
         plugin = Plugin()
+        self.probe_scans = 0
         engine = Mock(spec=['capture', 'match', 'tap', 'ocr_roi', 'dump_failure_frames'], perf=PerfCounter())
         engine.capture.side_effect = map(Frame, frames)
         engine.match.return_value = hit
@@ -51,12 +51,15 @@ class TourTests(TestCase):
             self.assertEqual(engine.dump_failure_frames.call_args_list, [
                 call('redline_' + hit.screen_id, runtime_root=ctx.runtime_root),
                 call('tour_stop', runtime_root=ctx.runtime_root)])
+        elif self.probe_scans and result.status == S.BLOCKED_REDLINE:
+            self.assertEqual(engine.dump_failure_frames.call_args_list, [
+                call('redline_fallback', runtime_root=ctx.runtime_root), call('tour_stop', runtime_root=ctx.runtime_root)])
         elif result.status in (S.NEEDS_REVIEW, S.RECOVERABLE, S.BLOCKED_REDLINE):
             engine.dump_failure_frames.assert_called_once_with('tour_stop', runtime_root=ctx.runtime_root)
         else:
             engine.dump_failure_frames.assert_not_called()
         check_icon = hit == COMMON_HOME and not popup_stop
-        self.assertEqual(len(frames) + int(check_icon), engine.match.call_count)
+        self.assertEqual(len(frames) + int(check_icon) + self.probe_scans, engine.match.call_count)
         if check_icon:
             self.assertEqual(engine.match.call_args_list[1].args[1], (s.TOUR_HOME_ENTRY,))
         for invocation in engine.match.call_args_list:
@@ -111,6 +114,8 @@ class TourTests(TestCase):
         matcher = TemplateMatcher()
         plugin = Plugin()
         engine = Mock(perf=PerfCounter())
+        engine.matcher = Mock(spec=TemplateMatcher)
+        engine.matcher.match_screen.side_effect = matcher.match_screen
         engine.match.side_effect = matcher.match_candidates
         engine.capture.side_effect = [self.frame_for(matcher, spec) for spec in
                                       (s.REWARD_BANNER, s.REWARD_BANNER, s.REWARD_BANNER,
@@ -130,6 +135,12 @@ class TourTests(TestCase):
         self.assertEqual(result.status, S.WAITING)
         self.assertEqual(nav.ui_loop.call_count, 2)
         self.assertEqual(result.perf.roi_ocr_calls, 3)
+        self.assertEqual(engine.match.call_count, 6)
+        calls = engine.matcher.match_screen.call_args_list
+        self.assertEqual([c.args[1] for c in calls], [spec for pair in zip(s.DONE, s.EMPTY) for spec in pair])
+        gray = calls[0].kwargs['frame_gray']
+        self.assertIsInstance(gray, np.ndarray)
+        self.assertTrue(all(c.kwargs['frame_gray'] is gray for c in calls))
         self.assertEqual([c.args for c in engine.tap.call_args_list], [(192, 1170)])
 
     def test_connection_popup_stops_before_tap(self):
@@ -165,12 +176,20 @@ class TourTests(TestCase):
         self.assertEqual(plugin.run(ctx).status, S.WAITING)
         self.assertEqual(taps, [(0, 330, 1089, COMMON_HOME.screen_id), (4.05, 330, 1089, COMMON_HOME.screen_id)])
 
-    def probe_clock(self, decision=None):
+    def probe_clock(self, text='', pos=(360, 850)):
         timer = self.enterContext(patch('maaura.tasks.nationwide_tour.runner.time'))
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * .5
-        return self.enterContext(patch('maaura.tasks.nationwide_tour.runner.classify_unknown_screen',
-                                       return_value=decision or FallbackDecision(Category.UNKNOWN_UNSAFE,
-                                                                                 'unknown_stop', '未知')))
+        original = Navigator.probe_unknown
+        self.popup = text, pos
+        def probe(nav, frame, **kwargs):
+            label, (x, y) = self.popup
+            if not label:
+                return ProbeOutcome('unknown', '未知')
+            pixels = np.full((1280, 720, 3), 240, np.uint8)
+            self.probe_scans += 1
+            items = [OcrItem(label, .99, (120, 400, 250, 40)), OcrItem('關閉', .99, (x-40, y-20, 80, 40))]
+            return original(nav, pixels, items=items, save_sample=False, **kwargs)
+        return self.enterContext(patch.object(Navigator, 'probe_unknown', autospec=True, side_effect=probe))
 
     def test_unknown_entry(self):
         fallback = self.probe_clock()
@@ -182,8 +201,7 @@ class TourTests(TestCase):
     @patch('maaura.tasks.nationwide_tour.runner.time')
     def test_slow_loading(self, timer):
         timer.monotonic.side_effect = lambda: timer.sleep.call_count * .15
-        self.enterContext(patch('maaura.tasks.nationwide_tour.runner.classify_unknown_screen',
-                                return_value=FallbackDecision(Category.LOADING_OR_TRANSITION, 'wait', '加载')))
+        self.enterContext(patch.object(Navigator, 'probe_unknown', return_value=ProbeOutcome('wait', '加载')))
         icon = MatchResult(s.TOUR_HOME_ENTRY.screen_id, 1, (312, 1067, 39, 49), 1, False)
         result = self.play({}, *([{}]*60), BUSY, hit=COMMON_HOME, icon=icon)
         self.assertEqual((result.status, timer.monotonic()), (S.WAITING, 9))
@@ -207,7 +225,7 @@ class TourTests(TestCase):
         self.assertFalse(self.taps)
 
     def test_popup_dismiss_navigation_and_reward(self):
-        fallback = self.probe_clock(FallbackDecision(Category.SAFE_POPUP, 'tap_dismiss', '活动', (360, 850)))
+        fallback = self.probe_clock('活動公告')
         popup = [{}]*4
         result = self.play(EMPTY, *popup, *PATH[1:], TEAM, CONFIRM, BUSY)
         self.assertEqual(result.status, S.WAITING)
@@ -219,11 +237,11 @@ class TourTests(TestCase):
         self.assertEqual(fallback.call_count, 2)
 
     def test_unknown_redline(self):
-        fallback = self.probe_clock(FallbackDecision(Category.REDLINE_SPEND, 'abort_redline', '使用寶石'))
+        fallback = self.probe_clock('使用寶石')
         self.assertEqual(self.play(*([{}]*4)).status, S.BLOCKED_REDLINE)
         fallback.assert_called_once()
         self.assertFalse(self.taps)
-        for word in ('一起縮短時間', '使用寶石', '回復TP'):
+        for word in ('使用寶石', '回復TP'):
             self.assertEqual(self.play({s.POPUP[0]: word}).status, S.BLOCKED_REDLINE)
             self.assertFalse(self.taps)
 
@@ -237,14 +255,14 @@ class TourTests(TestCase):
         fallback.assert_not_called()
 
     def test_service_and_forbidden_dismiss(self):
-        fallback = self.probe_clock()
-        for kind, status in [('common.maintenance', S.MAINTENANCE), ('common.app_update', S.APP_UPDATE_REQUIRED),
-                             ('common.date_changed', S.RECOVERABLE)]:
-            fallback.return_value = FallbackDecision(Category.SERVICE_NOTICE, 'service_notice', kind, service_kind=kind)
+        self.probe_clock()
+        for kind, status in [('伺服器維護', S.MAINTENANCE), ('新版本前往商店', S.APP_UPDATE_REQUIRED),
+                             ('日期已變更', S.RECOVERABLE)]:
+            self.popup = kind, (360, 850)
             self.assertEqual(self.play(*([{}]*4)).status, status)
             self.assertFalse(self.taps)
-        for pos in ((410, 1060), (360, 1170)):
-            fallback.return_value = FallbackDecision(Category.SAFE_POPUP, 'tap_dismiss', '关闭', pos)
+        for pos in ((352, 1042), (410, 1060), (518, 1089), (360, 1170)):
+            self.popup = '活動公告', pos
             self.assertEqual(self.play(*([{}]*50)).status, S.RECOVERABLE)
             self.assertFalse(self.taps)
 
@@ -365,8 +383,8 @@ class TourTests(TestCase):
             self.assertEqual(len(self.taps), 4)
 
     def test_block(self):
-        for word in ('縮短時間', '消耗 TP', '使用寶石'):
-            self.assertEqual(self.play(DUE | {s.POPUP[1]: word}).status, S.BLOCKED_REDLINE)
+        for word, status in [('消耗 TP', S.NEEDS_REVIEW), ('使用寶石', S.BLOCKED_REDLINE)]:
+            self.assertEqual(self.play(DUE | {s.POPUP[1]: word}).status, status)
             self.assertFalse(self.taps)
         self.assertEqual(self.play(DUE, hit=COMMON_REDLINE_SPECS[0]).status, S.BLOCKED_REDLINE)
         self.assertFalse(self.taps)
@@ -413,6 +431,22 @@ class TourTests(TestCase):
         for tail, opts in [([], {'dry_run': True}), ([EMPTY], {})]:
             result = self.play(*PATH, TEAM, CONFIRM, *tail, venue_mode='sequence', **opts)
             self.assertEqual(result.payload, {'venue_seq_index': 0})
+
+    def test_shortcut_label_is_not_a_spend(self):
+        self.assertEqual(self.play(BUSY | {s.POPUP[1]: '一起縮短時間'}).status, S.WAITING)
+        self.assertFalse(self.taps)
+
+    def test_specific_occupied(self):
+        mapping = {s.HEADER: s.MAP}
+        for i, (card, venue) in enumerate(zip(s.CARDS, s.VENUES)):
+            x, y, _, _ = card
+            mapping[y+5, x+130] = (165 if i < 2 else 255,)*3
+            mapping[card] = venue + '賽場'
+        now = datetime.now().astimezone()
+        with patch('maaura.tasks.nationwide_tour.runner.now_local', return_value=now):
+            result = self.play(EMPTY, mapping, venue_mode='specific', venues=['札幌', '函館'])
+        self.assertEqual((result.status, result.next_run), (S.WAITING, now + timedelta(seconds=110)))
+        self.assertEqual(self.taps, [(360, 644)])
 
     def test_specific_and_legacy(self):
         self.dispatch([1, 4], venue_mode='specific', venues=['函館', '福島'])

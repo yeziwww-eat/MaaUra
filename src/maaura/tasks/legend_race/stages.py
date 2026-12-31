@@ -6,9 +6,8 @@ from maaura.core.text_norm import normalize_for_match
 from maaura.tasks.legend_race.plugin import CHARACTERS
 from maaura.tasks.legend_race.screens import (
     RESUME_BTN_ROI, RESUME_TITLE_ROI, hub_match as _hub_match,
-    DATE_CHANGED, LEGEND_ENTRY, LEGEND_LIST,
+    DATE_CHANGED, LEGEND_ENTRY, LEGEND_LIST, NavigationStop,
 )
-from maaura.vision.common_screens import COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, race_skip_bright
 from maaura.vision.matcher import MatchResult
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
@@ -44,7 +43,7 @@ def _ticket(ctx, page, *, resumed=False, from_opponent=False, modal=False):
         # 2.30.5 选马页用赛道详情替代券数，只有对手页已核券才能沿用。
         top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
         label = _label(top).replace('詳', '详')
-        if top == '1/1' or (from_opponent and (_is_blank(label) or label in ('赛道详情', '赛场详情'))):
+        if top == '1/1' or (from_opponent and label == '赛道详情'):
             return True
         raise _Skip('选马页顶部免费券无法核验')
     roi = (360, 210, 340, 50) if page.match.screen_id == LEGEND_LIST.screen_id else (330, 956, 360, 54)
@@ -63,8 +62,6 @@ def _ticket(ctx, page, *, resumed=False, from_opponent=False, modal=False):
         top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
         if top == '1/1':
             return True
-        if from_opponent and not text and not top:
-            return False
     raise _Skip('免费传奇券不足或无法核验' if text else '免费传奇券不可读')
 
 
@@ -135,18 +132,21 @@ def _candidates(ctx, page, roi, sequence):
         frame = ctx.engine.capture(tag='legend_race')
         hit = _hub_match(ctx, frame, DATE_CHANGED, LEGEND_LIST)
         if not hit or hit.screen_id != LEGEND_LIST.screen_id:
-            raise _Skip('补采时无法核实传奇列表')
+            raise NavigationStop('补采时无法核实传奇列表')
         page = replace(page, frame=frame, match=hit)
         _ticket(ctx, page)
         items = _grid_items(ctx, page, roi)
         badges = [i for i in items if i.text.strip() in labels]
     grid = len({_col(i) for i in badges}) > 1 or any('距離' in i.text for i in items)
     seen = set()
+    rows = [[], [], []]
     for badge in sorted(badges, key=lambda i: (i.box[1] // 60, _col(i), i.box[1])):
         if not sequence and badge.text.strip() == '可挑戰':
             continue
         pos = _locate([badge], roi, labels)
         y, c = badge.box[1], _col(badge)
+        if any(abs(y - row) <= 60 for row in rows[c]):
+            continue
         if grid:
             x = (135, 360, 585)[c]
             name = _card_name(ctx, page, badge, items, labels, x)
@@ -155,14 +155,16 @@ def _candidates(ctx, page, roi, sequence):
             names = {i.text.strip() for i in items if abs(i.box[1]-y) <= 48 and i.text.strip() not in labels}
             name = names.pop() if len(names) == 1 else ''
         if name:
+            rows[c].append(y)
             seen.add(name)
-            yield name, pos
+            yield name, pos, page
     # 已首通卡可能没有 NEW，只接受明确识别的角色，不将赛道或筛选文字当成卡片。
     if sequence:
         for item in items:
             name = item.text.strip()
-            if name in CHARACTERS and name not in seen:
-                yield name, _locate(items, roi, (name,))
+            if name in CHARACTERS and name not in seen and not any(
+                    -10 <= item.box[1] - row <= 185 for row in rows[_col(item)]):
+                yield name, _locate(items, roi, (name,)), page
 
 
 def _target(ctx, page, settings, failed):
@@ -171,7 +173,7 @@ def _target(ctx, page, settings, failed):
         name = settings['target_preset'] or settings['target_name'].strip()
         if name in failed:
             raise _Skip('指定赛事已标记跳过')
-        return name, _locate(_grid_items(ctx, page, roi), roi, (name,)), None
+        return name, _locate(_grid_items(ctx, page, roi), roi, (name,)), None, page
     sequence = settings['mode'] == 'sequence'
     candidates = _candidates(ctx, page, roi, sequence)
     if sequence:
@@ -181,12 +183,12 @@ def _target(ctx, page, settings, failed):
         start = settings['sequence_cursor'] % len(ordered)
         candidates = ordered[start:] + ordered[:start]
     first = None
-    for offset, (name, pos) in enumerate(candidates):
+    for offset, (name, pos, page) in enumerate(candidates):
         cursor = (start + offset + 1) % len(ordered) if sequence else None
         if name not in failed:
-            return name, pos, cursor
+            return name, pos, cursor, page
         if not first:
-            first = name, pos, cursor
+            first = name, pos, cursor, page
     if first and settings['retry_skipped_on_cycle']:
         failed.clear()
         return first
@@ -196,12 +198,17 @@ def _target(ctx, page, settings, failed):
 _LOSS = re.compile(r'LOSE|[敗败]北|(?<!\d)(?:[2-9]|1[0-8])[名着]')
 
 
-def _result(text, name, failed, payload):
+def _result(ctx, text, name, failed, payload):
     text = ''.join(text.split()).upper() if text else ''
     if _LOSS.search(text):
-        failed.append(name)
-        message = f'每日传奇竞赛「{name}」跑输，已自动标记下次跳过（可在配置清空重试）'
-        payload.update(lost_target=name, alert=dict(level='warning', message=message))
+        if re.match(r'col[0-2]_\d+_', name):
+            ctx.log(f'传奇竞赛跑输，位置仅供诊断：{name}')
+            message = '每日传奇竞赛跑输，未识别出稳定名称，未标记跳过'
+        else:
+            failed.append(name)
+            payload['lost_target'] = name
+            message = f'每日传奇竞赛「{name}」跑输，已自动标记下次跳过（可在配置清空重试）'
+        payload['alert'] = dict(level='warning', message=message)
     elif not re.search(r'WIN|[勝胜]利|(?<!\d)1[名着]', text):
         payload['alert'] = dict(level='error', message='每日传奇竞赛胜负不可读，请检查赛果')
     if 'lost_target' in payload or 'cleared_failed_skip' in payload:
@@ -331,7 +338,7 @@ def _paddock(ctx, frame, playback):
     return True
 
 
-def _settlement(ctx, frame, stage, playback, skips=None):
+def _settlement(ctx, frame, stage, playback):
     def read(roi):
         text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True) or ''
         _guard(ctx, text)
@@ -351,12 +358,6 @@ def _settlement(ctx, frame, stage, playback, skips=None):
                 if stage == 'race' and _paddock(ctx, frame, playback):
                     return stage
                 stage = _return_from_opponent(ctx, read, stage, playback)
-            if stage == 'race' and skips is not None and len(skips) < 8 and (
-                    not skips or time.monotonic() - skips[-1] >= 1.5):
-                hit = ctx.engine.match(frame, (COMMON_RACE_SKIP,), redline_specs=COMMON_REDLINE_SPECS)
-                if hit and hit.screen_id == COMMON_RACE_SKIP.screen_id and race_skip_bright(frame):
-                    _click(ctx, (561, 1223), hit.screen_id)
-                    skips.append(time.monotonic())
             return stage
         # 下沿的背景字会被识别成第三个按钮，且拉低「繼續」的置信度。
         buttons = ctx.engine.ocr_roi(frame, (80, 1140, 560, 70), only_rec=False)

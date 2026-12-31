@@ -156,9 +156,11 @@ class ResilienceTests(unittest.TestCase):
         self.assertEqual(self.taps[-1], (361, 1182))
 
     def test_delete_area_even_if_misread_as_close(self):
-        self.assertEqual(self.replay(LegendRacePlugin(), [None]*3+[legend.LEGEND_LIST, legend.LEGEND_ENTRY],
-                                     dry=True, button=(540, 465, 123, 50)), Status.SKIPPED)
-        self.assertEqual(self.taps, [(110, 515)])
+        for x, y in ((534, 459), (601, 490), (669, 521)):
+            self.assertEqual(self.replay(LegendRacePlugin(), [None]*3+[legend.LEGEND_LIST, legend.LEGEND_ENTRY],
+                                         dry=True, button=(x-40, y-20, 80, 40)), Status.SKIPPED)
+            self.assertEqual(self.scans, [3])
+            self.assertEqual(self.taps, [(110, 515)])
 
     def test_redlines_no_taps(self):
         for word in ('刪除資料', '購買'):
@@ -166,12 +168,24 @@ class ResilienceTests(unittest.TestCase):
                 self.assertEqual(self.replay(LegendRacePlugin(), [None]*15, word), Status.RECOVERABLE)
                 self.assertEqual(self.now, 15)
                 self.assertFalse(self.taps)
-        for plugin, words in [(LegendRacePlugin(), ('寶石', '使用寶石', '恢復藥', '恢復藥水')),
-                              (StoryPlugin(), ('付費解鎖', '解放道具', '使用鑰匙', '消耗寶石', '消耗', '轉蛋', '購買'))]:
+        for plugin, word in ((LegendRacePlugin(), '寶石'), (StoryPlugin(), '轉蛋')):
+            with self.subTest(plugin=plugin.id, word=word):
+                self.assertEqual(self.replay(plugin, [None]*15, word), Status.RECOVERABLE)
+                self.assertEqual(self.now, 15)
+                self.assertFalse(self.taps)
+        for plugin, words in [(LegendRacePlugin(), ('消耗寶石', '使用寶石', '恢復藥', '恢復藥水')),
+                              (StoryPlugin(), ('消耗寶石', '抽轉蛋', '恢復藥水'))]:
             for word in words:
                 with self.subTest(plugin=plugin.id, word=word):
                     self.assertEqual(self.replay(plugin, [None]*3, word), Status.BLOCKED_REDLINE)
                     self.assertFalse(self.taps)
+
+    def test_story_business_words_never_dismiss(self):
+        for word in ('付費解鎖', '解放道具', '使用鑰匙', '消耗', '購買', '已解鎖', '解锁条件'):
+            with self.subTest(word=word):
+                self.assertEqual(self.replay(StoryPlugin(), [None]*15, word), Status.RECOVERABLE)
+                self.assertEqual(self.now, 15)
+                self.assertFalse(self.taps)
 
     def test_story_navigation_and_reward(self):
         route = [story.EPISODES_LIST, story.PLAY_DIALOG, 'player', 'menu']
