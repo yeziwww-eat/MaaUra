@@ -1,6 +1,8 @@
 from itertools import groupby
 from time import sleep
 
+import numpy as np
+
 from maaura.core.text_norm import normalize_for_match, parse_int
 from maaura.tasks._base import ScreenAnchor
 from maaura.tasks.train import screens as s
@@ -87,21 +89,14 @@ def _scan(ctx, frame):
         if stuck == 2:
             pt = _balance(ctx, frame)
             break
-    if not picked:
-        return frame, pt, False
-    s.tap(ctx, s.SKILL_PAGE, s.DECIDE)
-    frame, _ = _purchase(ctx)
-    remaining = _balance(ctx, frame)
-    return frame, pt if remaining is None else remaining, True
+    return frame, pt, picked
 
 
 def _purchase(ctx):
     for _ in range(16):
         frame, _ = s.observe(ctx, ())
         button, _ = s.read(ctx, frame, (400, 1120, 250, 120))
-        if button in ('确定', '确定获得'):
-            break
-        if button == '获得技能':
+        if button in ('确定', '确定获得', '获得技能'):
             title, _ = s.read(ctx, frame, (200, 25, 320, 75))
             prompt, _ = s.read(ctx, frame, (170, 1080, 400, 63))
             if title == '技能获得确认' and '确定要获得以上技能' in prompt:
@@ -139,10 +134,15 @@ def buy_skills(ctx, frame=None) -> int | None:
             s.tap(ctx, s.SKILL_PAGE, (x+w//2, y+h//2))
             frame, _ = s.wait(ctx, page)
             break
-    for _ in range(2):
-        frame, pt, rescan = _scan(ctx, _scroll_to_top(ctx, frame))
-        if not rescan or (pt is not None and pt < MIN_SKILL_PT):
-            break
+    frame, pt, picked = _scan(ctx, _scroll_to_top(ctx, frame))
+    if picked:
+        if pt is not None and pt >= MIN_SKILL_PT:
+            frame, pt, _ = _scan(ctx, _scroll_to_top(ctx, frame))
+        s.tap(ctx, s.SKILL_PAGE, s.DECIDE)
+        frame, _ = _purchase(ctx)
+        remaining = _balance(ctx, frame)
+        if remaining is not None:
+            pt = remaining
     _leave(ctx)
     return pt
 
@@ -165,7 +165,9 @@ def _leave(ctx):
 def _option(ctx, frame, spec, selected):
     awaken = spec == s.TRAIN_AWAKEN
     left, width, names = (35, 80, ('evo_radio', 'awaken_radio')) if awaken else (30, 90, ('evo_check',))
-    gray = to_gray_f32(frame[200:1080, left:left+width]).copy()
+    gray = to_gray_f32(frame[200:1080, left:left+width])
+    if np.shares_memory(gray, frame):
+        gray = gray.copy()
     loaded, points = False, []
     for name in names:
         anchor = ScreenAnchor(f'train/{name}.png', (0, 0, width, 880), .9)
@@ -238,8 +240,8 @@ def resolve_evolutions(ctx):
         if idle >= (24 if confirmed or animated else 16):
             break
         idle += 1
-        frame, spec = s.observe(ctx, (s.TRAIN_EVO, s.TRAIN_AWAKEN, s.TRAIN_RANK))
-        if spec == s.TRAIN_RANK:
+        frame, spec = s.observe(ctx, (s.TRAIN_EVO, s.TRAIN_AWAKEN, s.TRAIN_RANK, s.GRADE, s.GRADE_TITLE))
+        if spec in (s.TRAIN_RANK, s.GRADE, s.GRADE_TITLE):
             return frame, spec
         if spec != last:
             last, selected, decided = spec, [], False

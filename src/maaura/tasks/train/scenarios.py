@@ -382,7 +382,7 @@ def _advance(ctx, frame, action, seen, carousel, opening):
     if (changed := opening.prepare(page, frame)) is not None:
         return changed
     if page == 'support' and g.is_support_start_disabled(frame):
-        raise s.Review('当前支援牌组未编组完整，開始培育按钮不可用')
+        return False
     if page == 'scenario':
         turns = carousel.turns
         if not carousel.select(ctx, frame):

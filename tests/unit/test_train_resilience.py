@@ -16,7 +16,7 @@ from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
 from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
-from tests.unit.test_task_train import FINAL, ISLAND, Replay, item
+from tests.unit.test_task_train import FINAL, ISLAND, PURCHASE, Replay, TrainReplayCase, item
 
 
 CLOSE = OcrItem('關閉', .99, (310, 810, 100, 44))
@@ -133,9 +133,49 @@ class TestColorNavigation(TestCase):
     def test_no_fallback_on_protected_transition(self):
         for word in ('最後確認', '技能Pt', '再次獲得因子', '轉籍', '放棄', '培育結束'):
             with self.subTest(word=word):
-                result = self.run_frames(s.GRADE, *([[item(word, 180, 400), CLOSE]] * 4))
+                result = self.run_frames(s.GRADE, *([[item(word, 180, 400), CLOSE]] * 4), COMMON_HOME)
                 self.assertEqual((result.status, self.engine.clicks, result.perf.fullscreen_ocr_calls),
-                                 (Status.NEEDS_REVIEW, [], 0))
+                                 (Status.SUCCESS, [], 1))
+
+    def test_grade_after_evolution_uses_only_score_ocr(self):
+        for grade in (s.GRADE, s.GRADE_TITLE):
+            result = self.run_frames(s.TRAIN_EVO, grade, COMMON_HOME)
+            self.assertEqual((result.status, result.payload['score'], result.perf.roi_ocr_calls),
+                             (Status.SUCCESS, 12345, 1))
+            self.assertEqual(self.engine.clicks, [])
+
+
+class TestTrainGuards(TrainReplayCase):
+    dry_run = False
+
+    def test_unauthorized_gold(self):
+        fee = {0: ['最後確認'], 270: [], 925: ['消耗金幣', FINAL[4:]]}
+        character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
+        inherit = [item('選擇繼承賽馬娘', 20, 160), item('重置', 122, 945), item('繼續', 350, 1060)]
+        for mode in ('keep', 'clear'):
+            start = (ISLAND, character, inherit, inherit) if mode == 'clear' else ()
+            result = self.play(*start, fee, enabled=True, inherit_mode=mode)
+            self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '未授权租借却出现消耗金币行'))
+            self.assertEqual((result.spent_tp, result.payload['confirm_clicked']), (0, False))
+            self.assertEqual(self.engine.clicks, [(360, 955)] * 2 + [s.RESET, (360, 1070)] if start else [])
+
+    def test_skill_confirmation_requires_both_anchors(self):
+        plus = (s.SKILL_PAGE, 0, 80, (615,), '', '')
+        low = (s.SKILL_PAGE, 0, 20, (), '', '')
+        for dialog in (PURCHASE[2:], PURCHASE[1:], PURCHASE[::2]):
+            with patch('maaura.tasks.train.skill_buy.sleep'):
+                result = self.play(s.TRAIN_END, plus, plus, low, *([dialog] * 16))
+            self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '技能获得确认未识别'))
+            self.assertEqual(self.engine.clicks, [(207, 1063), (652, 615), s.DECIDE])
+
+    def test_panel_rechecks_and_skill_timeout(self):
+        self.menu_clock(capture_time=.95)
+        dim = (s.TRAIN_PANEL, '?')
+        self.assertEqual(self.play(dim, [], dim, (s.TRAIN_PANEL, '0:01:00')).status, Status.WAITING)
+        self.assertEqual(self.play(*([dim] * 4)).status, Status.RECOVERABLE)
+        self.assertEqual(self.engine.clicks, [])
+        self.assertEqual(self.play(*([(s.TRAIN_END,)] * 10)).status, Status.RECOVERABLE)
+        self.assertEqual(self.engine.clicks, [])
 
 
 class TestTrainResilience(TestCase):
@@ -161,13 +201,28 @@ class TestTrainResilience(TestCase):
         result = self.play(*([dialog] * 14), dry_run=False)
         self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '继续培育弹窗点击未生效'))
         self.assertEqual(self.engine.clicks, [(520, 920)])
-        for page in (dialog[1:], dialog[:-1], dialog + [dialog[-1]]):
+        result = self.play(dialog[:-1], dialog, (s.TRAIN_PANEL, '0:01:00'), dry_run=False)
+        self.assertEqual((result.status, self.engine.clicks), (Status.WAITING, [(520, 920)]))
+        result = self.play(dialog + [dialog[-1]], dry_run=False)
+        self.assertEqual((result.status, result.reason, self.engine.clicks), (Status.NEEDS_REVIEW, '继续培育按钮不唯一', []))
+        for page in (dialog[1:], dialog + [item('放棄', 120, 500)]):
             result = self.play(page, dry_run=False)
             self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '疑似不可逆操作，停止培育'))
             self.assertEqual(self.engine.clicks, [])
         result = self.play(dialog + [item('使用道具', 300, 500)], dry_run=False)
         self.assertEqual(result.status, Status.BLOCKED_REDLINE)
         self.assertEqual(self.engine.clicks, [])
+
+    def test_dry_run_resume_evolution(self):
+        for page in ([item('確認技能進化', 267, 51)], [item('技能進化！', 320, 830)]):
+            result = self.play(page)
+            self.assertEqual((result.status, result.reason, self.engine.clicks),
+                             (Status.SKIPPED, '演练模式跳过培育结算', []))
+
+    def test_protection_expires_with_frame(self):
+        result = self.play([item('技能Pt', 200, 400), CLOSE], NEWS, NEWS, NEWS, FINAL)
+        self.assertEqual((result.status, self.engine.clicks), (Status.SKIPPED, [(360, 832)]))
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
 
     def test_dry_run_preserves_pending_factor(self):
         factor = [item('因子獲得', 180, 10), item('再次獲得因子', 118, 1145), item('確定因子', 452, 1160)]
@@ -186,15 +241,16 @@ class TestTrainResilience(TestCase):
         result = self.play(ISLAND, NEWS, NEWS, NEWS, FINAL)
         self.assertEqual((result.status, result.spent_tp, result.payload['tp_after']), (Status.SKIPPED, 0, 35))
         self.assertEqual(self.engine.clicks, [(360, 955), (360, 832)])
-        self.assertEqual(result.perf.fullscreen_ocr_calls, 1)
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
         self.assertEqual(len(list((self.root / 'tmp' / 'fallback_hits').glob('*.png'))), 1)
 
     def test_reward_after_factor(self):
         factor = [item('因子獲得', 180, 10), item('再次獲得因子', 118, 1145), item('確定因子', 452, 1160)]
         confirm = [item('確定要獲得此因子', 120, 550), item('確認', 517, 773)]
         reward = [item('周年稱號解鎖', 200, 390), CLOSE]
-        result = self.play(factor, confirm, reward, reward, reward, COMMON_HOME, dry_run=False)
-        self.assertEqual((result.status, result.perf.fullscreen_ocr_calls), (Status.SUCCESS, 1))
+        result = self.play(factor, [item('TP消耗30', 145, 1183)], [item('TP消耗0', 145, 1183)],
+                           confirm, reward, reward, reward, COMMON_HOME, dry_run=False)
+        self.assertEqual((result.status, result.perf.fullscreen_ocr_calls), (Status.SUCCESS, 0))
         self.assertEqual(self.engine.clicks, [(512, 1178), (527, 783), (360, 832)])
 
     def test_final_never_falls_back(self):

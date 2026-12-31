@@ -3,10 +3,8 @@ from time import monotonic, sleep
 from maaura.core.text_norm import normalize_for_match, parse_int
 from maaura.tasks._base import ColorPoint, ScreenAnchor, ScreenSpec, TaskStatus
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS
-from maaura.vision.fallback import classify_unknown_screen
 from maaura.vision.matcher import color_ratio_in_roi, match_color_points
-from maaura.vision.redline import (RedlineKind, RedlineVerdict, RedlineViolationError,
-                                 check_redline_screen, check_spend_guard)
+from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
 
 
 def _spec(name, image, roi, threshold=0.90, offset=(6, 6)):
@@ -110,33 +108,25 @@ def reject_destructive(text):
         raise Review('疑似不可逆操作，停止培育')
 
 
+PROTECTED = ('最后确认', '最後確認', '开始自主训练', '因子', '再次', '培育结束', '技能進化', '技能进化',
+             '觉醒', '覺醒', '自主训练中', '消耗', '租借', '殿堂', '技能pt', '技能Pt')
+
+
 def protected_page(text):
-    return any(w in text.replace('後', '后') for w in (
-        '最后确认', '开始自主训练', '因子', '再次', '培育结束', '技能進化', '技能进化', '觉醒', '覺醒',
-        '自主训练中', '消耗', '租借', '殿堂', '技能pt'))
+    return any(w in text.replace('後', '后') for w in PROTECTED)
 
 
-def fallback_dismiss(ctx, frame, *, reason='train_unknown', expected_semantics=()) -> str:
-    decision = classify_unknown_screen(frame, engine=ctx.engine, expected_semantics=expected_semantics,
-                                       redline_specs=COMMON_REDLINE_SPECS, runtime_root=ctx.runtime_root)
-    if decision.action == 'abort_redline':
-        raise RedlineViolationError(RedlineVerdict(True, RedlineKind.NONE, reason=decision.reason))
+def probe(ctx, frame, items=None):
+    decision = ctx.navigator.probe_unknown(
+        frame, asserted_prefix='train', items=items, allow_danger_band=False,
+        forbid_labels=('放弃', '删除', '结束', '开始', '确认', '再次', '转籍'),
+        forbid_words=(*PROTECTED, '放弃', '删除', '转籍'),
+        cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
     if decision.action == 'service_notice':
         if decision.service_kind in ('common.maintenance', 'common.app_update'):
             raise ServiceNotice(decision.service_kind)
         raise Recoverable(decision.reason)
-    if decision.action == 'wait':
-        return 'wait'
-    if decision.action in ('tap_dismiss', 'tap_target') and decision.target_pos is not None:
-        label = normalize_for_match(decision.matched_label)
-        if any(w in label for w in ('放棄', '放弃', '刪除', '删除', '结束', '开始', '确认', '再次', '转籍')):
-            return 'unknown'
-        if 1090 <= decision.target_pos[1] <= 1265:
-            return 'unknown'
-        tap(ctx, f'train.fallback.{decision.matched_label}', decision.target_pos)
-        ctx.log(f'{reason}: {decision.reason} {decision.target_pos}')
-        return 'tapped'
-    return 'unknown'
+    return decision.action
 
 
 class OpeningWatch:
@@ -150,13 +140,13 @@ class OpeningWatch:
         self.last_action, self.deadline = now, now + 20
         self.misses = 0
 
-    def unknown(self, ctx, frame, now):
+    def unknown(self, ctx, frame, now, items):
         self.misses += 1
         if self.protected or self.misses < 3 or now - self.last_action < 3:
             return
         self.misses = 0
-        outcome = fallback_dismiss(ctx, frame, reason='train_opening_unknown')
-        if outcome == 'tapped':
+        outcome = probe(ctx, frame, items)
+        if outcome == 'dismissed':
             self.dismissals += 1
             if self.dismissals >= 5:
                 raise Recoverable('开局非消费弹窗反复出现')
@@ -184,12 +174,8 @@ def continue_page(ctx, source, targets):
     point = {INHERIT: (360, 1078), GRADE: (360, 1178)}[source]
 
     def recover(frame):
-        text, _ = read(ctx, frame, (0, 0, 720, 270), (0, 270, 720, 695), (0, 965, 720, 315))
-        reject_destructive(text)
-        if protected_page(text):
-            raise Review('过场遇到受保护页面，拒绝兜底')
-        # 通用分类器前额外过滤培育危险带；fallback_dismiss 已自行记步。
-        fallback_dismiss(ctx, frame, reason='train_transition')
+        # 共享探测已记步，受保护页只等待业务模板接管。
+        probe(ctx, frame)
         return False
 
     outcome = ctx.navigator.ui_loop(

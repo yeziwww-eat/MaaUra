@@ -26,7 +26,7 @@ ISLAND = {**URA, 270: [], 680: ['歡迎来到 無人鳥 DESIGN YOUR ISLAND 突�
 RUNNING = {0: ['自主訓練中'], 320: [], 925: []}
 MENU = [item('選單', 320, 80), OcrItem('前往主頁面', .9929, (155, 541, 146, 32)),
         OcrItem('放棄', .99, (519, 537, 76, 37))]
-
+PURCHASE = [item('技能獲得確認', 240, 50), item('確定要獲得以上技能嗎？', 200, 1090), item('確定', 510, 1170)]
 class Replay:
     def __init__(self, frames):
         self.frames, self.perf = iter(frames), PerfCounter()
@@ -375,11 +375,11 @@ class TestTrain(TrainReplayCase):
         self.assertEqual(self.engine.clicks, clicks)
 
     def test_disabled_support_start(self):
+        self.menu_clock(capture_time=.95)
         deck = [item('編組支援', 20, 160), item('開始培育！', 350, 1060), item('灰钮')]
-        r = self.play(ISLAND, *({0: ['選擇' + name + '賽馬娘'], 270: [], 925: ['繼續']} for name in ('培育', '繼承')), deck)
-        self.assertEqual((r.status, r.reason), (Status.NEEDS_REVIEW, '当前支援牌组未编组完整，開始培育按钮不可用'))
+        r = self.play(ISLAND, *({0: ['選擇' + name + '賽馬娘'], 270: [], 925: ['繼續']} for name in ('培育', '繼承')), *([deck] * 22))
+        self.assertEqual((r.status, r.reason), (Status.RECOVERABLE, '开局非消费导航未收敛，交调度器排后重入'))
         self.assertEqual(self.engine.clicks, [(360, 955)] * 3)
-
     def test_opening_options(self):
         self.menu_clock(capture_time=.95)
         inherit = [item('選擇繼承賽馬娘', 20, 160), item('自動選擇', 576, 945), item('重置', 122, 945), item('繼續', 350, 1060)]
@@ -566,7 +566,7 @@ class TestSettlement(TrainReplayCase):
         reward = [item('新增粉絲', 200, 400), item('+12,345', 450, 400), item('玩家經驗值＋1,234', 200, 600)]
         low = (s.SKILL_PAGE, 40, 50, (615,), '', '')
         r = self.play((s.TRAIN_PANEL, '0:00:00'), s.TRAIN_HISTORY, (s.TRAIN_END,), s.TRAIN_END, p, p, p, p, low,
-                      '確定', '關閉', low, '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
+                      PURCHASE, '關閉', low, '尚未獲得技能並將返回首頁', s.TRAIN_END, '結束',
                       (s.TRAIN_EVO, 300, 600), (s.TRAIN_EVO, 600), s.TRAIN_EVO, [item('確認', 517, 773)],
                       (s.TRAIN_AWAKEN, 400, 700), (s.TRAIN_AWAKEN, 400), (s.TRAIN_AWAKEN, 400),
                       (s.TRAIN_AWAKEN, 500), s.TRAIN_AWAKEN, (s.TRAIN_EVO, 600), s.TRAIN_EVO,
@@ -583,7 +583,7 @@ class TestSettlement(TrainReplayCase):
         self.menu_clock()
         plus, low = (s.SKILL_PAGE, 20, 60, (615,), '降序', ''), (s.SKILL_PAGE, 40, 50, (815,), '', '')
         self.enterContext(patch('maaura.tasks.train.skill_buy.sleep'))
-        r = self.play(*([s.TRAIN_END] * 19), plus, plus, low, '確定', '關閉', low, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+        r = self.play(*([s.TRAIN_END] * 19), plus, plus, low, PURCHASE, '關閉', low, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
         self.assertEqual((r.status, r.spent_tp, r.payload['remaining_skill_pt']), (Status.SUCCESS, 0, 50))
         self.assertEqual(self.engine.clicks, [(207, 1063), (207, 1063), (652, 615), s.DECIDE, s.OK,
                                               s.CLOSE, s.BACK, (510, 1100), (527, 783), (362, 1175)])
@@ -594,7 +594,7 @@ class TestSettlement(TrainReplayCase):
         plus = (p, 120, 500, (615, 815), '', '')
         with patch('maaura.tasks.train.skill_buy.sleep'):
             r = self.play(s.TRAIN_END, first, first, first, *empty, plus, plus, plus, low,
-                          '確定獲得', '不會發動', '獲得完畢關閉', low, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+                          [*PURCHASE[:2], item('確定獲得', 510, 1170)], '不會發動', '獲得完畢關閉', low, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
         self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 50))
         self.assertEqual(self.engine.swipes, [((360, 580, 360, 920, 400), p.screen_id)] +
                          [((360, 900, 360, 620, 750), p.screen_id)] * 6)
@@ -602,14 +602,14 @@ class TestSettlement(TrainReplayCase):
                                               s.CLOSE, s.BACK, (510, 1100), (527, 783), (362, 1175)])
     def test_skill_two_pass_limit(self):
         plus, end = (s.SKILL_PAGE, 0, 80, (615,), '', ''), (s.SKILL_PAGE, 0, 80, (), '', '')
-        batch = [plus, end, end, end, '確定', '關閉', end]
+        batch = [plus, end, end, end]
         with patch('maaura.tasks.train.skill_buy.sleep'):
-            r = self.play(s.TRAIN_END, plus, *batch, *batch, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+            r = self.play(s.TRAIN_END, plus, *batch, *batch, PURCHASE, '關閉', end, s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
         self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 80))
         self.assertEqual([args[-1] for args, _ in self.engine.swipes], [400, 750, 750] * 2)
         self.assertNotIn((496, 996), self.engine.clicks)
         self.assertNotIn(s.DESC, self.engine.clicks)
-        self.assertEqual(self.engine.clicks.count(s.DECIDE), 2)
+        self.assertEqual([self.engine.clicks.count(p) for p in ((652, 615), s.DECIDE, s.OK)], [2, 1, 1])
     def test_skill_unknown_pt_page_limit(self):
         pages = [(s.SKILL_PAGE, i * 8, '?', (), '', '') for i in range(25) for _ in range(2)]
         reward = [item('累計粉絲數', 120, 400), item('99,999人（＋3,456人）', 200, 470), item('EXP+789', 200, 600)]
