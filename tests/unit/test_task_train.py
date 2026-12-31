@@ -480,8 +480,8 @@ class TestTrain(TestCase):
         def advance(seconds):
             clock.return_value = round(clock.return_value + seconds + capture_time, 2)
         self.enterContext(patch('maaura.tasks.train.runner.sleep', side_effect=advance))
+        self.enterContext(patch.multiple('maaura.tasks.train.scenarios', monotonic=clock, sleep=advance))
         return clock
-
     def test_menu_button_after_three_seconds(self):
         clock = self.menu_clock(capture_time=.6)
         r = self.play(FINAL, RUNNING, MENU[:1], MENU[:1], MENU[:1], MENU, COMMON_HOME,

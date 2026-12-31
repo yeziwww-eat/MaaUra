@@ -1,14 +1,19 @@
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
 
 from maaura.core.clock import now_local
 from maaura.runtime.context import TaskContext
 from maaura.runtime.ledger import ResourceLedger
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.train import TrainPlugin, screens as s
-from maaura.vision.common_screens import COMMON_HOME
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
+from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 from tests.unit.test_task_train import FINAL, ISLAND, Replay, item
@@ -27,6 +32,101 @@ class ReplayWithFallback(Replay):
         if roi == s.TP_LINE and isinstance(self.screen, list):
             return ()
         return super().ocr_roi(frame, roi, only_rec=only_rec)
+
+
+def render(spec, shift=0):
+    frame = np.full((1280, 720, 3), 120, np.uint8)
+    for anchor in spec.anchors:
+        x, y, w, h = anchor.roi
+        with Image.open(Path(__file__).parents[2] / 'assets' / 'templates' / anchor.template) as image:
+            frame[y:y+h, x+shift:x+w+shift] = np.asarray(image.convert('RGB'))[:, :, ::-1]
+    return frame
+
+
+class ColorReplay(ReplayWithFallback):
+    def dump_failure_frames(self, reason, *, runtime_root):
+        super().dump_failure_frames(reason, runtime_root=runtime_root)
+        return ()
+
+    def capture(self, *, tag):
+        frame = super().capture(tag=tag)
+        if tag == 'ui_loop':
+            self.loop_frames += 1
+        if self.screen in s.COLOR_SCREENS:
+            return render(self.screen)
+        return frame
+
+    def match(self, frame, specs, *, redline_specs):
+        colors = [spec for spec in specs if spec in s.COLOR_SCREENS]
+        if colors and (hit := self.matcher.match_candidates(frame, colors)):
+            return hit
+        return super().match(frame, specs, redline_specs=redline_specs)
+
+
+class TestColorNavigation(TestCase):
+    def test_color_screens(self):
+        matcher = TemplateMatcher()
+        for spec in s.COLOR_SCREENS:
+            with self.subTest(screen=spec.screen_id):
+                frame = render(spec, shift=5)
+                self.assertGreaterEqual(matcher.match_screen(frame, spec).score, .90)
+                negative = s.GRADE if spec != s.GRADE and spec != s.GRADE_TITLE else s.SUPPORT_READY
+                self.assertIsNone(matcher.match_screen(render(negative), spec))
+                for anchor in spec.anchors:
+                    self.assertEqual((anchor.offset, anchor.color_tolerance), ((6, 6), 40.))
+                    single = replace(spec, anchors=(anchor,))
+                    self.assertIsNone(matcher.match_screen(render(negative), single))
+                    if anchor.template.endswith('_btn.png') and 'cancel' not in anchor.template:
+                        gray = np.repeat(frame.mean(axis=2, keepdims=True).astype(np.uint8), 3, axis=2)
+                        plain = replace(single, anchors=(replace(anchor, color_tolerance=None),))
+                        self.assertIsNotNone(matcher.match_screen(gray, plain))
+                        self.assertIsNone(matcher.match_screen(gray, spec))
+
+    def run_frames(self, *frames):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        ledger = ResourceLedger(runtime_root=root)
+        ledger.observe_tp(50, now=now_local())
+        self.engine = ColorReplay(frames)
+        self.engine.loop_frames = 0
+        now = 0.
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds + .95
+
+        nav = Navigator(self.engine, sleep_fn=advance, monotonic_fn=lambda: now)
+        ctx = TaskContext('train', {'enabled': True, 'dry_run': True}, self.engine, nav, ledger, root)
+        with patch('maaura.tasks.train.runner.monotonic', side_effect=lambda: now), \
+                patch('maaura.tasks.train.runner.sleep', side_effect=advance):
+            return TrainPlugin().run(ctx)
+
+    def test_inherit_retry_popup_and_support(self):
+        character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
+        result = self.run_frames(ISLAND, character, *([s.INHERIT] * 5), s.PASS_NOTICE,
+                                 s.SUPPORT_READY, FINAL, FINAL, FINAL)
+        self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 35))
+        self.assertEqual(self.engine.loop_frames, 6)
+        self.assertEqual(self.engine.clicks, [(360, 955)] * 2 + [(360, 1078)] * 2 + [(201, 833), (390, 1078)])
+
+    def test_grade_fallback(self):
+        result = self.run_frames(s.GRADE, s.GRADE, *([NEWS] * 4), COMMON_HOME)
+        self.assertEqual((result.status, result.payload['score']), (Status.SUCCESS, 12345))
+        self.assertEqual((self.engine.loop_frames, result.perf.fullscreen_ocr_calls), (6, 1))
+        self.assertEqual(self.engine.clicks, [(360, 1178), (360, 832)])
+
+    def test_timeout_and_redline(self):
+        result = self.run_frames(*([s.GRADE] * 22))
+        self.assertEqual(result.status, Status.RECOVERABLE)
+        self.assertIn('ui_loop_stuck', self.engine.dumps)
+        result = self.run_frames(s.GRADE, COMMON_REFILL_PANEL)
+        self.assertEqual((result.status, self.engine.clicks), (Status.BLOCKED_REDLINE, []))
+
+    def test_no_fallback_on_protected_transition(self):
+        for word in ('最後確認', '技能Pt', '再次獲得因子', '轉籍', '放棄', '培育結束'):
+            with self.subTest(word=word):
+                result = self.run_frames(s.GRADE, *([[item(word, 180, 400), CLOSE]] * 4))
+                self.assertEqual((result.status, self.engine.clicks, result.perf.fullscreen_ocr_calls),
+                                 (Status.NEEDS_REVIEW, [], 0))
 
 
 class TestTrainResilience(TestCase):

@@ -22,7 +22,33 @@ TRAIN_EVO = _spec('evo', 'train_evo', (235, 1082, 255, 56))
 TRAIN_AWAKEN = _spec('awaken', 'awaken_warn', (190, 1092, 350, 44))
 # 分数变化使正例只有 0.803，次高仅 0.276；结果页也有主页签，必须先匹配评价。
 TRAIN_RANK = _spec('rank', 'train_rank', (300, 640, 400, 110), 0.78)
-SCREENS = (TRAIN_MODE, TRAIN_PANEL, TRAIN_HISTORY, TRAIN_END, SKILL_PAGE, TRAIN_EVO, TRAIN_AWAKEN, TRAIN_RANK)
+
+
+def _color(image, roi):
+    return ScreenAnchor(f'train/{image}.png', roi, .90, offset=(6, 6), color_tolerance=40.)
+
+
+CONTINUE = _color('continue_btn', (285, 1050, 150, 55))
+SCENARIO = ScreenSpec('train.scenario', (_color('scenario_title', (17, 160, 98, 33)), CONTINUE))
+INHERIT = ScreenSpec('train.inherit', (_color('inherit_title', (17, 160, 158, 33)), CONTINUE))
+INHERIT_TITLE = ScreenSpec('train.inherit_title', INHERIT.anchors[:1])
+SCENARIO_TITLE = ScreenSpec('train.scenario_title', SCENARIO.anchors[:1])
+SUPPORT = ScreenSpec('train.support', (_color('support_title', (17, 160, 98, 33)),))
+SUPPORT_READY = ScreenSpec('train.support_ready', (*SUPPORT.anchors, _color('support_start_btn', (310, 1050, 166, 55))))
+SCHEDULE_PROMPT = ScreenSpec('train.schedule_prompt', (_color('schedule_prompt_title', (210, 390, 300, 48)),))
+FINAL_TITLE = ScreenSpec('train.final_title', (_color('auto_confirm_title', (285, 42, 150, 46)),))
+EDITOR = ScreenSpec('train.editor', (_color('schedule_editor_title', (271, 42, 178, 46)),))
+SCHEDULE_LIST = ScreenSpec('train.my_schedule', (_color('schedule_list_title', (271, 42, 178, 46)),))
+GRADE = ScreenSpec('train.grade', (_color('grade_title', (183, 13, 354, 88)),
+                                   _color('result_continue_btn', (285, 1150, 150, 55))))
+GRADE_TITLE = ScreenSpec('train.grade_title', GRADE.anchors[:1])
+FACTOR = ScreenSpec('train.factor_title', (_color('factor_title', (183, 13, 354, 88)),))
+PASS_NOTICE = ScreenSpec('train.pass_notice', (_color('pass_notice_title', (223, 390, 274, 48)),
+                                               _color('pass_cancel_btn', (130, 805, 145, 55))))
+COLOR_SCREENS = (SCENARIO, INHERIT, SUPPORT_READY, SUPPORT, SCHEDULE_PROMPT, FINAL_TITLE,
+                 EDITOR, SCHEDULE_LIST, GRADE, FACTOR, PASS_NOTICE, INHERIT_TITLE, SCENARIO_TITLE, GRADE_TITLE)
+SCREENS = (TRAIN_MODE, TRAIN_PANEL, TRAIN_HISTORY, TRAIN_END, SKILL_PAGE, TRAIN_EVO, TRAIN_AWAKEN,
+           TRAIN_RANK, *COLOR_SCREENS)
 # 宽框会切掉数字上沿并混入进度条，导致到期的 0:00:00 不可读。
 REMAINING = (532, 691, 100, 34)
 # 三横线无文字锚点，只能在同帧核实训练中后阶梯微偏点击。
@@ -140,13 +166,42 @@ class OpeningWatch:
             self.deadline = max(self.deadline, min(now + 5, self.last_action + 35))
 
 
-def observe(ctx, specs):
-    ctx.check_cancelled()
-    frame = ctx.engine.capture(tag='train')
+def identify(ctx, frame, specs):
     hit = ctx.engine.match(frame, specs, redline_specs=COMMON_REDLINE_SPECS)
     if hit and hit.is_redline:
         raise RedlineViolationError(check_redline_screen(hit.screen_id))
-    return frame, next((s for s in specs if hit and s.screen_id == hit.screen_id), None)
+    return next((s for s in specs if hit and s.screen_id == hit.screen_id), None)
+
+
+def observe(ctx, specs):
+    ctx.check_cancelled()
+    frame = ctx.engine.capture(tag='train')
+    return frame, identify(ctx, frame, specs)
+
+
+def continue_page(ctx, source, targets):
+    # 仅标题与亮绿按钮同时命中的非消费页允许补点，目标页原帧交还业务护栏。
+    point = {INHERIT: (360, 1078), GRADE: (360, 1178)}[source]
+
+    def recover(frame):
+        text, _ = read(ctx, frame, (0, 0, 720, 270), (0, 270, 720, 695), (0, 965, 720, 315))
+        reject_destructive(text)
+        if protected_page(text):
+            raise Review('过场遇到受保护页面，拒绝兜底')
+        # 通用分类器前额外过滤培育危险带；fallback_dismiss 已自行记步。
+        fallback_dismiss(ctx, frame, reason='train_transition')
+        return False
+
+    outcome = ctx.navigator.ui_loop(
+        targets, handlers=((source, lambda hit, frame: point),), safe_popups=((PASS_NOTICE, (201, 833)),),
+        gentle_recover=recover, max_gentle_attempts=7, click_interval_s=2.5,
+        fallback_after_s=3, stuck_timeout_s=20, cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
+    ctx.check_cancelled()
+    if outcome.status == 'service_notice' and outcome.service_kind in ('common.maintenance', 'common.app_update'):
+        raise ServiceNotice(outcome.service_kind)
+    if outcome.status != 'matched':
+        raise Recoverable(f'{source.screen_id} 非消费过场未收敛：{outcome.reason}')
+    return outcome.frame, next(t for t in targets if t.screen_id == outcome.match.screen_id)
 
 
 def read(ctx, frame, *regions):
@@ -199,3 +254,14 @@ def wait(ctx, specs=(), *, word='', roi=None, timeout=8):
             return frame, spec
         sleep(0.12)
     raise Review(f'未确认 {word or [s.screen_id for s in specs]}')
+
+
+def button(items, label, *, wait_missing=False):
+    target = normalize_for_match(label).rstrip('!！')
+    boxes = [i.box for i in items if normalize_for_match(i.text).rstrip('!！') == target]
+    if not boxes and wait_missing:
+        return None
+    if len(boxes) != 1:
+        raise Review(f'{label} 按钮不唯一')
+    x, y, w, h = boxes[0]
+    return x + w // 2, y + h // 2
