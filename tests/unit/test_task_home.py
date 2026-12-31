@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import ANY, Mock, call, patch
 
 import numpy as np
+from PIL import Image
 
 from maaura.core.device import DEFAULT_PACKAGE_NAME
 from maaura.runtime import AwakeGuard, launch_game_app, perform_hard_recovery
@@ -12,10 +13,10 @@ from maaura.runtime.recovery import AwakeGuard as LegacyGuard
 from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.home import HomePlugin
 from maaura.tasks.home.runner import run_home
-from maaura.tasks.home.screens import BACK
+from maaura.tasks.home.screens import BACK, HOME_TAB, STORY_TAB
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
-from maaura.vision.matcher import MatchResult
+from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import RedlineViolationError
@@ -420,6 +421,29 @@ class HomeTests(unittest.TestCase):
         self.simulate([None] * 11 + [HOME], items)
         self.engine.tap.assert_not_called()
 
+    def test_story_color_pair(self):
+        matcher = TemplateMatcher()
+        frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+        for anchor in STORY_TAB.anchors:
+            x, y, w, h = anchor.roi
+            with Image.open(matcher.templates_root / anchor.template) as image:
+                frame[y:y+h, x:x+w] = np.asarray(image)[:, :, ::-1]
+        self.assertGreaterEqual(matcher.match_screen(frame, STORY_TAB).score, .99)
+        gray = np.repeat(frame.mean(axis=2, keepdims=True).astype(np.uint8), 3, axis=2)
+        for negative in (gray, frame // 2):
+            self.assertIsNone(matcher.match_screen(negative, STORY_TAB))
+        for anchor in STORY_TAB.anchors:
+            negative = frame.copy()
+            x, y, w, h = anchor.roi
+            negative[y:y+h, x:x+w] = 0
+            self.assertIsNone(matcher.match_screen(negative, STORY_TAB))
+
+    def test_story_direct(self):
+        result = self.simulate([STORY_TAB.screen_id, HOME])
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
+        self.engine.tap.assert_called_once_with(*HOME_TAB, asserted_screen='home.story_tab', allow_danger_band=True)
+
     def test_story_tab_needs_unique_anchors_without_dialog(self):
         items = [OcrItem('故事', .99, (47, 160, 86, 50)), OcrItem('主線故事', .99, (135, 901, 153, 37)),
                  OcrItem('主頁面', .95, (326, 1240, 59, 20))]
@@ -427,6 +451,8 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.story_tab', allow_danger_band=True)
         self.engine.press_key.assert_not_called()
+        self.simulate([None] * 11 + [HOME], [OcrItem('↺故事', .99, (3, 160, 130, 50)), *items[1:]])
+        self.engine.tap.assert_called_once_with(*HOME_TAB, asserted_screen='home.story_tab', allow_danger_band=True)
         for partial in (items[:2], items[1:], items[::2], items + items[:1],
                         items + ['取消'], items + ['確認'], items + ['確定']):
             self.simulate([None] * 11 + [HOME], partial)

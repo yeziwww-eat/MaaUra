@@ -17,7 +17,11 @@ CONTINUE = ScreenSpec('home.continue', (
     ScreenAnchor('home/btn_continue.png', (180, 895, 360, 190), .96, offset=(6, 6)),))
 TRAIN = ScreenSpec('home.train_btn', (ScreenAnchor('home/btn_train.png', (440, 930, 280, 220)),))
 GACHA_LEAVE = ScreenSpec('home.gacha_leave', COMMON_GACHA.anchors, is_redline=True)
-SCREENS = (CLOSE, BACK, LOGIN_SKIP, CONTINUE, TRAIN, GACHA_LEAVE)
+STORY_TAB = ScreenSpec('home.story_tab', (
+    ScreenAnchor('home/story_tab_heading.png', (5, 161, 150, 49), offset=(6, 6), color_tolerance=38.),
+    ScreenAnchor('home/story_main_label.png', (139, 901, 149, 41), offset=(6, 6), color_tolerance=38.),
+))
+SCREENS = (CLOSE, BACK, LOGIN_SKIP, CONTINUE, TRAIN, GACHA_LEAVE, STORY_TAB)
 # 恢复框可能覆盖转蛋背景，优先停手；培育卡可能被气泡遮挡，不用于断言主页。
 REDLINES = tuple(sorted(COMMON_REDLINE_SPECS, key=lambda s: s == COMMON_GACHA))
 # 「繼續」不能单独证明登录奖励页，不作为通用点击目标。

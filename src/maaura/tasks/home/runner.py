@@ -9,7 +9,7 @@ from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.runtime.recovery import classify_recovery_frame, login_close_point, login_reward_allowed, wait_data_download
 from maaura.tasks._base import TaskResult, TaskStatus
-from maaura.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, LOGIN_SKIP, REDLINES
+from maaura.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, LOGIN_SKIP, REDLINES, STORY_TAB
 from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
                                           COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE)
 from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
@@ -65,7 +65,9 @@ def _challenge_hub(ctx, frame, items):
 
 
 def _story_tab(ctx, frame, items):
-    return (_unique(items, '故事', 30, 150, 160, 220) and _unique(items, '主線故事', 100, 860, 320, 970)
+    titles = [i for i in items if i.box[1] < 220 and i.text.lstrip('↺↻⟳⟲ ') == '故事']
+    return (len(titles) == 1 and _unique(titles, titles[0].text, 30, 150, 160, 220)
+            and _unique(items, '主線故事', 100, 860, 320, 970)
             and _home_tab_ready(ctx, frame, items))
 
 
@@ -267,10 +269,14 @@ def _navigate(ctx, frame, items, text, starting):
 def _expected(ctx):
     # 旧版资源包缺登录奖励图标，不能因此阻断后面的主页匹配，也不能改靠坐标盲点。
     template = LOGIN_SKIP.anchors[0].template
-    if ctx.engine.matcher.templates_root.joinpath(template).is_file():
-        return EXPECTED
-    ctx.log(f'缺少 {template}，本轮禁用登录奖励图标跳过')
-    return tuple(spec for spec in EXPECTED if spec != LOGIN_SKIP)
+    root = ctx.engine.matcher.templates_root
+    expected = EXPECTED
+    if not root.joinpath(template).is_file():
+        ctx.log(f'缺少 {template}，本轮禁用登录奖励图标跳过')
+        expected = tuple(spec for spec in expected if spec != LOGIN_SKIP)
+    if all(root.joinpath(a.template).is_file() for a in STORY_TAB.anchors):
+        expected += (STORY_TAB,)
+    return expected
 
 
 def _finish(ctx, started, status, reason):
@@ -293,6 +299,8 @@ def _known(ctx, frame, hit, escaping, sleep_fn):
         if ctx.settings['sync_resources'] and (failure := _refresh(ctx, frame, sleep_fn=sleep_fn)):
             return failure
         return TaskStatus.SUCCESS, '已回主页'
+    elif sid == STORY_TAB.screen_id:
+        ctx.engine.tap(*HOME_TAB, asserted_screen=sid, allow_danger_band=True)
     elif sid in (CLOSE.screen_id, BACK.screen_id, LOGIN_SKIP.screen_id):
         x, y, w, h = hit.matched_roi
         cy = y + h // 2
