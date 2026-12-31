@@ -7,7 +7,7 @@ from maaura.core.text_norm import normalize_for_match
 from maaura.runtime.apk_updater import perform_official_apk_update
 from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
-from maaura.runtime.recovery import login_reward_allowed, wait_data_download
+from maaura.runtime.recovery import classify_recovery_frame, login_close_point, login_reward_allowed, wait_data_download
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.home.screens import BACK, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, LOGIN_SKIP, REDLINES
 from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
@@ -114,7 +114,26 @@ def _recover(ctx, frame, *, starting, localized=False):
         return None, 'loading'
     if dialog := _startup_dialog(ctx, frame, items, text):
         return dialog
-    return _navigate(ctx, frame, items, text, starting)
+    reason, action = _navigate(ctx, frame, items, text, starting)
+    if action != 'hold' or not isinstance(frame, np.ndarray):
+        return reason, action
+    decision = classify_recovery_frame(ctx.engine, frame, items, REDLINES, ctx.runtime_root)
+    if decision.action == 'abort_redline':
+        return decision.reason, 'blocked'
+    if decision.action == 'service_notice':
+        if decision.service_kind in (COMMON_MAINTENANCE, COMMON_APP_UPDATE):
+            return decision.reason, decision.service_kind
+        # 跨日、下载、连线异常须由专用规则复核，不能用通用按钮替代。
+        return None, 'hold'
+    if decision.action == 'wait':
+        return None, 'loading'
+    if decision.action == 'tap_dismiss' and decision.target_pos is not None:
+        ctx.check_cancelled()
+        ctx.engine.tap(*decision.target_pos, asserted_screen=f'home.fallback.{decision.matched_label}',
+                       allow_danger_band=decision.allow_danger_band)
+        ctx.log(f'已清除新弹窗「{decision.matched_label}」，请补模板，样本：{decision.sample_path}')
+        return None, 'advance'
+    return None, 'hold'
 
 
 ICON_CHARS = str.maketrans('後遊戲圖連線錯誤標題畫', '后游戏图连线错误标题画')
@@ -217,16 +236,17 @@ def _navigate(ctx, frame, items, text, starting):
         return None, 'hold'
     if any(word in text for word in DESKTOP):
         return None, 'desktop'
-    # 消耗 TP 或宝石的确认框也叫「確定」或「確認」，绝不能作为通用关闭项。
-    buttons = [i for i in items if normalize_for_match(i.text) in ('关闭', 'skip')]
-    if buttons:
-        if len(buttons) != 1 or not buttons[0].score >= .9:
-            return None, 'hold'
-        x, y, w, h = buttons[0].box
-        if w > 0 and h > 0 and 0 <= y < y + h <= DANGER_Y_MIN and 0 <= x < x + w <= 720:
-            ctx.engine.tap(x + w // 2, y + h // 2, asserted_screen='home.close_ocr', allow_danger_band=False)
-            return None, 'advance'
+    if point := login_close_point(items, text):
+        ctx.engine.tap(*point, asserted_screen='home.close_ocr', allow_danger_band=False)
+        return None, 'advance'
+    labels = {normalize_for_match(i.text) for i in items}
+    if labels & {'关闭', 'skip'}:
         return None, 'hold'
+    # 两种确认同时存在，不能让通用规则选中其中一个。
+    if labels == {'确定', '确认'}:
+        if not starting:
+            ctx.engine.press_key(BACK_KEY)
+        return None, 'loading'
     if is_title_screen(items, text):
         ctx.engine.tap(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
         return None, 'advance'
@@ -241,10 +261,6 @@ def _navigate(ctx, frame, items, text, starting):
         if screen:
             ctx.engine.tap(*HOME_TAB, asserted_screen=screen, allow_danger_band=True)
             return None, 'advance'
-    # 竞技场退出也经过 Loading，三锚已确认时不再当作冷启动；未知页仍禁止返回。
-    if starting:
-        return None, 'loading'
-    ctx.engine.press_key(BACK_KEY)
     return None, 'hold'
 
 
@@ -324,6 +340,10 @@ def _should_restart(ctx, stagnant, escaping, restarted, action):
 
 def _recover_unknown(ctx, frame, starting, sleep_fn, monotonic_fn):
     reason, action = _recover(ctx, frame, starting=starting)
+    if action == COMMON_MAINTENANCE:
+        return action, (TaskStatus.MAINTENANCE, '官服维护中')
+    if action == COMMON_APP_UPDATE:
+        return action, (TaskStatus.APP_UPDATE_REQUIRED, '检测到客户端强制更新，请手动安装新版本后恢复挂机')
     if reason:
         return action, (TaskStatus.BLOCKED_REDLINE, reason)
     if action == 'icon_change':

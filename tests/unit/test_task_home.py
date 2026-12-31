@@ -1,26 +1,35 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import ANY, Mock, call, patch
 
 import numpy as np
 
 from maaura.core.device import DEFAULT_PACKAGE_NAME
-from maaura.runtime import AwakeGuard, launch_game_app
+from maaura.runtime import AwakeGuard, launch_game_app, perform_hard_recovery
 from maaura.runtime.context import TaskContext
 from maaura.runtime.recovery import AwakeGuard as LegacyGuard
 from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.home import HomePlugin
 from maaura.tasks.home.runner import run_home
 from maaura.tasks.home.screens import BACK
-from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import MatchResult
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
+from maaura.vision.redline import RedlineViolationError
 
 HOME = 'common.home'
 
 
 class HomeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.logs = []
+
     def simulate(self, frames, texts=(), tp=(26, 100), box=(300, 800, 120, 60), has_skip=True,
                  assets=None, **settings):
         plugin = HomePlugin()
@@ -88,8 +97,72 @@ class HomeTests(unittest.TestCase):
         if assets is not None:
             engine.read_gold_gems.return_value = assets
         nav = Navigator(engine, sleep_fn=sleep, monotonic_fn=lambda: self.ms / 1000)
-        ctx = TaskContext('home', plugin.default_settings() | settings, engine, nav, self.ledger)
+        ctx = TaskContext('home', plugin.default_settings() | settings, engine, nav, self.ledger,
+                          runtime_root=self.root, log_sink=self.logs.append)
         return run_home(ctx, sleep_fn=sleep, monotonic_fn=lambda: self.ms / 1000)
+
+    def popup(self, *texts):
+        frame = np.full((1280, 720, 3), 150, np.uint8)
+        result = self.simulate([frame] * 11 + [HOME], texts)
+        self.assertEqual(result.perf.fullscreen_ocr_calls, 1)
+        self.engine.press_key.assert_not_called()
+        return result.status
+
+    def test_fallback_samples(self):
+        for label, normalized in [('關閉', '关闭'), ('繼續', '继续')]:
+            self.assertEqual(self.popup('春季新活動', label), TaskStatus.SUCCESS)
+            self.engine.tap.assert_called_once_with(360, 830, asserted_screen=f'home.fallback.{normalized}',
+                                                    allow_danger_band=False)
+        samples = list((self.root / 'tmp/fallback_hits').glob('*.png'))
+        self.assertEqual(len(samples), 2)
+        for path in samples:
+            self.assertTrue(path.read_bytes().startswith(b'\x89PNG'))
+            self.assertTrue(any(str(path) in line for line in self.logs))
+
+    def test_fallback_redlines(self):
+        for word in ('寶石', '購買', '刪除', '放棄', '轉籍', '消耗'):
+            with self.subTest(word=word):
+                self.assertEqual(self.popup(word, '關閉'), TaskStatus.BLOCKED_REDLINE)
+                self.engine.tap.assert_not_called()
+
+    def test_fallback_cancel_or_hold(self):
+        cancel = OcrItem('取消', .99, (120, 800, 120, 60))
+        self.assertEqual(self.popup(cancel, '確定'), TaskStatus.SUCCESS)
+        self.engine.tap.assert_called_once_with(180, 830, asserted_screen='home.fallback.取消', allow_danger_band=False)
+        self.assertEqual(self.popup('神秘頁面'), TaskStatus.SUCCESS)
+        self.engine.tap.assert_not_called()
+
+    def test_fallback_service(self):
+        for text, status in [('伺服器維護中', TaskStatus.MAINTENANCE), ('版本更新前往商店', TaskStatus.APP_UPDATE_REQUIRED)]:
+            self.assertEqual(self.popup(text, '確定'), status)
+            self.engine.tap.assert_not_called()
+
+    def test_hard_recovery_fallback(self):
+        for word in ('新活動', '消耗', '伺服器維護中', '版本更新前往商店'):
+            with self.subTest(word=word):
+                engine, waits = Mock(), []
+                engine.capture.return_value = np.full((1280, 720, 3), 150, np.uint8)
+                engine.match.side_effect = lambda *a, **kw: COMMON_HOME if engine.tap.called else None
+                engine.ocr_roi.return_value = ()
+                engine.read_tp.return_value = engine.read_rp.return_value = None
+                engine.fullscreen_ocr_fallback.return_value = [OcrItem(t, .99, (300, 800, 120, 60))
+                                                               for t in (word, '繼續')]
+                def recover():
+                    return perform_hard_recovery(engine, Mock(), runtime_root=self.root, home_timeout_s=3,
+                                                 sleep_fn=waits.append, monotonic_fn=lambda: sum(waits))
+
+                if word == '新活動':
+                    self.assertTrue(recover().ok)
+                    engine.tap.assert_called_once_with(360, 830, asserted_screen='common.fallback.继续',
+                                                       allow_danger_band=False)
+                elif word == '消耗':
+                    self.assertRaises(RedlineViolationError, recover)
+                    engine.tap.assert_not_called()
+                else:
+                    expected = TaskStatus.MAINTENANCE if '維護' in word else TaskStatus.APP_UPDATE_REQUIRED
+                    self.assertEqual(recover().status, expected)
+                    engine.tap.assert_not_called()
+                engine.fullscreen_ocr_fallback.assert_called_once()
 
     @patch('maaura.tasks.home.runner.restart_game_app')
     def test_landscape(self, restart):
@@ -184,7 +257,7 @@ class HomeTests(unittest.TestCase):
         self.assertTrue(y <= 1040 and y + h >= 1106)
 
     def test_buttons(self):
-        ids = ['home.close_white', 'home.back']
+        ids = ['home.close_white', 'home.back', 'home.login_skip']
         result = self.simulate(ids + [HOME], sync_resources=False)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 0)

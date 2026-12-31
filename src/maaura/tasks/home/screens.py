@@ -6,15 +6,15 @@ from maaura.vision.common_screens import COMMON_GACHA, COMMON_HOME, COMMON_REDLI
 HOME_TAB: Final = (355, 1215)
 BACK_KEY: Final = 4
 CLOSE = ScreenSpec('home.close_white', (
-    ScreenAnchor('home/common_btn_close_white.png', (195, 765, 330, 135), .95),
-), alternatives=(ScreenAnchor('home/common_btn_close_white.png', (195, 1100, 330, 150), .95),))
+    ScreenAnchor('home/common_btn_close_white.png', (195, 765, 330, 135), .95, offset=(6, 6)),
+), alternatives=(ScreenAnchor('home/common_btn_close_white.png', (195, 1100, 330, 150), .95, offset=(6, 6)),))
 BACK = ScreenSpec('home.back', (
-    ScreenAnchor('home/common_btn_back.png', (0, 1025, 175, 210)),
-), alternatives=(ScreenAnchor('home/common_btn_back.png', (0, 0, 175, 105)),))
+    ScreenAnchor('home/common_btn_back.png', (0, 1025, 175, 210), offset=(6, 6)),
+), alternatives=(ScreenAnchor('home/common_btn_back.png', (0, 0, 175, 105), offset=(6, 6)),))
 LOGIN_SKIP = ScreenSpec('home.login_skip', (
-    ScreenAnchor('home/login_reward_skip.png', (560, 1080, 160, 170), .96),))
+    ScreenAnchor('home/login_reward_skip.png', (560, 1080, 160, 170), .96, offset=(6, 6)),))
 CONTINUE = ScreenSpec('home.continue', (
-    ScreenAnchor('home/btn_continue.png', (180, 895, 360, 190), .96),))
+    ScreenAnchor('home/btn_continue.png', (180, 895, 360, 190), .96, offset=(6, 6)),))
 TRAIN = ScreenSpec('home.train_btn', (ScreenAnchor('home/btn_train.png', (440, 930, 280, 220)),))
 GACHA_LEAVE = ScreenSpec('home.gacha_leave', COMMON_GACHA.anchors, is_redline=True)
 SCREENS = (CLOSE, BACK, LOGIN_SKIP, CONTINUE, TRAIN, GACHA_LEAVE)
