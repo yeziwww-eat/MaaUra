@@ -6,11 +6,14 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import numpy as np
+from PIL import Image
 
 from maaura.runtime.context import TaskContext
 from maaura.runtime.ledger import ResourceLedger
 from maaura.tasks._base import TaskStatus as Status
-from maaura.tasks.arena import ArenaPlugin
+from maaura.tasks.arena import ArenaPlugin, screens as arena
+from maaura.vision.engine import PerfCounter
+from maaura.vision.matcher import TemplateMatcher, to_gray_f32
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
@@ -25,8 +28,7 @@ class ArenaTests(TestCase):
         self.addCleanup(tmp.cleanup)
         self.plugin = ArenaPlugin()
         engine = self.engine = Mock()
-        engine.perf.captures = engine.perf.template_hits = engine.perf.roi_ocr_calls = 0
-        engine.perf.fullscreen_ocr_calls = 0
+        engine.perf = PerfCounter()
         engine.read_rp.return_value = (4, 5)
         engine.ocr_roi.return_value = [OcrItem('隊伍競技場', 1., (50, 350, 200, 60))]
         engine.ocr_roi_text.side_effect = lambda frame, roi, **kw: {
@@ -40,6 +42,7 @@ class ArenaTests(TestCase):
         screens = iter(frames)
 
         def capture(*, tag):
+            self.engine.perf.captures += 1
             self.current = next(screens)
             frame = np.zeros((1280, 720, 3), dtype=np.uint8)
             if self.current == 'popup':
@@ -78,6 +81,7 @@ class ArenaTests(TestCase):
         clock = Mock(return_value=0)
         def advance(_):
             clock.return_value += step
+        self.ctx = replace(self.ctx, navigator=Navigator(self.engine, sleep_fn=advance, monotonic_fn=clock))
         with patch('maaura.tasks.arena.runner.time.monotonic', clock), \
                 patch('maaura.tasks.arena.runner.time.sleep', advance):
             return self.play(frames, fallback_calls=len(popups))
@@ -85,7 +89,7 @@ class ArenaTests(TestCase):
     def test_fallback_sample_and_continue(self):
         popup = [OcrItem('活動公告', .99, (200, 300, 120, 40)), OcrItem('關閉', .99, (300, 800, 100, 40))]
         frames = START[:1] + ['popup'] * 3 + START[1:] + ROUND
-        result = self.delayed(frames, [popup], step=.75)
+        result = self.delayed(frames, [popup], step=2)
         self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
         self.assertEqual(self.taps[1], (350, 820))
         self.assertEqual(len(list((self.ctx.runtime_root / 'tmp/fallback_hits').glob('*.png'))), 1)
@@ -100,15 +104,15 @@ class ArenaTests(TestCase):
                                       ('服务器维护', '确定', Status.MAINTENANCE), ('公告', '未知', Status.RECOVERABLE)]:
             with self.subTest(title=title):
                 items = [OcrItem(title, .99, (100, 800, 100, 40)), OcrItem(button, .99, (470, 800, 100, 40))]
-                result = self.delayed(['popup'] * 3, [items], step=1)
+                result = self.delayed(['popup'] * 3, [items], step=2)
                 self.assertEqual(result.status, status)
                 self.assertFalse(self.taps)
-        result = self.delayed(['popup'] * 3, [[OcrItem('關閉', .99, (300, 1140, 100, 40))]], step=1)
+        result = self.delayed(['popup'] * 3, [[OcrItem('關閉', .99, (300, 1140, 100, 40))]], step=2)
         self.assertEqual(result.status, Status.RECOVERABLE)
         self.assertFalse(self.taps)
 
     def test_wait_then_post_spend_connection_error(self):
-        frames = START + ROUND[:4] + ['popup'] * 6
+        frames = START + ROUND[:4] + ['popup'] * 39
         popups = [[OcrItem(label, .99, (300, 800, 100, 40))] for label in ('Connecting', '连接失败')]
         result = self.delayed(frames, popups, step=1)
         self.assertEqual((result.status, result.spent_rp), (Status.NEEDS_REVIEW, 1))
@@ -141,7 +145,7 @@ class ArenaTests(TestCase):
         first = [OcrItem('CLASS 維持', .99, (150, 200, 220, 40)), OcrItem('獲得報酬', .99, (180, 450, 200, 40)),
                  OcrItem('繼續', .90, (310, 1160, 100, 40))]
         second = [OcrItem('領取完畢', .99, (210, 450, 200, 40)), OcrItem('關閉', .98, (300, 800, 90, 40))]
-        result = self.delayed(START[:2] + ['loading'] * 6 + START[2:] + ROUND, [first, second])
+        result = self.delayed(START[:2] + ['popup'] * 6 + START[2:] + ROUND, [first, second])
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual(self.taps[2:4], [(360, 1180), (345, 820)])
 
@@ -171,15 +175,15 @@ class ArenaTests(TestCase):
         for word in ('再次參賽', '回復RP', '寶石', '關閉'):
             popup = [OcrItem('CLASS 維持', .99, (150, 200, 220, 40)), OcrItem(word, .99, (100, 800, 120, 40)),
                      OcrItem('繼續', .98, (310, 1160, 100, 40))]
-            blocked = word in ('回復RP', '寶石')
-            result = self.delayed(START[:2] + ['loading'] * 6, [popup] * (1 if blocked else 2))
+            blocked = word in ('回復RP', '寶石', '再次參賽')
+            result = self.delayed(START[:2] + ['popup'] * 6, [popup])
             self.assertEqual(result.status, Status.BLOCKED_REDLINE if blocked else Status.RECOVERABLE)
             self.assertEqual(self.taps, [(545, 1215), (150, 380)])
 
     def test_retry_entrance_once(self):
         card = [OcrItem('降級區間內', .98, (153, 792, 140, 36)), OcrItem('隊伍競技場', .99, (134, 905, 154, 34))]
         self.engine.ocr_roi.return_value = card
-        result = self.delayed(START[:2] + ['arena.race'] * 3 + START[2:] + ROUND, [card])
+        result = self.delayed(START[:2] + ['arena.race'] * 3 + START[2:] + ROUND, [])
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual(self.taps.count((211, 852)), 2)
 
@@ -197,6 +201,51 @@ class ArenaTests(TestCase):
             result = self.delayed(prefix + ['loading'] * 10, [[]])
             self.assertEqual((result.status, result.spent_rp), (status, 0))
             self.assertEqual(self.taps.count((505, 905)), taps)
+
+    def test_color_anchors(self):
+        matcher = TemplateMatcher()
+        for spec in (arena.ARENA_RESULT, arena.ARENA_ENTRY, arena.ARENA_DONE, arena.ARENA_RACE_END, arena.ARENA_REWARD):
+            a = spec.anchors[0]
+            self.assertEqual(a.offset, (6, 6))
+            x, y = a.roi[:2]
+            with Image.open(matcher.templates_root / a.template) as image:
+                bgr = np.asarray(image.convert('RGB'))[:, :, ::-1]
+                gray = np.asarray(image.convert('L'))[:, :, None]
+            h, w = bgr.shape[:2]
+            frame = np.zeros((1280, 720, 3), np.uint8)
+            for sample, accepted in ((bgr, True), (gray, False), (bgr // 2, False)):
+                frame[y:y+h, x-5:x-5+w] = sample
+                score, _ = matcher.match_anchor(to_gray_f32(frame), a, frame_bgr=frame)
+                self.assertEqual(score >= a.threshold, accepted, a.template)
+
+    def test_transition_budget(self):
+        now = 0.
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def frames():
+            yield START[0]
+            for page in START[1:] + ROUND[:4] + ['arena.summary'] + ROUND[5:]:
+                end = now + (20 if page == 'arena.summary' else 2.5)
+                while now < end:
+                    yield 'popup'
+                yield page
+
+        nav = Navigator(self.engine, sleep_fn=advance, monotonic_fn=lambda: now)
+        self.ctx = replace(self.ctx, navigator=nav)
+        self.engine.ocr_roi.side_effect = lambda frame, roi, **kw: (
+            [OcrItem('繼續', .99, roi)] if roi == (210, 1060, 300, 100) else self.engine.ocr_roi.return_value)
+        with patch.object(nav, 'ui_loop', wraps=nav.ui_loop) as loop, patch('maaura.tasks.arena.runner.time') as timer:
+            timer.monotonic.side_effect = lambda: now
+            timer.sleep.side_effect = advance
+            result = self.play(frames())
+        self.assertEqual([c.args[0][0] for c in loop.call_args_list],
+                         [arena.ARENA_RACE, arena.ARENA_LOBBY, arena.ARENA_ENTRY])
+        self.assertEqual((result.status, result.spent_rp, result.perf.fullscreen_ocr_calls), (Status.SUCCESS, 1, 0))
+        self.assertEqual(result.perf.captures, 257)
+        self.assertEqual(self.taps.count((505, 905)), 1)
+        self.assertNotIn((190, 1179), self.taps)
 
     def test_count(self):
         result = self.play(START + ROUND, opponent_slot=2)
@@ -282,7 +331,7 @@ class ArenaTests(TestCase):
         self.engine.tap.side_effect = tap
         result = self.play(START + ROUND[:4] + ['common.race_skip'] * 120 + ROUND[4:])
         self.assertEqual(result.status, Status.SUCCESS)
-        self.assertEqual([c.args for c in timer.sleep.call_args_list], [(.06,)] * 120)
+        self.assertEqual([c.args for c in timer.sleep.call_args_list], [(.15,)] * 94 + [(.25,)] * 26)
         self.assertEqual((times[:2], len(times)), ([0, .6], 10))
         self.assertTrue(all(b - a >= .6 for a, b in zip(times, times[1:])))
 

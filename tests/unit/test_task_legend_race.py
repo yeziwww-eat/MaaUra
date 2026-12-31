@@ -1,5 +1,6 @@
 import unittest
 import numpy as np
+from PIL import Image
 from datetime import datetime
 from dataclasses import replace
 from unittest.mock import Mock, patch
@@ -23,7 +24,8 @@ class LegendRaceTests(unittest.TestCase):
         self.engine = Mock(perf=PerfCounter())
         self.select = self.enterContext(patch('maaura.tasks.legend_race.runner.select_best_runner',
                                              return_value=SelectionOutcome(SelectorStatus.SELECTED, None)))
-        self.watch = np.zeros((1280, 720, 3), np.uint8)
+        self.watch = np.full((1280, 720, 3), 50, np.uint8)
+        self.navigation = np.full_like(self.watch, 120)
         self.engine.match.side_effect = self.match
         self.engine.ocr_roi_text.return_value = '剩餘 1/1'
         self.engine.ocr_roi.side_effect = [
@@ -34,6 +36,8 @@ class LegendRaceTests(unittest.TestCase):
                                Navigator(self.engine, sleep_fn=lambda _: None), None)
 
     def match(self, frame, candidates, *, redline_specs):
+        if frame is self.navigation:
+            frame = self.current
         self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
         if candidates == (DAILY_CARD,) and frame not in redline_specs:
             self.assertIs(frame, LEGEND_RACE_HUB)
@@ -45,7 +49,15 @@ class LegendRaceTests(unittest.TestCase):
 
     def play(self, *pages, **settings):
         self.ctx.settings.update(settings)
-        self.engine.capture.side_effect = (self.watch if isinstance(p, str) and p == 'watch' else p for p in pages)
+        queue = iter(pages)
+        def capture(*, tag):
+            self.current = next(queue)
+            if isinstance(self.current, str) and self.current == 'watch':
+                return self.watch
+            if tag == 'ui_loop' and not isinstance(self.current, np.ndarray):
+                return self.navigation
+            return self.current
+        self.engine.capture.side_effect = capture
         with patch('maaura.tasks.legend_race.runner.now_local', return_value=datetime(2026, 12, 26, 12)):
             result = self.plugin.run(self.ctx)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
@@ -110,7 +122,7 @@ class LegendRaceTests(unittest.TestCase):
         self.assertTrue(result.payload['resumed_win'])
         self.assertNotIn('item_confirmed', result.payload)
         self.assertEqual([(c.args, c.kwargs) for c in self.engine.ocr_roi.call_args_list[:2]],
-                         [(('resume', roi), {'only_rec': mode}) for mode in (False, True)])
+                         [((self.navigation, roi), {'only_rec': mode}) for mode in (False, True)])
         self.assertEqual([c.args for c in self.engine.tap.call_args_list],
                          [(518, 834), (464, 1174), (515, 1177), (360, 1178)])
 
@@ -199,10 +211,12 @@ class LegendRaceTests(unittest.TestCase):
         matcher = TemplateMatcher()
         anchor = DAILY_CARD.anchors[0]
         self.assertGreaterEqual(anchor.threshold, .90)
-        template, _, (w, h) = matcher.load_template(anchor.template)
+        with Image.open(matcher.templates_root / anchor.template) as image:
+            template = np.asarray(image.convert('RGB'))[:, :, ::-1]
+        h, w = template.shape[:2]
         for y in (1020, 1040, 1064):
-            frame = np.zeros((1280, 720), np.float32)
-            frame[y:y+h, 122:122+w] = template + 128
+            frame = np.zeros((1280, 720, 3), np.uint8)
+            frame[y:y+h, 122:122+w] = template
             self.assertEqual(matcher.match_screen(frame, DAILY_CARD).matched_roi, (122, y, w, h))
 
     def test_card_without_ocr(self):
@@ -251,7 +265,7 @@ class LegendRaceTests(unittest.TestCase):
             elif x == 135:
                 self.assertEqual(r.payload['persist_settings']['failed_skip'], '')
 
-    @patch('maaura.tasks.legend_race.runner.time')
+    @patch('maaura.tasks.legend_race.stages.time')
     def test_grid_poll_timeout(self, timer):
         timer.monotonic.side_effect = [0, .1, 2.26]
         self.engine.ocr_roi.side_effect = [(), ()]

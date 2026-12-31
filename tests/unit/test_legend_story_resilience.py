@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
+from PIL import Image
 
 from maaura.runtime.context import TaskContext
 from maaura.tasks._base import TaskStatus as Status
@@ -11,6 +12,7 @@ from maaura.tasks.legend_race import LegendRacePlugin, screens as legend
 from maaura.tasks.story import StoryPlugin, screens as story
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.engine import PerfCounter
+from maaura.vision.matcher import MatchResult, TemplateMatcher, to_gray_f32
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 
@@ -45,7 +47,13 @@ class ResilienceTests(unittest.TestCase):
             return (OcrItem(text, .99, (120, 420, 220, 40)), OcrItem('關閉', .99, button))
 
         engine.capture.side_effect = capture
-        engine.match.side_effect = lambda frame, candidates, **kw: self.page if self.page in candidates else None
+        def match(frame, candidates, **kw):
+            if self.page in candidates:
+                if self.page == legend.DAILY_CARD:
+                    return MatchResult(self.page.screen_id, 1, (122, 1064, 250, 32), 1, False)
+                return self.page
+
+        engine.match.side_effect = match
         engine.fullscreen_ocr_fallback.side_effect = fullscreen
         engine.ocr_roi.side_effect = self.read
         engine.ocr_roi_text.side_effect = self.line
@@ -54,6 +62,7 @@ class ResilienceTests(unittest.TestCase):
         if isinstance(plugin, StoryPlugin):
             settings.update(mute_voice=False, max_episodes=1)
         nav = Navigator(engine, sleep_fn=lambda _: None, monotonic_fn=self.clock)
+        self.loop = self.enterContext(patch.object(nav, 'ui_loop', wraps=nav.ui_loop))
         ctx = TaskContext(plugin.id, settings, engine, nav, None, runtime_root=self.root,
                           log_sink=self.logs.append, allow_unverified=True)
         result = plugin.run(ctx)
@@ -62,6 +71,8 @@ class ResilienceTests(unittest.TestCase):
         return result.status
 
     def read(self, frame, roi, *, only_rec):
+        if self.page == legend.LEGEND_CHALLENGE_HUB:
+            return (OcrItem('每日傳奇競賽', .99, (430, 988, 150, 30)),)
         if self.page == legend.LEGEND_LIST:
             return (OcrItem('NEW', .99, (80, 500, 60, 30)), OcrItem('小栗帽', .99, (170, 500, 90, 30)))
         if self.page == legend.LEGEND_ENTRY:
@@ -93,6 +104,30 @@ class ResilienceTests(unittest.TestCase):
                       (458, 829, 24, 34): '1'}
             return labels.get(roi, '')
         return ''
+
+    def test_legend_hubs_use_ui_loop(self):
+        route = [COMMON_HOME, legend.LEGEND_RACE_HUB, legend.DAILY_CARD, legend.LEGEND_CHALLENGE_HUB,
+                 legend.LEGEND_LIST, legend.LEGEND_ENTRY]
+        self.assertEqual(self.replay(LegendRacePlugin(), route, dry=True), Status.SKIPPED)
+        self.assertEqual([call.args[0][1] for call in self.loop.call_args_list[1:]],
+                         [legend.LEGEND_RACE_HUB, legend.LEGEND_CHALLENGE_HUB, legend.LEGEND_LIST])
+        self.assertEqual(self.taps, [(545, 1215), (201, 1083), (505, 1003), (110, 515)])
+        self.assertFalse(self.scans)
+
+    def test_legend_colors(self):
+        matcher = TemplateMatcher()
+        for spec in (legend.LEGEND_SELECT, legend.LEGEND_RESULT, legend.DATE_CHANGED, legend.DAILY_CARD):
+            a = spec.anchors[-1]
+            self.assertEqual(a.offset, (6, 6))
+            x, y = a.roi[:2]
+            with Image.open(matcher.templates_root / a.template) as image:
+                bgr = np.asarray(image.convert('RGB'))[:, :, ::-1]
+                gray = np.asarray(image.convert('L'))[:, :, None]
+            h, w = bgr.shape[:2]
+            for sample, accepted in ((bgr, True), (gray // 2, False), (bgr // 2, False)):
+                self.frame[y:y+h, x-5:x-5+w] = sample
+                score, _ = matcher.match_anchor(to_gray_f32(self.frame), a, frame_bgr=self.frame)
+                self.assertEqual(score >= a.threshold, accepted, a.template)
 
     def test_legend_popup_and_sample(self):
         route = [legend.LEGEND_LIST, legend.LEGEND_ENTRY]

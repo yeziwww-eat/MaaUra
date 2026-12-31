@@ -4,7 +4,8 @@ from maaura.vision.common_screens import COMMON_HOME
 
 def _screen(name, image, roi, threshold=0.90, alternate=None):
     def anchor(stem):
-        return ScreenAnchor(f'arena/arena_{stem}.png', roi, threshold, offset=(6, 6))
+        tolerance = {'result_btn': 20, 'entry_race2': 30, 'reward': 45, 'done': 45, 'race_end': 45}.get(stem)
+        return ScreenAnchor(f'arena/arena_{stem}.png', roi, threshold, offset=(6, 6), color_tolerance=tolerance)
     return ScreenSpec('arena.' + name, (anchor(image),), (anchor(alternate),) if alternate else ())
 
 
