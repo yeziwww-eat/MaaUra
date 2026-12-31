@@ -31,6 +31,7 @@ class Replay:
     def __init__(self, frames):
         self.frames, self.perf = iter(frames), PerfCounter()
         self.clicks, self.dumps, self.swipes = [], [], []
+        self.pt_reads = []
         self.matcher, self.icon = TemplateMatcher(), np.random.default_rng(7).integers(0, 255, (30, 30, 3), np.uint8)
         for name in ('evo_check', 'evo_radio', 'awaken_radio'):
             self.matcher.register_template_array(f'train/{name}.png', self.icon)
@@ -61,6 +62,8 @@ class Replay:
                     frame[top:bottom, left:right] = color
         if isinstance(self.screen, tuple) and self.screen[0] == s.SKILL_PAGE:
             frame.fill(self.screen[1])
+            if len(self.screen) == 7:
+                frame[375:540, 180:690] = self.screen[2] % 256
             for y in self.screen[3]:
                 frame[y-15:y+15, 635:665] = (0, 210, 0)
         if isinstance(self.screen, tuple) and self.screen[0] in (s.TRAIN_EVO, s.TRAIN_AWAKEN):
@@ -76,6 +79,9 @@ class Replay:
         self.perf.roi_ocr_calls += 1
         if only_rec and roi == (10, 10, 175, 38): return (self.title,)
         if only_rec and roi == (476, 1164, 84, 36): return (OcrItem('決定', .999313, roi),)
+        if only_rec and roi == s.SKILL_PT_DIGITS and len(self.screen) == 7:
+            self.pt_reads.append((self.screen[2], self.perf.roi_ocr_calls))
+            return (OcrItem(f'{self.screen[2]:,}', .98, roi),)
         if roi == s.SKILL_PT_ROI:
             return (item('現有技能Pt', 300, 432), item(str(self.screen[2]), 550, 432), item('80', 550, 500))
         if roi == (20, 963, 160, 53): return (item(self.screen[5], 90, 979),)
@@ -104,7 +110,9 @@ class Replay:
         if roi in (s.GOLD_COST, s.GOLD_BALANCE, s.SCENARIO_PAGE_ROI):
             return self.screen[999 if roi == s.SCENARIO_PAGE_ROI else roi]
         return self.screen[1] if roi == s.REMAINING else '12345'
-    def tap(self, x, y, *, asserted_screen, allow_danger_band): self.clicks.append((x, y))
+    def tap(self, x, y, *, asserted_screen, allow_danger_band):
+        if (x, y) == s.DECIDE: self.decide_ocr = self.perf.roi_ocr_calls
+        self.clicks.append((x, y))
     def dump_failure_frames(self, reason, *, runtime_root): self.dumps.append(reason)
 
 class TrainReplayCase(TestCase):
@@ -186,7 +194,6 @@ class TestTrain(TrainReplayCase):
             for word in spec.keywords:
                 hits = [s.id for s in SCENARIOS if matches_scenario((s.index, 12), word, s.id)]
                 self.assertEqual(hits, [spec.id], word)
-
     def test_latest_carousel(self):
         for total in (11, 12, 13):
             self.assertTrue(matches_scenario((total, total), '', 'latest'))
@@ -203,7 +210,6 @@ class TestTrain(TrainReplayCase):
                          (210, 1025, 300, 100): (OcrItem('繼續', score, box),)}
                 result = self.play(frame, FINAL)
                 self.assertEqual((result.status, self.engine.clicks), (Status.SKIPPED, clicks))
-
     def test_carousel_shortest_path(self):
         for page in (None, (0, 12), (0, 0), (13, 12)):
             self.assertFalse(matches_scenario(page, '', 'latest'))
@@ -213,7 +219,6 @@ class TestTrain(TrainReplayCase):
                 delta = target - cur
                 expected = 'next' if 0 <= delta <= 6 or delta <= -6 else 'prev'
                 self.assertEqual(choose_carousel_direction((cur, 12), sid), expected, (cur, sid))
-
     def test_tp_geometry(self):
         self.assertEqual(parse_tp_cost_line(LINE), (50, 35))
         for text, expected in (('86 71', (86, 71)), ('86▸71', (86, 71)), ('671', None), ('86 -71', None)):
@@ -223,11 +228,9 @@ class TestTrain(TrainReplayCase):
         for bad in (item('34', 460), item('-35', 460), item('35', 511), item('35', 460, 1062)):
             self.assertIsNone(parse_tp_cost_line((LINE[0], LINE[2], bad)))
         self.assertIsNone(parse_tp_cost_line((*LINE, item('72', 430))))
-
     def test_rental(self):
         r = self.play('確認自動選擇 包含租借賽馬娘（消耗金幣）')
         self.assertEqual((r.status, self.engine.clicks), (Status.SKIPPED, [(210, 830)]))
-
     def test_limit(self):
         for policy, status in [('stop', Status.NEEDS_REVIEW), ('skip', Status.SKIPPED)]:
             self.assertEqual(self.play('殿堂賽馬娘上限340/340', hall_limit_policy=policy).status, status)
@@ -299,7 +302,6 @@ class TestTrain(TrainReplayCase):
                     result = self.play(*frames, enabled=True, dry_run=False, allow_unverified=True, hall_limit_policy='auto')
                 self.assertEqual(result.status, Status.NEEDS_REVIEW)
                 self.assertEqual(len(self.engine.clicks), stage)
-
     def test_dry_run(self):
         page = [item('最後確認', 300, 50), item('自主訓練方針', 300, 400), item(FINAL[4:]),
                 item('平衡', 150, 490), item('持久力', 350, 490), item('短距離', 550, 490)]
@@ -309,7 +311,6 @@ class TestTrain(TrainReplayCase):
         r = self.play(FINAL, enabled=True, dry_run=True)
         self.assertEqual((r.status, r.reason, r.spent_tp), (Status.SKIPPED, 'dry_run 拦截：到达扣 TP 确认前已停手', 0))
         self.assertEqual((r.payload['tp_after'], self.engine.clicks), (35, []))
-
     def test_regular_cost(self):
         result = self.play(FINAL, tp_cost=30, enabled=True, dry_run=False, allow_unverified=True)
         self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '不能核实扣费为 30 TP'))
@@ -318,34 +319,28 @@ class TestTrain(TrainReplayCase):
             result = self.play(FINAL, tp_cost=30)
         self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 20))
         self.assertFalse(self.engine.clicks)
-
     def test_island_opening(self):
         r = self.play(COMMON_HOME, s.TRAIN_MODE, s.TRAIN_MODE, URA, ISLAND, FINAL)
         self.assertEqual((r.status, r.payload['tp_after'], r.spent_tp), (Status.SKIPPED, 35, 0))
         self.assertEqual(self.engine.clicks, [(360, 300), (360, 300), (360, 955), (26, 584), (360, 955)])
-
     def test_resume_scenario(self):
         result = self.play(URA, ISLAND, {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}, FINAL)
         self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 35))
         self.assertEqual(self.engine.clicks, [(26, 584), (360, 955), (360, 955)])
-
     def test_home_retry_once(self):
         for frames, taps in ((4, 1), (5, 2), (9, 2)):
             self.menu_clock(capture_time=1.85)
             r = self.play(*([COMMON_HOME] * frames), ISLAND, FINAL)
             self.assertEqual((r.status, self.engine.clicks), (Status.SKIPPED, [(360, 300)] * taps + [(360, 955)]))
-
     def test_right_turn_refreshes_deadline(self):
         self.menu_clock(capture_time=10.85)
         result = self.play(COMMON_HOME, {**URA, 999: '10/11'}, ISLAND, FINAL)
         self.assertEqual((result.status, result.payload['tp_after']), (Status.SKIPPED, 35))
         self.assertEqual(self.engine.clicks, [(360, 300), (694, 584), (360, 955)])
-
     def test_unknown_scenario_limit(self):
         result = self.play(COMMON_HOME, *([{**ISLAND, 999: '?'}] * 13))
         self.assertEqual((result.status, result.reason), (Status.NEEDS_REVIEW, '未找到目标剧本'))
         self.assertEqual(self.engine.clicks, [(360, 300)] + [(26, 584)] * 12)
-
     def test_ura_requires_page_and_info(self):
         result = self.play(COMMON_HOME, {**URA, 999: '11/11'}, {**ISLAND, 999: '1/11'}, URA, FINAL, scenario='ura_1')
         self.assertEqual(result.status, Status.SKIPPED)
@@ -354,7 +349,6 @@ class TestTrain(TrainReplayCase):
     def test_scenario_waits_for_continue(self):
         result = self.play(COMMON_HOME, {**ISLAND, 925: ['劇本一覽']}, ISLAND, FINAL)
         self.assertEqual((result.status, self.engine.clicks), (Status.SKIPPED, [(360, 300), (360, 955)]))
-
     def test_character_inherit_continue_fade_and_ambiguity(self):
         def page(title, *buttons):
             return {0: [title], 270: [], 925: ['繼續'], (210, 1025, 300, 100): buttons}
@@ -373,7 +367,6 @@ class TestTrain(TrainReplayCase):
         result = self.play(*frames, FINAL)
         self.assertEqual((result.status, result.spent_tp), (Status.SKIPPED, 0))
         self.assertEqual(self.engine.clicks, clicks)
-
     def test_disabled_support_start(self):
         self.menu_clock(capture_time=.95)
         deck = [item('編組支援', 20, 160), item('開始培育！', 350, 1060), item('灰钮')]
@@ -417,7 +410,6 @@ class TestTrain(TrainReplayCase):
         self.assertEqual(self.engine.clicks[-7:], [s.PROMPT_CANCEL, s.SCHEDULE_EDIT, s.MY_SCHEDULE, (600, 540), s.CLOSE, s.SCHEDULE_CLOSE, s.SCHEDULE_CLOSE])
         self.assertEqual(self.play(auto, editor, *([cards]*4), schedule_mode='slot_3').status, Status.NEEDS_REVIEW)
         self.assertEqual((len(self.engine.swipes), self.engine.clicks), (3, [s.SCHEDULE_EDIT, s.MY_SCHEDULE, s.SCHEDULE_CLOSE]))
-
     def test_direct_ura_and_schedule_fade(self):
         character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
         inherit = {0: ['選擇繼承賽馬娘'], 270: [], 925: ['繼續']}
@@ -428,7 +420,6 @@ class TestTrain(TrainReplayCase):
         result = self.play(COMMON_HOME, URA, character, inherit, support, schedule, done, fading, FINAL, scenario='ura_1')
         self.assertEqual((result.status, result.spent_tp, self.engine.perf.captures), (Status.SKIPPED, 0, 9))
         self.assertEqual(self.engine.clicks, [(360, 300)] + [(360, 955)] * 3 + [(360, 1030)] + [(360, 800)] * 2)
-
     def test_delayed_schedule_before_confirm(self):
         self.menu_clock()
         character = {0: ['選擇培育賽馬娘'], 270: [], 925: ['繼續']}
@@ -456,7 +447,6 @@ class TestTrain(TrainReplayCase):
         self.assertEqual((result.status, result.spent_tp), (Status.BLOCKED_REDLINE, 0))
         self.assertEqual(self.engine.clicks, [(360, 300)])
         self.assertFalse(result.payload['confirm_clicked'])
-
     def test_missing_tp_and_unverified(self):
         self.assertIsInstance(TrainPlugin(), TaskPlugin)
         self.assertIs(TrainPlugin.verified, True)
@@ -469,7 +459,6 @@ class TestTrain(TrainReplayCase):
             r = self.play(FINAL, tp=50, enabled=True, dry_run=False)
             self.assertEqual(r.status, Status.SKIPPED)
             self.assertFalse(self.engine.clicks)
-
     def test_confirm_once(self):
         with patch('maaura.tasks.train.runner.TrainPlugin', wraps=TrainPlugin, verified=True):
             r = self.play(FINAL, FINAL, FINAL, (s.TRAIN_PANEL, '0:30:00'), enabled=True, dry_run=False)
@@ -479,7 +468,6 @@ class TestTrain(TrainReplayCase):
             self.assertEqual(r.status, Status.NEEDS_REVIEW)
             self.assertEqual(r.reason, '确认后未核实进入自主训练（严禁重试扣 TP）')
             self.assertEqual(self.engine.clicks, [(510, 1180)])
-
     def test_menu_button_after_three_seconds(self):
         clock = self.menu_clock(capture_time=.6)
         r = self.play(FINAL, RUNNING, MENU[:1], MENU[:1], MENU[:1], MENU, COMMON_HOME,
@@ -488,14 +476,12 @@ class TestTrain(TrainReplayCase):
         self.assertEqual((r.status, r.payload['backgrounded']), (Status.WAITING, True))
         self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225), (228, 557)])
         self.assertEqual(self.engine.screen, COMMON_HOME)
-
     def test_menu_fade_in(self):
         self.menu_clock()
         r = self.play(FINAL, RUNNING, RUNNING, MENU[:1], MENU, COMMON_HOME,
                       enabled=True, dry_run=False, allow_unverified=True)
         self.assertEqual((r.status, r.spent_tp, r.payload['backgrounded']), (Status.WAITING, 15, True))
         self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225), (228, 557)])
-
     def test_menu_rejects_right_home_and_remembers_title(self):
         self.menu_clock(capture_time=.3)
         fake = [MENU[0], OcrItem('前往主頁面', .99, (450, 541, 146, 32))]
@@ -503,7 +489,6 @@ class TestTrain(TrainReplayCase):
                       enabled=True, dry_run=False, allow_unverified=True)
         self.assertEqual((r.status, r.spent_tp, r.payload['backgrounded']), (Status.WAITING, 15, False))
         self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225)])
-
     def test_manual_background(self):
         self.menu_clock(capture_time=.3)
         now = now_local()
@@ -515,7 +500,6 @@ class TestTrain(TrainReplayCase):
             self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(minutes=50)))
             self.assertEqual(r.payload, dict(confirm_clicked=True, backgrounded=True, tp_before=50, tp_after=35))
             self.assertEqual(self.engine.clicks, [(510, 1180), *points, (228, 557)])
-
     def test_ura_running_footer(self):
         running = {0: ['自主訓練培育'], 320: [], 925: ['剩餘時間', '自主訓練中.', '還有0:49:35']}
         now = now_local()
@@ -525,12 +509,10 @@ class TestTrain(TrainReplayCase):
         self.assertEqual((r.status, r.spent_tp, r.next_run), (Status.WAITING, 15, now + timedelta(seconds=2990)))
         self.assertTrue(r.payload['backgrounded'])
         self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225), (228, 557)])
-
     def test_manual_gates(self):
         for enabled, dry in [(False, False), (True, True)]:
             r = self.play(FINAL, enabled=enabled, dry_run=dry, allow_unverified=True)
             self.assertEqual((r.status, r.spent_tp, self.engine.clicks), (Status.SKIPPED, 0, []))
-
     def test_menu_failure_keeps_spend(self):
         self.menu_clock(capture_time=.3)
         now = now_local()
@@ -546,13 +528,11 @@ class TestTrain(TrainReplayCase):
             r = self.play(*([COMMON_HOME] * 5), FINAL)
         self.assertEqual((r.perf.captures, r.perf.roi_ocr_calls), (6, 7))
         self.assertEqual(self.engine.clicks, [(360, 300)])
-
     def test_running_redline_and_fading_confirm(self):
         fading = {**RUNNING, 925: ['開始自主訓練培育！']}
         r = self.play(FINAL, fading, RUNNING, COMMON_REFILL_PANEL, enabled=True, dry_run=False, allow_unverified=True)
         self.assertEqual((r.status, r.spent_tp), (Status.BLOCKED_REDLINE, 15))
         self.assertEqual(self.engine.clicks, [(510, 1180), (638, 1225)])
-
     def test_wait(self):
         now = now_local()
         with patch('maaura.tasks.train.runner.now_local', return_value=now):
@@ -561,6 +541,30 @@ class TestTrain(TrainReplayCase):
         self.assertFalse(self.engine.clicks)
 class TestSettlement(TrainReplayCase):
     dry_run = False
+    def replay_cart(self, pt, pages):
+        self.menu_clock()
+        self.enterContext(patch('maaura.tasks.train.skill_buy.sleep'))
+        frames, clicks = [], []
+        for page, prices in enumerate(pages):
+            rows = [580 + i * 80 for i in range(len(prices))]
+            def screen(): return (s.SKILL_PAGE, 20 * page, pt, tuple(rows), '降序', '', '紧框')
+            frames.extend([screen()] * 2)
+            for cost in prices:
+                clicks.append((652, rows.pop(0)))
+                pt -= cost
+                frames.append(screen())
+        r = self.play(s.TRAIN_END, *frames, PURCHASE, '關閉', frames[-1], s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
+        self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 40))
+        self.assertEqual([p for p in self.engine.clicks if p[0] == 652], clicks)
+        self.assertEqual(self.engine.clicks.count(s.DECIDE), 1)
+    def test_skill_high_pt_batch_cuts_ocr_over_70_percent(self):
+        self.replay_cart(4000, [[132] * 5] * 6)
+        calls = self.engine.decide_ocr - self.engine.pt_reads[0][1] + 1
+        self.assertLessEqual(calls, 30 * .30)
+        self.assertEqual([pt for pt, _ in self.engine.pt_reads], [4000, 3340, 2680, 2020, 1360, 700, 40, 40])
+    def test_skill_low_pt_switches_to_each_pick(self):
+        self.replay_cart(400, [[120], [120, 120]])
+        self.assertEqual([pt for pt, _ in self.engine.pt_reads], [400, 280, 160, 40, 40])
     def test_settlement(self):
         p = (s.SKILL_PAGE, 20, 600, (615,), '升序', '省略說明OFF')
         reward = [item('新增粉絲', 200, 400), item('+12,345', 450, 400), item('玩家經驗值＋1,234', 200, 600)]
@@ -618,7 +622,6 @@ class TestSettlement(TrainReplayCase):
         self.assertEqual(r.payload, dict(score=12345, fans=3456, exp=789, remaining_skill_pt=None))
         self.assertEqual([args[-1] for args, _ in self.engine.swipes], [400] + [750] * 24)
         self.assertEqual(r.perf.fullscreen_ocr_calls, 0)
-
     def test_island_evolution_and_long_rewards(self):
         dialog = [item('確認技能進化', 267, 51), item('確定要讓技能照此進化嗎？', 217, 1060),
                   item('決定', 478, 1162)]
@@ -632,7 +635,6 @@ class TestSettlement(TrainReplayCase):
         self.assertEqual((r.status, r.payload['fans'], r.payload['exp']), (Status.SUCCESS, 488932, None))
         self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (488, 1172), (360, 640),
                                              (362, 1175), (360, 1170)])
-
     def test_end_detail_afterimage_does_not_skip_awakening(self):
         stale = [item('培育結束確認', 20, 12), item('詳情', 580, 90)]
         awaken = (s.TRAIN_AWAKEN, 400, 610)
@@ -643,7 +645,6 @@ class TestSettlement(TrainReplayCase):
         self.assertEqual(r.status, Status.SUCCESS)
         self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783), (70, 610), (520, 1175),
                                              (360, 640), (362, 1175)])
-
     def test_resume_awakening_without_tp(self):
         awaken = (s.TRAIN_AWAKEN, 400, 610)
         evo = (s.TRAIN_EVO, 550)
@@ -651,7 +652,6 @@ class TestSettlement(TrainReplayCase):
             r = self.play(awaken, awaken, awaken, evo, evo, s.TRAIN_RANK, COMMON_HOME, tp=0, dry_run=False)
         self.assertEqual((r.status, r.spent_tp, r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 0, 0))
         self.assertEqual(self.engine.clicks, [(70, 610), (520, 1175), (70, 550), (520, 1175), (362, 1175)])
-
     def test_evolution_idle_budget_after_choices(self):
         awaken, evo = (s.TRAIN_AWAKEN, 400, 610), (s.TRAIN_EVO, 550)
         dialog = [item('確認技能進化', 267, 51), item('確定要讓技能照此進化嗎？', 217, 1060), item('決定', 478, 1162)]
@@ -661,7 +661,6 @@ class TestSettlement(TrainReplayCase):
         self.assertEqual(r.status, Status.SUCCESS)
         self.assertEqual(self.engine.clicks, [(70, 610), (520, 1175), (70, 550), (520, 1175),
                                              (488, 1172), (360, 640), (362, 1175)])
-
     def test_resume_two_evolutions_with_local_tap_only(self):
         title = (item('技能進化！', 45, 837),)
         animation = {0: [], (45, 270, 630, 650): title, (45, 300, 630, 665): title,
@@ -671,7 +670,6 @@ class TestSettlement(TrainReplayCase):
             r = self.play(dark, animation, animation, [], animation, s.TRAIN_RANK, COMMON_HOME, tp=0)
         self.assertEqual((r.status, r.spent_tp, r.perf.fullscreen_ocr_calls), (Status.SUCCESS, 0, 0))
         self.assertEqual(self.engine.clicks, [(360, 640), (360, 640), (362, 1175)])
-
     def test_resume_evolution_rechecks_dim_button_once(self):
         dialog = [item('確認技能進化', 267, 51), item('確定要讓技能照此進化嗎？', 217, 1060),
                   OcrItem('決定', .687056, (478, 1162, 78, 38))]
@@ -679,7 +677,6 @@ class TestSettlement(TrainReplayCase):
             r = self.play(dialog, dialog, dialog, s.TRAIN_RANK, COMMON_HOME)
         self.assertEqual((r.status, r.spent_tp), (Status.SUCCESS, 0))
         self.assertEqual(self.engine.clicks, [(518, 1182), (362, 1175)])
-
     def test_panel_resume_grade_and_factor(self):
         grade = [item('培育等級', 169, 7), item('評價分數', 196, 621), item('36,246', 346, 618),
                  item('繼續', 350, 1168)]
@@ -689,7 +686,6 @@ class TestSettlement(TrainReplayCase):
         r = self.play((s.TRAIN_PANEL, '0:00:00'), grade, factor, confirm, COMMON_HOME)
         self.assertEqual((r.status, r.spent_tp, r.payload['score']), (Status.SUCCESS, 0, 36246))
         self.assertEqual(self.engine.clicks, [(517, 832), (360, 1178), (512, 1178), (488, 1170)])
-
     def test_grade_without_evolution(self):
         grade = [item('培育等級', 169, 7), item('評價分數', 196, 621), item('10,527', 346, 618),
                  item('繼續', 350, 1168)]
@@ -699,7 +695,6 @@ class TestSettlement(TrainReplayCase):
         r = self.play(grade, s.TRAIN_RANK, COMMON_HOME)
         self.assertEqual((r.status, r.payload['score'], r.spent_tp), (Status.SUCCESS, 10527, 0))
         self.assertEqual(self.engine.clicks, [(360, 1178), (362, 1175)])
-
     def test_factor_and_reward(self):
         factor = [item('因子獲得', 200, 80), item('再次獲得', 160, 1168), item('確定', 502, 1168)]
         confirm = [item('確定要獲得此因子', 120, 550), item('確認', 517, 773)]
@@ -717,7 +712,6 @@ class TestSettlement(TrainReplayCase):
         reroll = [*factor, item('確定要再次獲得此因子？消耗TP', 90, 500)]
         self.assertEqual(self.play(s.TRAIN_RANK, reroll).status, Status.NEEDS_REVIEW)
         self.assertEqual(self.engine.clicks, [(362, 1175)])
-
     def test_island_factor_fee_only_on_left(self):
         f = [item('因子獲得', 180, 10), item('再次獲得因子', 118, 1145),
              item('TP 消耗30', 145, 1183), item('確定因子', 452, 1160)]
@@ -741,7 +735,6 @@ class TestSettlement(TrainReplayCase):
         r = self.play(s.TRAIN_RANK, dialog, *([[item('因子獲得', 180, 10), *stale]] * 17))
         self.assertEqual((r.status, r.reason), (Status.NEEDS_REVIEW, '疑似再次获得因子，停止结算'))
         self.assertEqual(self.engine.clicks, [(362, 1175), (488, 1170)])
-
     def test_factor_warning_ocr_omission(self):
         for warning in ('確定後将無法再次得因子', '确定后将无法再次获得因子'):
             live = [*self.factor_body[:2], item(warning, 236, 1095), OcrItem('確定', .985, (478, 1161, 78, 40))]
@@ -749,7 +742,6 @@ class TestSettlement(TrainReplayCase):
             for risk in ('再次獲得此因子', '消耗', 'TP'):
                 self.assertEqual(self.play([*live, item(risk)]).status, Status.NEEDS_REVIEW)
                 self.assertEqual(self.engine.clicks, [])
-
     def test_resume_factor_fade_and_duplicate(self):
         dim = [*self.factor_body, OcrItem('確定', .899, (470, 1150, 78, 41))]
         ready = [*self.factor_body, OcrItem('確定', .994, (478, 1160, 78, 41))]
@@ -757,12 +749,10 @@ class TestSettlement(TrainReplayCase):
         self.assertEqual(self.engine.clicks, [(517, 1180)])
         self.assertEqual(self.play([*ready, ready[-1]]).status, Status.NEEDS_REVIEW)
         self.assertEqual(self.engine.clicks, [])
-
     def test_event_complete(self):
         modal = [item('達成報酬制霸！', 240, 400), item('已獲得所有活動個人報酬！', 150, 600), OcrItem('關閉', .9895, (322, 815, 75, 37))]
         self.assertEqual(self.play(s.TRAIN_RANK, modal, COMMON_HOME).status, Status.SUCCESS)
         self.assertEqual(self.engine.clicks, [(362, 1175), (359, 833)])
-
     def test_resume_event_complete(self):
         title, body = item('達成報酬製霸！', 240, 400), item('已獲得所有活動個人報酬！', 150, 600)
         close = OcrItem('關閉', .9895, (322, 815, 75, 37))
@@ -771,7 +761,6 @@ class TestSettlement(TrainReplayCase):
         for extra in ([], [body, item('消耗', 250, 700)], [body, item('取消', 250, 700)]):
             self.play([title, *extra, close], COMMON_REFILL_PANEL, tp=0, dry_run=False)
             self.assertEqual(self.engine.clicks, [])
-
     def test_finished_dialog_home(self):
         early = [item('再次培育', 510, 860)]
         end = [*early, item('前往主頁面', 170, 860)]
@@ -781,7 +770,6 @@ class TestSettlement(TrainReplayCase):
         island = [item('培育結束', 295, 312), item('前往主頁面', 138, 906), item('再次培育', 465, 906)]
         self.assertEqual(self.play(s.TRAIN_RANK, island, COMMON_HOME).status, Status.SUCCESS)
         self.assertEqual(self.engine.clicks, [(362, 1175), (148, 916)])
-
     def test_early_factor_and_missing_template(self):
         r = self.play(s.TRAIN_END, '結束', [item('因子獲得', 220, 80)], COMMON_HOME, buy_skills=False)
         self.assertEqual((r.status, r.payload['score']), (Status.SUCCESS, None))
@@ -791,7 +779,6 @@ class TestSettlement(TrainReplayCase):
             r = self.play(s.TRAIN_END, '結束', s.TRAIN_EVO, buy_skills=False)
         self.assertEqual(r.status, Status.NEEDS_REVIEW)
         self.assertEqual(self.engine.clicks, [(510, 1100), (527, 783)])
-
     def test_redline(self):
         for seq in [('消耗寶石',), ((COMMON_REFILL_PANEL, s.TRAIN_END),),
                     (s.TRAIN_END, (COMMON_REFILL_PANEL, s.SKILL_PAGE))]:

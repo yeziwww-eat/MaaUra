@@ -76,6 +76,7 @@ SORT_ORDER_ROI = (610, 976, 43, 31)
 COMPACT_ROI = (20, 963, 160, 53)
 # 旧版余额中心在 (555,404)，新版可能下移，不能包含下方技能价格。
 SKILL_PT_ROI = (180, 375, 510, 165)
+SKILL_PT_DIGITS = (510, 404, 110, 32)
 SKILL_LIST = (60, 555, 620, 420)
 OK, DESC = (516, 1180), (644, 996)
 DECIDE, CLOSE, BACK, LEAVE = (378, 1078), (359, 833), (80, 1169), (517, 833)
@@ -190,9 +191,9 @@ def continue_page(ctx, source, targets):
     return outcome.frame, next(t for t in targets if t.screen_id == outcome.match.screen_id)
 
 
-def read(ctx, frame, *regions):
+def read(ctx, frame, *regions, only_rec=False):
     # 多行弹窗和费用需要独立文字框；单行倒计时仍走纯识别。
-    items = tuple(i for roi in regions for i in ctx.engine.ocr_roi(frame, roi, only_rec=False))
+    items = tuple(i for roi in regions for i in ctx.engine.ocr_roi(frame, roi, only_rec=only_rec))
     text = normalize_for_match(''.join(i.text for i in items))
     verdict = check_spend_guard(text)
     if verdict.blocked:

@@ -1,3 +1,4 @@
+import re
 from itertools import groupby
 from time import sleep
 
@@ -51,6 +52,11 @@ def _scroll_to_top(ctx, frame):
 
 
 def _balance(ctx, frame) -> int | None:
+    _, digits = s.read(ctx, frame, s.SKILL_PT_DIGITS, only_rec=True)
+    if len(digits) == 1 and digits[0].score >= .85:
+        value = digits[0].text.replace(',', '')
+        if re.fullmatch(r'\d{1,5}', value):
+            return int(value)
     _, items = s.read(ctx, frame, s.SKILL_PT_ROI)
     for i in items:
         label = normalize_for_match(i.text)
@@ -65,29 +71,48 @@ def _balance(ctx, frame) -> int | None:
 
 
 MIN_SKILL_PT = 60
+# 单项通常需 80–240 Pt；高余额时客户端会置灰已选或买不起的行，无需逐项复读。
+FAST_BATCH_PT = 350
 
 
 def _scan(ctx, frame):
     picked, stuck = False, 0
+    pt = _balance(ctx, frame)
+    x, y0, w, h = s.SKILL_PT_ROI
     for page in range(25):
+        if pt is not None and pt < MIN_SKILL_PT:
+            break
         rows = []
-        pt = _balance(ctx, frame)
-        while pt is None or pt >= MIN_SKILL_PT:
-            y = next((y for y in _plus_rows(frame) if all(abs(y-p) > 35 for p in rows)), None)
+        batch = pt is not None and pt >= FAST_BATCH_PT
+        # 余额耗尽后可能出现新亮行，批次只覆盖首帧可见且当前仍亮的加号。
+        visible = tuple(_plus_rows(frame))
+        current = visible
+        while len(rows) < 8:
+            y = next((y for y in current if all(abs(y-p) > 35 for p in rows)
+                      and (not batch or any(abs(y-v) <= 35 for v in visible))), None)
             if y is None:
                 break
             s.tap(ctx, s.SKILL_PAGE, (652, y))
             rows.append(y)
             picked = True
-            sleep(.15)
+            sleep(.12 if batch else .15)
             frame, _ = s.wait(ctx, (s.SKILL_PAGE,))
+            if not batch:
+                pt = _balance(ctx, frame)
+                if pt is not None and pt < MIN_SKILL_PT:
+                    break
+            current = _plus_rows(frame)
+        if batch and rows:
             pt = _balance(ctx, frame)
         if (pt is not None and pt < MIN_SKILL_PT) or page == 24:
             break
+        # 纯滚动不扣点；仅整块余额区逐像素相同时复用上一屏末读数。
+        before = frame[y0:y0+h, x:x+w].copy()
         frame, static = _drag(ctx, frame)
+        if pt is None or not np.array_equal(before, frame[y0:y0+h, x:x+w]):
+            pt = _balance(ctx, frame)
         stuck = stuck + 1 if static else 0
         if stuck == 2:
-            pt = _balance(ctx, frame)
             break
     return frame, pt, picked
 
