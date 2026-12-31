@@ -3,7 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as Obj
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 import numpy as np
 from maaura.core.clock import next_game_month_reset, now_local
 from maaura.runtime.context import TaskContext
@@ -130,12 +130,49 @@ class MonthlyShopTest(unittest.TestCase):
         stale[:300] = 255
         second = first.copy()
         second[700:880] = 255
-        self.engine.capture.side_effect = [first]*3 + [stale, second, second, second]
+        moving = first.copy()
+        moving[600:800] = 255
+        self.engine.capture.side_effect = [first]*3 + [stale, moving, second, second, second, second]
         self.engine.ocr_roi.side_effect = lambda f, roi, only_rec: (
             [] if roi == s.LIST and f is not second else self.ocr(f, roi, only_rec=only_rec))
         result = self.plugin.run(self.ctx)
-        self.engine.swipe.assert_called_once()
+        self.engine.swipe.assert_called_once_with(415, 915, 415, 650, 700, asserted_screen='monthly_shop.clover')
+        self.assertEqual(self.engine.capture.call_count, 9)
         self.assertEqual((result.status, result.payload['after']), (S.SKIPPED, 100))
+
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_bottom_rebound_reverses_to_top_offer(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .12
+        bottom = self.engine.capture.return_value
+        bounce, settled, top = (bottom.copy() for _ in range(3))
+        bounce[700:790] = 255
+        settled[700:704] = 255
+        top[780:900] = 255
+        self.engine.capture.side_effect = [bottom]*3 + [bounce, settled, settled] + [top]*4
+        self.engine.ocr_roi.side_effect = lambda f, roi, only_rec: (
+            [] if roi == s.LIST and f is not top else self.ocr(f, roi, only_rec=only_rec))
+        result = self.plugin.run(self.ctx)
+        self.assertEqual(self.engine.swipe.call_args_list, [
+            call(415, 915, 415, 650, 700, asserted_screen='monthly_shop.clover'),
+            call(415, 650, 415, 915, 700, asserted_screen='monthly_shop.clover')])
+        self.assertEqual((result.status, result.payload['available'], result.payload['balance']),
+                         (S.SKIPPED, ['彩虹結晶片'], 300))
+        self.assertIn('dry_run 拦截', result.reason)
+
+    @patch('maaura.tasks.monthly_shop.runner.time')
+    def test_scroll_bottom_checks_balance_and_reports_missing(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .12
+        self.engine.ocr_roi.side_effect = lambda f, roi, only_rec: (
+            [] if roi == s.LIST else self.ocr(f, roi, only_rec=only_rec))
+        result = self.plugin.run(self.ctx)
+        self.assertIn('未定位全部白名单商品', result.reason)
+        self.assertIn('彩虹', result.reason)
+        self.assertEqual(self.engine.swipe.call_args_list, [
+            call(415, 915, 415, 650, 700, asserted_screen='monthly_shop.clover'),
+            call(415, 650, 415, 915, 700, asserted_screen='monthly_shop.clover')])
+        self.engine.tap.reset_mock()
+        self.engine.swipe.side_effect = lambda *a, **kw: self.row.update({s.BALANCE:'299'})
+        self.assertEqual(self.plugin.run(self.ctx).reason, '翻页余额变化')
 
     def test_preview_crystal(self):
         result = self.plugin.run(self.ctx)

@@ -168,14 +168,33 @@ class _Shop:
 
     def listing(self, previous=None):
         specs = () if self.key == 'friend_pt' else (s.SPECS[self.key],)
-        self.wait(lambda: (specs or s.friend_icon(self.frame)) and self.read(s.HEADER) == '商店'
-                  and (previous is None or norm(self.read(s.HEADING)) != '确认兑换')
-                  and (previous is None or frame_diff_score(previous, self.frame, roi=s.LIST) > .03), specs,
-                  browse=previous is None)
+        # 截图和读标题也占用轮询时间，给反扫惯性留足稳帧窗口。
+        deadline = time.monotonic() + 3.5
+        last = None
+
+        def ready():
+            nonlocal last
+            if not (specs or s.friend_icon(self.frame)) or self.read(s.HEADER) != '商店':
+                return False
+            if previous is None:
+                return True
+            if norm(self.read(s.HEADING)) == '确认兑换':
+                raise _Stop('意外交易弹窗')
+            if last is not None and frame_diff_score(last, self.frame, roi=s.LIST) < .008:
+                return True
+            if time.monotonic() >= deadline:
+                raise _Stop('商店列表未稳定', Status.RECOVERABLE)
+            last = self.frame
+            return False
+
+        self.wait(ready, specs, browse=previous is None)
         balance = self.number(s.BALANCE)
         if balance is None:
             raise _Stop('顶栏余额不明')
         self.data['balance'] = balance
+        # 回弹瞬间也有大帧差，只能用稳帧后的净位移判边。
+        if previous is not None and frame_diff_score(previous, self.frame, roi=s.LIST) < .015:
+            return None
         return balance
 
     def preview(self, name, price, button):
@@ -246,18 +265,25 @@ class _Shop:
             return TaskResult(Status.SKIPPED, '白名单为空', reset)
         self.enter()
         balance, sold = self.listing(), set()
-        for page in range(16):
-            if offers := self.scan(names, sold, balance):
-                return self.preview(*offers[0])
-            if not names or page == 15:
-                break
-            self.ctx.check_cancelled()
-            self.engine.swipe(415, 915, 415, 600, 450, asserted_screen='monthly_shop.'+self.key)
-            self.ctx.navigator.record_step()
-            if self.listing(self.frame) != balance:
-                raise _Stop('翻页余额变化')
+        if offers := self.scan(names, sold, balance):
+            return self.preview(*offers[0])
+        # 重进会记住滚动位置，缺项时才反扫上半段。
+        for start, end in ((915, 650), (650, 915)):
+            for _ in range(16):
+                if not names:
+                    break
+                self.ctx.check_cancelled()
+                self.engine.swipe(415, start, 415, end, 700, asserted_screen='monthly_shop.'+self.key)
+                self.ctx.navigator.record_step()
+                moved = self.listing(self.frame) is not None
+                if self.data['balance'] != balance:
+                    raise _Stop('翻页余额变化')
+                if not moved:
+                    break
+                if offers := self.scan(names, sold, balance):
+                    return self.preview(*offers[0])
         if names:
-            raise _Stop('未定位全部白名单商品')
+            raise _Stop(f'未定位全部白名单商品：{sorted(names)}')
         if len(sold) == total:
             self.data['cleared'] = [self.data['month'], [self.key], self.cfg['whitelist_items']]
             return TaskResult(Status.SUCCESS, '本月已兑清', reset, payload=self.data)
