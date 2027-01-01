@@ -50,6 +50,77 @@ class MatcherTests(unittest.TestCase):
         strict = replace(anchor, threshold=1.)
         self.assertIsNone(self.matcher.match_screen(frame, ScreenSpec('strict', (strict,))))
 
+    def test_prime_roi_against_sliding_windows(self):
+        rng = np.random.default_rng(917)
+        frame = rng.integers(256, size=(197, 251, 3), dtype=np.uint8)
+        mono = m.to_gray_f32(frame).astype(np.float64)
+        windows = np.lib.stride_tricks.sliding_window_view
+        for h, w in ((3, 5), (8, 7), (11, 13)):
+            with self.subTest(shape=(h, w)):
+                template = rng.normal(size=(h, w))
+                template -= template.mean()
+                norm = np.linalg.norm(template)
+                tiles = windows(mono, (h, w))
+                centered = tiles - tiles.mean(axis=(-2, -1), keepdims=True)
+                scores = np.einsum('ijhw,hw->ij', centered, template)
+                scores /= np.linalg.norm(centered, axis=(-2, -1)) * norm
+                y, x = np.unravel_index(scores.argmax(), scores.shape)
+                actual = m.match_template_zncc(mono, template, norm)
+                self.assertEqual(actual[1:], (x, y))
+                self.assertLess(abs(actual[0] - scores[y, x]), 1e-6)
+                mean = (135., 122., 129.)
+                rgb = windows(frame, (h, w), axis=(0, 1)).mean(axis=(-2, -1))[:, :, ::-1]
+                dists = np.linalg.norm(rgb - mean, axis=2)
+                valid = np.where(dists <= 15, scores, -np.inf)
+                y, x = np.unravel_index(valid.argmax(), scores.shape)
+                score, u, v, dist = m.match_template_color(
+                    frame, mono, template, norm, mean, color_tolerance=15, threshold=0)
+                self.assertEqual((u, v), (x, y))
+                self.assertLess(abs(score - scores[y, x]), 1e-6)
+                self.assertLess(abs(dist - dists[y, x]), 1e-6)
+
+    def test_six_gray_peaks_cannot_hide_green(self):
+        gray = np.repeat(self.tpl[:, :, None], 3, axis=2)
+        green = gray.copy()
+        green[:, :, 1] += 110
+        self.matcher.register_template_array('green', green)
+        frame = np.hstack([gray] * 6 + [green])
+        frame[0, 18] += 12
+        anchor = ScreenAnchor('green', (0, 0, 21, 2), .85, color_tolerance=10)
+        result = self.matcher.match_screen(frame, ScreenSpec('green', (anchor,)))
+        self.assertEqual(result.matched_roi, (18, 0, 3, 2))
+        self.assertGreaterEqual(result.score, .85)
+
+    def test_lazy_gray_shared_clipped_roi_and_explicit_gray(self):
+        frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+        frame[:2, :3] = self.tpl[:, :, None]
+        self.matcher.register_template_array('inverse', -self.tpl)
+        miss = ScreenAnchor('inverse', (0, 0, 2, 1), offset=(1, 1))
+        expected = ScreenSpec('icon', (self.hit,))
+        with patch.object(m, 'to_gray_f32', wraps=m.to_gray_f32) as gray:
+            result = self.matcher.match_candidates(frame, [ScreenSpec('miss', (miss,)), expected])
+            self.assertEqual(result.screen_id, 'icon')
+            self.assertEqual(gray.call_count, 1)
+            self.assertEqual(gray.call_args.args[0].shape, (2, 3, 3))
+            mono = np.zeros(frame.shape[:2], dtype=np.float32)
+            self.assertIsNone(self.matcher.match_screen(frame, expected, frame_gray=mono))
+            self.assertEqual(gray.call_count, 1)
+            frame.fill(0)
+            self.assertIsNone(self.matcher.match_candidates(frame, [expected]))
+
+    def test_reregister_invalidates_all_spectrum_sizes(self):
+        for width in (7, 11):
+            frame = np.pad(self.tpl, ((0, 0), (0, width - 3)))
+            anchor = replace(self.hit, roi=(0, 0, width, 2))
+            self.assertAlmostEqual(self.matcher.match_anchor(frame, anchor)[0], 1)
+        self.matcher.register_template_array('icon', -self.tpl)
+        for width in (7, 11):
+            frame = np.pad(-self.tpl, ((0, 0), (width - 3, 0)))
+            anchor = replace(self.hit, roi=(0, 0, width, 2))
+            score, roi = self.matcher.match_anchor(frame, anchor)
+            self.assertAlmostEqual(score, 1)
+            self.assertEqual(roi, (width - 3, 0, 3, 2))
+
     def test_skill_green(self):
         frame = np.zeros((4, 4, 3), dtype=np.uint8)
         frame[1] = (20, 200, 40)
