@@ -1,7 +1,6 @@
 import re
 import time
 from dataclasses import replace
-from datetime import timedelta
 from maaura.core.clock import game_month_key, next_game_month_reset, now_local
 from maaura.core.text_norm import normalize_for_match as norm, parse_int
 from maaura.tasks._base import TaskResult, TaskStatus as Status
@@ -33,7 +32,7 @@ class _Shop:
         try:
             return self.engine.ocr_roi(self.frame, roi, only_rec=only_rec)
         except (RuntimeError, OSError) as exc:
-            raise _Stop(f'商店读数中断：{exc}', Status.WAITING) from exc
+            raise _Stop(f'商店读数中断：{exc}', Status.RECOVERABLE) from exc
 
     def read(self, roi):
         items = self.items(roi)
@@ -59,9 +58,9 @@ class _Shop:
             raise _Stop(d.service_kind, statuses.get(d.service_kind, Status.RECOVERABLE))
         return d.action in ('dismissed', 'wait')
 
-    def wait(self, ready, specs=(), *, browse=False):
+    def wait(self, ready, specs=(), *, browse=False, timeout=5.0):
         started = since = time.monotonic()
-        deadline, misses = started + 5, 0
+        deadline, misses = started + timeout, 0
         safe = browse and not self.strict
         retry, self.retry = self.retry if safe else None, None
         while time.monotonic() < deadline:
@@ -69,7 +68,7 @@ class _Shop:
             try:
                 self.frame = self.engine.capture(tag='monthly_shop')
             except (RuntimeError, OSError) as exc:
-                raise _Stop(f'商店截图中断：{exc}', Status.WAITING) from exc
+                raise _Stop(f'商店截图中断：{exc}', Status.RECOVERABLE) from exc
             hit = self.match(specs)
             if browse:
                 heading = norm(self.read(s.HEADING))
@@ -98,10 +97,10 @@ class _Shop:
                 if self.ctx.navigator.should_trigger_l3(misses, now - since):
                     misses = 0
                     if self.fallback():
-                        deadline = min(started + 15, time.monotonic() + 5)
+                        deadline = min(started + 15, time.monotonic() + timeout)
             time.sleep(.12)
         if not self.strict:
-            raise _Stop('未核实预期商店页面，可自愈重入', Status.WAITING)
+            raise _Stop('未核实预期商店页面', Status.RECOVERABLE)
         raise _Stop('未核实预期商店页面，禁止重试扣款')
 
     def tap(self, roi, page):
@@ -153,7 +152,7 @@ class _Shop:
     def listing(self, previous=None):
         specs = () if self.key == 'friend_pt' else (s.SPECS[self.key],)
         # 截图和读标题也占用轮询时间，给反扫惯性留足稳帧窗口。
-        deadline = time.monotonic() + 3.5
+        deadline = time.monotonic() + 5.5
         last = None
 
         def ready():
@@ -163,13 +162,13 @@ class _Shop:
             if previous is not None and norm(self.read(s.HEADING)) == '确认兑换':
                 raise _Stop('意外交易弹窗')
             if time.monotonic() >= deadline:
-                raise _Stop('商店列表未稳定', Status.WAITING)
-            if last is not None and frame_diff_score(last, self.frame, roi=s.LIST) < .008:
+                raise _Stop('商店列表未稳定', Status.RECOVERABLE)
+            if last is not None and frame_diff_score(last, self.frame, roi=s.LIST) < .010:
                 return True
             last = self.frame
             return False
 
-        self.wait(ready, specs, browse=previous is None)
+        self.wait(ready, specs, browse=previous is None, timeout=7.0)
         balance = self.number(s.BALANCE)
         if balance is None:
             raise _Stop('顶栏余额不明')
@@ -257,7 +256,7 @@ class _Shop:
                 if not names:
                     break
                 self.ctx.check_cancelled()
-                self.engine.swipe(415, start, 415, end, 700, asserted_screen='monthly_shop.'+self.key)
+                self.engine.swipe(415, start, 415, end, 900, asserted_screen='monthly_shop.'+self.key)
                 self.ctx.navigator.record_step()
                 moved = self.listing(self.frame) is not None
                 if self.data['balance'] != balance:
@@ -299,10 +298,9 @@ def _run_shops(ctx, cfg):
             return TaskResult(Status.BLOCKED_REDLINE, str(exc), payload=shop.data if len(shops) == 1 else payload)
         except _Stop as stop:
             status = stop.status
-            if status in (Status.RECOVERABLE, Status.WAITING) and shop.strict:
+            if status == Status.RECOVERABLE and shop.strict:
                 status = Status.NEEDS_REVIEW
-            due = now_local() + timedelta(minutes=5) if status == Status.WAITING else None
-            return TaskResult(status, stop.reason, due, payload=shop.data if len(shops) == 1 else payload)
+            return TaskResult(status, stop.reason, payload=shop.data if len(shops) == 1 else payload)
     if missing:
         return TaskResult(Status.NEEDS_REVIEW, f'未定位全部白名单商品：{sorted(missing)}', payload=payload)
     if all('cleared' in d for d in reports.values()):
@@ -317,7 +315,7 @@ def _run_shops(ctx, cfg):
 def run_monthly_shop(ctx):
     started = ctx.navigator.reset_perf()
     result = _run_shops(ctx, MonthlyShopPlugin().validate_settings(ctx.settings))
-    if result.status in (Status.WAITING, Status.RECOVERABLE, Status.NEEDS_REVIEW, Status.BLOCKED_REDLINE):
+    if result.status in (Status.RECOVERABLE, Status.NEEDS_REVIEW, Status.BLOCKED_REDLINE):
         try:
             ctx.engine.dump_failure_frames(result.status.value, runtime_root=ctx.runtime_root)
         except OSError as exc:

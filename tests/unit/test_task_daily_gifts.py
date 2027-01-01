@@ -40,11 +40,12 @@ class DailyGiftsTests(TestCase):
         self.settings = self.plugin.default_settings()
         self.root = Path(self.enterContext(TemporaryDirectory()))
 
-    def play(self, frames, popup=None, *, frozen=False):
+    def play(self, frames, popup=None, *, frozen=False, captures=None):
         engine = self.engine = Mock()
         engine.perf.configure_mock(captures=0, template_hits=0, roi_ocr_calls=0, fullscreen_ocr_calls=0)
         images = [np.full((1280, 720, 3), c, np.uint8) for c in (90, 190)]
-        engine.capture.side_effect = lambda **kw: images[0 if frozen else engine.capture.call_count % 2]
+        engine.capture.side_effect = captures if captures is not None else (
+            lambda **kw: images[0 if frozen else engine.capture.call_count % 2])
         delays = []
         nav = Navigator(engine, sleep_fn=delays.append, monotonic_fn=lambda: sum(delays))
 
@@ -110,6 +111,18 @@ class DailyGiftsTests(TestCase):
         self.assertEqual(result.status, TaskStatus.RECOVERABLE)
         self.assertEqual(self.engine.tap.call_count, 2)
         self.engine.dump_failure_frames.assert_called_once()
+
+    def test_selected_daily_claims_before_switching_to_main(self):
+        self.settings.update(claim_gifts=False, mission_tabs=['每日', '主要'])
+        daily = np.full((1280, 720, 3), 240, np.uint8)
+        main = daily.copy()
+        daily[470:501, 25:182] = main[470:501, 195:352] = (8, 207, 133)
+        frames = [COMMON_HOME, MISSION_ICON] + [MISSION_BACK]*7 + [GIFT_RESULT_CLOSE, MISSION_BACK, COMMON_HOME]
+        result = self.play(frames, captures=[daily]*8 + [main]*4)
+        self.assertEqual((result.status, result.payload['missions_checked']), (TaskStatus.SUCCESS, 2))
+        taps = [c.args for c in self.engine.tap.call_args_list]
+        self.assertNotIn((100, 485), taps)
+        self.assertEqual(taps[1:4], [(360, 1105), (265, 485), (360, 1105)])
 
     def test_tab_retry_also_swallowed(self):
         self.settings.update(claim_gifts=False, mission_tabs=['限定'])

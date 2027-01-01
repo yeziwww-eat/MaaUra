@@ -7,7 +7,7 @@ from maaura.runtime.context import TaskContext
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.daily_gifts.screens import (
     GIFT_CLAIM_ALL, GIFT_CLOSE, GIFT_ICON, GIFT_RESULT_CLOSE, MISSION_BACK,
-    MISSION_CLAIM_ALL, MISSION_ICON, MISSION_TABS,
+    MISSION_CLAIM_ALL, MISSION_ICON, MISSION_TABS, is_mission_tab_selected,
 )
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import frame_diff_score
@@ -120,7 +120,9 @@ def _collect(ctx):
         page = _tap(ctx, _wait(ctx, MISSION_ICON), MISSION_BACK)
         for tab, point in MISSION_TABS.items():
             if tab in settings['mission_tabs']:
-                page = _tap(ctx, page, MISSION_BACK, pos=point)
+                # 重复点击已选页签不会产生切页帧差，会误判为吞点。
+                if not is_mission_tab_selected(page[1], tab):
+                    page = _tap(ctx, page, MISSION_BACK, pos=point)
                 page, _ = _claim(ctx, page, MISSION_BACK, MISSION_CLAIM_ALL)
                 checked += 1
         _dismiss(ctx, page, MISSION_BACK, COMMON_HOME)

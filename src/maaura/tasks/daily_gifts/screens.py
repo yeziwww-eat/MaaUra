@@ -1,4 +1,7 @@
+import numpy as np
+
 from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.vision.matcher import color_ratio_in_roi
 
 
 def _spec(name, template, roi, *, color_tolerance=None):
@@ -17,3 +20,16 @@ MISSION_BACK = _spec('mission_back', 'common_btn_back', (10, 1025, 190, 165), co
 SCREENS = (GIFT_ICON, GIFT_CLAIM_ALL, GIFT_CLOSE, GIFT_RESULT_CLOSE, MISSION_ICON, MISSION_BACK)
 MISSION_TABS = {'每日': (100, 485), '主要': (265, 485), '稱號': (460, 485), '限定': (645, 485)}
 MISSION_CLAIM_ALL = (360, 1105)
+
+# 右上角可能叠加粉色数字角标，只采页签内部偏左的底色。
+MISSION_TAB_ROIS: dict[str, tuple[int, int, int, int]] = {
+    '每日': (32, 474, 120, 26), '主要': (202, 474, 120, 26),
+    '稱號': (372, 474, 120, 26), '限定': (542, 474, 120, 26),
+}
+
+
+def is_mission_tab_selected(frame, tab: str) -> bool:
+    if not isinstance(frame, np.ndarray):
+        return False
+    return color_ratio_in_roi(frame, MISSION_TAB_ROIS[tab], lambda b, g, r:
+                              (g > 170) & (g - r > 35) & (g - b > 100)) > .45
