@@ -25,7 +25,6 @@ function fieldVisible(f, draft) {
   const value = draft[f.visible_nonempty];
   return Array.isArray(value) ? value.length > 0 : Boolean(value);
 }
-
 function valid(f, value) {
   switch (f.type) {
     case 'bool': return typeof value === 'boolean';
@@ -188,6 +187,19 @@ Vue.createApp({
     this._events?.close();
   },
   methods: {
+    fieldTip(f) {
+      if (f.help || f.hint) return f.help || f.hint;
+      if (f.key.endsWith('_limit_policy')) return '达到上限后的处理方式，请确认是否涉及不可撤销的操作。';
+      if (f.key === 'dry_run') return '关闭试运行后，任务可能实际消耗资源。';
+      if (f.key === 'allow_paid') return '此选项不能解除宝石和抽卡禁令。';
+    },
+    downloadConfig() { MaaApi.downloadConfig().catch(e => ElMessage.error(e.message)); },
+    async importFile(event) {
+      const payload = await MaaApi.readConfigFile(event.target).catch(e => { ElMessage.error(e.message); });
+      if (!payload || !await confirmAction('导入将覆盖对应的调度偏好和任务设置，确认继续？')) return;
+      this.submit(() => MaaApi.importConfig(payload), '配置已导入');
+    },
+    downloadDiagnostics() { window.location.assign(MaaApi.diagnosticsBundleUrl()); },
     loadSystem() {
       MaaApi.fetchDevice().then(cfg => {
         this.direct = !!cfg?.adb_address;
@@ -202,8 +214,7 @@ Vue.createApp({
       this.submit(async () => { this.device = await MaaApi.saveDevice(cfg); }, '设备配置已保存，请重启程序');
     },
     async checkUpdate() {
-      this.checking = true;
-      try { this.version = await MaaApi.checkUpdate(); }
+      try { this.checking = true; this.version = await MaaApi.checkUpdate(); }
       catch (error) { ElMessage.error(error.message); }
       finally { this.checking = false; }
     },

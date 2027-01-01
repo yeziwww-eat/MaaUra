@@ -1,5 +1,6 @@
 import json
 import mimetypes
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty
@@ -11,12 +12,22 @@ from maaura.webui.sse import encode, format_sse
 DEFAULT_PORT = 8765
 STATIC = Path(__file__).with_name('static').resolve()
 
+@dataclass(frozen=True)
+class BinaryResponse:
+    data: bytes
+    mime: str
+    filename: str | None = None
+
+
 class _Handler(BaseHTTPRequestHandler):
     timeout = 15
 
-    def respond(self, status, data, mime='application/json'):
+    def respond(self, status, data, mime='application/json', filename=None):
         self.send_response(status)
         self.send_header('Content-Type', mime)
+        if filename:
+            self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+            self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-cache')
         self.end_headers()
         self.wfile.write(data)
@@ -70,6 +81,8 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValueError, DeviceLeaseError) as exc:
             status = 409 if isinstance(exc, DeviceLeaseError) else 400
             result = dict(error=str(exc))
+        if isinstance(result, BinaryResponse):
+            return self.respond(status, result.data, result.mime, result.filename)
         self.respond(status, encode(result))
 
     do_POST = do_GET

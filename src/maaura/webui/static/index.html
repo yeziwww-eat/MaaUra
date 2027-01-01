@@ -185,7 +185,14 @@
               <el-button type="primary" @click="saveDevice">保存设备配置</el-button>
             </el-form></article>
           <article class="card" v-if="version"><div class="card-head"><h2>版本更新 · {{ version.current_version }}</h2><el-button :loading="checking" @click="checkUpdate">检查更新</el-button></div>
-            <output v-if="version.checked">{{ !version.ok ? version.error : version.has_update ? '发现新版本 ' + version.latest_version : '已是最新版本' }}</output></article>
+            <output v-if="version.checked">{{ !version.ok ? version.error : version.has_update ? '发现新版本 ' + version.latest_version : '已是最新版本' }}</output>
+            <div class="inline-filters">
+              <button class="btn ghost sm" @click="downloadConfig">导出配置</button>
+              <button class="btn ghost sm" :disabled="busy" @click="$refs.configFile.click()">导入配置</button>
+              <input hidden type="file" ref="configFile" accept=".json" @change="importFile">
+              <button class="btn ghost sm" @click="downloadDiagnostics">导出诊断包</button>
+            </div>
+          </article>
           <section class="card settings-card">
           <div class="card-head"><h2>调度与偏好</h2></div>
           <div class="setting-rows">
@@ -300,7 +307,8 @@
       <button class="btn ghost sm" :disabled="busy || !latest" @click="edit(latest)">同步最新配置</button>
     </div>
     <el-form label-position="top" :disabled="busy || blocked(selected)" @submit.prevent>
-      <el-form-item v-for="f in visibleSchema" :key="f.key" :label="f.label">
+      <el-form-item v-for="f in visibleSchema" :key="f.key">
+        <template #label>{{ f.label }}<el-tooltip v-if="fieldTip(f)" :content="fieldTip(f)" placement="top"><span class="help-dot" tabindex="0">?</span></el-tooltip></template>
         <el-switch v-if="f.type==='bool'" v-model="draft[f.key]"></el-switch>
         <el-input-number v-else-if="f.type==='int'" v-model="draft[f.key]" :min="f.min" :max="f.max"></el-input-number>
         <el-checkbox-group v-else-if="f.type==='multi_select'" v-model="draft[f.key]" class="check-grid">

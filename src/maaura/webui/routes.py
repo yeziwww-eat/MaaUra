@@ -4,7 +4,7 @@ import sqlite3
 from inspect import signature
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 from threading import Lock, Thread
 from urllib.parse import parse_qsl
 from maaura import __version__
@@ -12,6 +12,7 @@ from maaura.core.atomic_io import read_json_with_backup, write_json_atomic
 from maaura.core.device_config import DeviceConfig, parse_device_config
 from maaura.core.paths import device_config_path
 from maaura.runtime import updater
+from maaura.runtime.diag_bundle import build_diagnostics_zip
 from maaura.core.clock import now_local
 from maaura.core.device_lease import DeviceLeaseError, is_pid_alive, read_lease_info
 from maaura.runtime import ResourceLedger, RunsStore, StatsStore, TaskContext
@@ -21,6 +22,11 @@ from maaura.scheduler.runner import SchedulerRunner
 from maaura.scheduler.store import SchedulerStore
 from maaura.tasks._base import RiskLevel, get_plugin_tier, get_recovery_mode
 from maaura.webui.sse import EventHub
+from maaura.webui.server import BinaryResponse
+
+
+PREFERENCES = dict(notify_enabled=bool, poll_interval_s=int, idle_action=str,
+                   daily_reset_restart=bool, close_action=str, confirm_on_exit=bool)
 
 
 def plugin_category(plugin):
@@ -140,6 +146,17 @@ class WebApi:
             return 200, self.runs.list_recent(int(limit), task_id=params.get('task_id'))
         if query:
             raise ValueError(f'不支持查询参数 {query}')
+        if method == 'GET' and path == '/api/diagnostics/bundle':
+            data, filename = build_diagnostics_zip(runtime_root=self.store.runtime_root)
+            return 200, BinaryResponse(data, 'application/zip', filename)
+        if method == 'GET' and path == '/api/config/export':
+            cfg = self.view.load()
+            return 200, dict(schema_version=1, exported_at=now_local().isoformat(),
+                             scheduler={k: getattr(cfg, k) for k in PREFERENCES},
+                             tasks={k: cfg.tasks[k] for k, plugin in self.store.plugins.items()
+                                    if plugin.risk_level != RiskLevel.FORBIDDEN})
+        if method == 'POST' and path == '/api/config/import':
+            return self.import_config(body)
         if path == '/api/device/config' and method in ('GET', 'POST'):
             return self.device_config(method, body)
         if method == 'GET' and path == '/api/updater/status':
@@ -285,9 +302,40 @@ class WebApi:
                 snapshot = self.ledger.observe_rp(body['rp'], now=now)
         return self.changed(snapshot)
 
-    def update_scheduler(self, body):
-        check(body, enabled=bool, notify_enabled=bool, poll_interval_s=int, idle_action=str,
-              daily_reset_restart=bool, last_daily_restart_day=str, close_action=str, confirm_on_exit=bool)
+    def import_config(self, body):
+        with self.control:
+            if not isinstance(body, dict):
+                raise ValueError('配置应为对象')
+            check(body, schema_version=int, exported_at=str, scheduler=dict, tasks=dict)
+            if body.get('schema_version') != 1 or not {'scheduler', 'tasks'} <= body.keys():
+                raise ValueError('配置必须包含 schema_version=1、scheduler 和 tasks')
+            if 'exported_at' in body:
+                try:
+                    datetime.fromisoformat(body['exported_at'])
+                except ValueError as exc:
+                    raise ValueError('exported_at 应为 ISO 日期时间') from exc
+            prefs = body['scheduler']
+            self.validate_scheduler(prefs)
+            tasks = {}
+            for key, raw in body['tasks'].items():
+                plugin = self.store.plugins.get(key)
+                if plugin is None or plugin.risk_level == RiskLevel.FORBIDDEN:
+                    raise ValueError(f'tasks.{key} 未知或禁止导入')
+                if not isinstance(raw, dict):
+                    raise ValueError(f'tasks.{key} 应为对象')
+                try:
+                    tasks[key] = plugin.validate_settings(raw)
+                except (TypeError, KeyError, ValueError) as exc:
+                    raise ValueError(f'tasks.{key} 配置非法：{exc}') from exc
+            with self.serialized():
+                cfg = replace(self.view.load(), **prefs)
+                cfg.tasks.update(tasks)
+                self.store.save(cfg, keep_backup=True)
+            return self.changed(dict(imported=True))
+
+    @staticmethod
+    def validate_scheduler(body, **extra):
+        check(body, **PREFERENCES, **extra)
         if 'idle_action' in body and body['idle_action'] not in ('stay_home', 'close_game'):
             raise ValueError(f"idle_action={body['idle_action']!r} 应为 stay_home 或 close_game")
         if 'close_action' in body and body['close_action'] not in ('exit', 'tray'):
@@ -300,6 +348,8 @@ class WebApi:
                     raise ValueError(day)
             except ValueError as exc:
                 raise ValueError(f'last_daily_restart_day={day!r} 应为空串或合法 YYYY-MM-DD') from exc
+    def update_scheduler(self, body):
+        self.validate_scheduler(body, enabled=bool, last_daily_restart_day=str)
         if body.get('enabled') is not False:
             return self.update(None, body)
         # 普通更新可能持有 control 等待任务结算，不能让它挡住急停。

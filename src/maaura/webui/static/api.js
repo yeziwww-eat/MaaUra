@@ -14,6 +14,25 @@ window.MaaApi = (() => {
   }
   const task = id => `/api/tasks/${encodeURIComponent(id)}`;
   return {
+    exportConfig: () => request('/api/config/export'),
+    importConfig: payload => request('/api/config/import', payload),
+    diagnosticsBundleUrl: () => '/api/diagnostics/bundle',
+    async downloadConfig() {
+      const data = JSON.stringify(await this.exportConfig(), null, 2);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([data], {type: 'application/json'}));
+      link.download = 'maaura-config.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    },
+    async readConfigFile(input) {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      const payload = JSON.parse(await file.text());
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('配置应为对象');
+      return payload;
+    },
     fetchDevice: () => request('/api/device/config'),
     saveDevice: config => request('/api/device/config', config),
     updaterStatus: () => request('/api/updater/status'),
