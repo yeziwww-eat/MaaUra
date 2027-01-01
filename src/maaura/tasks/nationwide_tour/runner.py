@@ -12,6 +12,14 @@ from maaura.vision.matcher import TemplateMatcher, match_color_points, to_gray_f
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
 
+class _OrEvent:
+    def __init__(self, missing, host):
+        self.missing, self.host = missing, host
+
+    def is_set(self):
+        return self.missing.is_set() or (self.host is not None and self.host.is_set())
+
+
 class Stop(Exception):
     def __init__(self, reason, status=Status.NEEDS_REVIEW, next_run=None):
         self.result = status, reason, next_run
@@ -112,7 +120,8 @@ class Tour:
         handlers.extend((spec, wait_animation) for spec in s.INCOMPLETE
                         if any(spec.anchors[0] in target.anchors for target in targets))
         out = self.ctx.navigator.ui_loop(targets, handlers, gentle_recover=inspect_missing,
-                                         fallback_after_frames=1, fallback_after_s=0, cancel_event=missing,
+                                         fallback_after_frames=1, fallback_after_s=0,
+                                         cancel_event=_OrEvent(missing, self.ctx.cancel_event),
                                          click_interval_s=interval, stuck_timeout_s=max(.01, timeout),
                                          runtime_root=self.ctx.runtime_root)
         self.ctx.check_cancelled()

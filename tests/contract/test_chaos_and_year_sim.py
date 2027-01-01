@@ -163,6 +163,11 @@ class FaultEngine(VisionEngine):
             raise AssertionError('超出帧预算')
         if self.fault == 'mid' and self.calls == 1:
             self.cancel()
+        if self.fault == 'black' and self.calls > 2:
+            # 前两帧保持纯黑，第三帧起模拟恢复弹窗出现。
+            frame = BLACK.copy()
+            frame[0, 0, 0] = 1
+            return frame
         return LANDSCAPE if self.fault == 'landscape' and self.calls <= 2 else BLACK
 
     def match(self, frame, candidates, *, redline_specs=()):
@@ -256,13 +261,11 @@ class Chaos(OfflineCase):
         self.assertEqual(ledger.load(), before)
         return engine.calls
 
-    @unittest.expectedFailure
     def test_no_capture_after_cancel(self):
         # 首帧急停后，局部循环的退出信号不能遮蔽宿主取消事件。
         calls = {p.id: self.exercise(p, 'mid') for p in default_plugins()}
         self.assertEqual(calls, dict.fromkeys(calls, 1))
 
-    @unittest.expectedFailure
     def test_maintenance_capture_oserror(self):
         store = SchedulerStore([], runtime_root=self.root)
         cfg = store.load()
@@ -272,7 +275,6 @@ class Chaos(OfflineCase):
         runner.tick_once(START)
         self.assertEqual(store.load().maintenance_next_probe, START + timedelta(seconds=300))
 
-    @unittest.expectedFailure
     def test_landscape_outside_portrait_anchor(self):
         self.assertIsNone(VisionEngine(controller=object()).match(
             LANDSCAPE, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS))

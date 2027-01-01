@@ -224,7 +224,7 @@ class SchedulerRunner:
                 result = self._maintenance_probe(ctx.engine, self.ledger, cancel)
             except RedlineViolationError as exc:
                 result = TaskResult(TaskStatus.BLOCKED_REDLINE, str(exc))
-            except (DeviceConnectionError, JobTimeoutError, TaskCancelledError) as exc:
+            except (DeviceConnectionError, JobTimeoutError, OSError, TaskCancelledError) as exc:
                 result = TaskResult(TaskStatus.MAINTENANCE, f'重探未完成：{exc}')
             finally:
                 with self._control:

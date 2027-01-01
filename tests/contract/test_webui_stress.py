@@ -54,14 +54,20 @@ class WebStress(unittest.TestCase):
             return result
 
     @unittest.skipUnless(os.name == 'nt', 'Windows 文件共享语义')
-    @unittest.expectedFailure
     def test_save_during_windows_read(self):
         self.start()
         cfg = self.api.store.load()
         self.api.store.save(cfg)
+        path = '/api/tasks/train/settings'
+        updated = dict(cfg.tasks['train'], daily_limit=7)
+        before = self.api.store.path.read_bytes()
+        # 普通读句柄在整个请求期间拒绝删除共享，不能原地改写或谎报保存成功。
         with self.api.store.path.open('rb') as reader:
             reader.read(1)
-            self.request('/api/tasks/train/settings', dict(cfg.tasks['train'], daily_limit=7))
+            self.assertIn('error', self.request(path, updated, 503))
+            self.assertEqual(self.api.store.path.read_bytes(), before)
+        self.request(path, updated)
+        self.assertEqual(self.api.store.load().tasks['train']['daily_limit'], 7)
 
     def test_concurrent_settings(self):
         self.start()
@@ -96,6 +102,7 @@ class WebStress(unittest.TestCase):
 
         with ThreadPoolExecutor(16) as pool:
             list(pool.map(worker, range(16)))
+        self.assertEqual(retries, [])
         print(f'HTTP workers=16 state=224 JSON=224 writes=28 stale409=28 500=0 '
               f'retry403={len(retries)} GET403={retries.count("/api/state")}', flush=True)
 

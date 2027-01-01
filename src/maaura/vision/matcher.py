@@ -233,12 +233,16 @@ class TemplateMatcher:
         if dx < 0 or dy < 0:
             raise ValueError(f"offset={anchor.offset}，期望非负像素")
         x, y, width, height = anchor.roi
-        if min(width, height) <= 0:
-            raise ValueError(f"roi={anchor.roi}，期望正尺寸")
+        if min(x, y) < 0 or min(width, height) <= 0:
+            raise ValueError(f"roi={anchor.roi}，期望非负坐标和正尺寸")
         left, top = max(0, x - dx), max(0, y - dy)
         shape = frame.shape[:2] if frame_gray is None else frame_gray.shape
         right = min(shape[1], x + width + dx)
         bottom = min(shape[0], y + height + dy)
+        # 仅豁免旋转前能完整容纳的竖屏锚点，配置本身过小仍由匹配器报错。
+        rotated = shape[0] < y + height <= shape[1] and x + width <= shape[0]
+        if rotated and bottom <= top:
+            return (0.0 if anchor.threshold > 0 else -float('inf')), anchor.roi
         roi = left, top, right - left, bottom - top
         if frame_gray is not None:
             patch = _crop(frame_gray, roi)
@@ -256,6 +260,8 @@ class TemplateMatcher:
         best = None
         for key in (anchor.template, *anchor.alternates):
             tpl, norm, (w, h) = self.load_template(key)
+            if rotated and bottom - top < h <= y + height + dy - top and right - left >= w:
+                continue
             scores = self._scores(patch, key, tpl, norm)
             if tolerance is None:
                 score, u, v = _peak(scores)
@@ -274,7 +280,7 @@ class TemplateMatcher:
         if best is not None:
             return best
         # 零阈值也不能放行被颜色否决的按钮。
-        return (0.0 if anchor.threshold > 0 else -float('inf')), roi
+        return (0.0 if anchor.threshold > 0 else -float('inf')), anchor.roi if rotated else roi
 
     def match_screen(self, frame: np.ndarray, spec: ScreenSpec, *,
                      frame_gray: np.ndarray | None = None) -> MatchResult | None:

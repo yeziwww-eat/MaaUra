@@ -275,6 +275,16 @@ class MatcherTests(unittest.TestCase):
         self.assertIsNone(self.matcher.match_screen(frame, both))
         self.assertIsNone(self.matcher.match_screen(frame, spec))
 
+    def test_landscape_clipped_portrait_anchor(self):
+        frame = np.zeros((720, 1280), dtype=np.float32)
+        for y in (719, 720, 1100):
+            for threshold, miss in ((.85, 0.), (0., -float('inf'))):
+                anchor = ScreenAnchor('icon', (0, y, 3, 2), threshold)
+                self.assertEqual(self.matcher.match_anchor(frame, anchor), (miss, anchor.roi))
+        for roi in ((0, 0, 2, 2), (0, 719, 2, 2), (0, -1, 3, 2)):
+            with self.assertRaises(ValueError):
+                self.matcher.match_anchor(frame, ScreenAnchor('icon', roi))
+
     def test_invalid_roi(self):
         for roi in [(-1, 0, 3, 2), (0, 0, 0, 1), (1, 0, 3, 2), (0, 1, 3, 2)]:
             with self.assertRaises(ValueError):

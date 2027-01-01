@@ -1,9 +1,40 @@
 import json
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock, RLock
 from typing import Any, Iterator
+from weakref import WeakValueDictionary
+
+
+_locks = WeakValueDictionary()
+_guard = Lock()
+
+
+def _path_lock(path: Path):
+    key = path.resolve()
+    with _guard:
+        return _locks.setdefault(key, RLock())
+
+
+def _retry_io(operation, *args, attempts=12, delay=0.015, **kwargs):
+    for attempt in range(1, attempts + 1):
+        try:
+            return operation(*args, **kwargs)
+        except PermissionError:
+            if os.name != 'nt' or attempt == attempts:
+                raise
+            time.sleep(delay)
+
+
+def _replace_with_retry(src: Path, dst: Path, *, attempts=12, delay=0.015):
+    _retry_io(os.replace, src, dst, attempts=attempts, delay=delay)
+
+
+def _read_text_with_retry(candidate: Path) -> str:
+    return _retry_io(candidate.read_text, encoding='utf-8')
 
 
 def backup_path_for(path: Path) -> Path:
@@ -44,15 +75,15 @@ def _valid_json(data: bytes) -> bool:
 
 def _write_atomic(path: Path, data: bytes, keep_backup: bool, *, json_backup: bool) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _staged(path, data) as tmp:
+    with _staged(path, data) as tmp, _path_lock(path):
         if keep_backup and path.exists():
             # 旧文件可能不是 UTF-8，备份必须保留原始字节。
-            previous = path.read_bytes()
+            previous = _retry_io(path.read_bytes)
             if not json_backup or _valid_json(previous):
                 backup = backup_path_for(path)
                 with _staged(backup, previous) as staged_backup:
-                    os.replace(staged_backup, backup)
-        os.replace(tmp, path)
+                    _replace_with_retry(staged_backup, backup)
+        _replace_with_retry(tmp, path)
     return path
 
 
@@ -68,13 +99,14 @@ def write_json_atomic(
 def read_json_with_backup(path: Path, *, fallback_to_backup: bool = True) -> tuple[Any, bool]:
     candidates = (path, backup_path_for(path)) if fallback_to_backup else (path,)
     errors = []
-    for candidate in candidates:
-        try:
-            return json.loads(candidate.read_text(encoding="utf-8")), candidate != path
-        except FileNotFoundError:
-            continue
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            errors.append(f"{candidate}: {exc}")
+    with _path_lock(path):
+        for candidate in candidates:
+            try:
+                return json.loads(_read_text_with_retry(candidate)), candidate != path
+            except FileNotFoundError:
+                continue
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                errors.append(f"{candidate}: {exc}")
     if errors:
         raise ValueError(f"无法恢复 JSON {path}：{'；'.join(errors)}")
     raise FileNotFoundError(path)

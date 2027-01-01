@@ -63,8 +63,12 @@ class _Handler(BaseHTTPRequestHandler):
                     return self.respond(200, file.read_bytes(), mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
                 return self.respond(404, encode(dict(error='静态文件不存在')))
             status, result = self.server.api.dispatch(self.command, path, url.query, body)
-        except (ValueError, PermissionError, DeviceLeaseError) as exc:
-            status = 409 if isinstance(exc, DeviceLeaseError) else 403 if isinstance(exc, PermissionError) else 400
+        except PermissionError as exc:
+            # 业务拒绝只携带原因；系统文件占用不能误报为用户无权操作。
+            status = 403 if exc.errno is None else 503
+            result = dict(error=str(exc))
+        except (ValueError, DeviceLeaseError) as exc:
+            status = 409 if isinstance(exc, DeviceLeaseError) else 400
             result = dict(error=str(exc))
         self.respond(status, encode(result))
 
