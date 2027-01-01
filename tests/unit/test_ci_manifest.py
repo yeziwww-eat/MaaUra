@@ -49,6 +49,18 @@ class Manifest(unittest.TestCase):
                          'tests.contract.test_chaos_and_year_sim.Year', 'tests/contract/test_mutation_armor.py',
                          'tests/contract/test_scheduler_contract.py', 'tests/contract/test_webui_api.py'} <= set(targets))
 
+    def test_m13_groups(self):
+        steps = load(CI)['jobs']['gates']['steps']
+        groups = {step['name']: step['run'].split()[3:] for step in steps
+                  if 'name' in step and 'run' in step and step['run'].startswith('python -m unittest ')}
+        for group, modules in {
+            'Scheduler and storage': ('unit/test_config_state_split', 'contract/test_escalation_ladder',
+                                      'contract/test_m13_integration'),
+            'Vision and runtime': ('unit/test_vision_guards', 'unit/test_trace_log', 'unit/test_diagnose_engine'),
+        }.items():
+            for module in modules:
+                self.assertIn(f'tests/{module}.py', groups[group])
+
     def test_issue(self):
         form = load(FORM)
         self.assertTrue(form['name'] and form['description'])
