@@ -293,7 +293,7 @@ class TemplateMatcher:
             if not match_color_points(frame, spec.color_points):
                 return None
             if not spec.anchors:
-                xs, ys = zip(*((p.x, p.y) for p in spec.color_points))
+                xs, ys = zip(*((p.x, p.y) for p in spec.color_points), strict=True)
                 x, y = min(xs), min(ys)
                 roi = x, y, max(xs) - x + 1, max(ys) - y + 1
                 return MatchResult(spec.screen_id, 1.0, roi, (perf_counter() - start) * 1000, spec.is_redline)

@@ -8,7 +8,8 @@ import numpy as np
 
 from maaura.runtime.recovery import HardRecoveryResult
 from maaura.scheduler import SchedulerRunner, SchedulerStore
-from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus as S, TaskTier
+from maaura.tasks._base import RecoveryMode, TaskResult, TaskTier
+from maaura.tasks._base import TaskStatus as S
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.frame_buffer import FrameRingBuffer
 from tests.contract.test_scheduler_contract import DummyPlugin

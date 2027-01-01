@@ -1,6 +1,7 @@
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from typing import NamedTuple
+
 from maaura.core.clock import game_day_key, next_game_day_reset
 from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
 from maaura.tasks._base import RecoveryMode, RiskLevel, TaskPlugin, TaskResult, TaskStatus

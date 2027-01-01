@@ -2,8 +2,12 @@ import re
 from typing import Literal
 
 from maaura.core.text_norm import normalize_for_match
-from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
-                                          COMMON_MAINTENANCE)
+from maaura.vision.common_screens import (
+    COMMON_APP_UPDATE,
+    COMMON_DATA_DOWNLOAD,
+    COMMON_DATE_CHANGED,
+    COMMON_MAINTENANCE,
+)
 from maaura.vision.redline import check_gem_screen, check_spend_guard
 
 DIALOG_TITLE_ROI = (220, 385, 280, 60)

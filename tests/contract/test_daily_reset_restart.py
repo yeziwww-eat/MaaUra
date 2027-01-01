@@ -11,11 +11,11 @@ from maaura.core.device import JobTimeoutError
 from maaura.core.device_lease import read_lease_info
 from maaura.runtime import HardRecoveryResult, ResourceLedger
 from maaura.scheduler import SchedulerRunner, SchedulerStore
-from maaura.tasks._base import TaskResult, TaskStatus as S
+from maaura.tasks._base import TaskResult
+from maaura.tasks._base import TaskStatus as S
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.frame_buffer import FrameRingBuffer
 from tests.contract.test_scheduler_contract import DummyPlugin
-
 
 RESET = datetime.fromisoformat('2026-02-01T05:00:00+08:00')
 RESUME = RESET + timedelta(seconds=5)
@@ -34,7 +34,8 @@ class DailyResetContract(TestCase):
         self.engine, self.ledger = Mock(), ResourceLedger(runtime_root=root)
         self.recover = Mock(return_value=HardRecoveryResult(True, 'ok'))
         self.event = Mock()
-        factory = lambda *args: SimpleNamespace(engine=self.engine)
+        def factory(*args):
+            return SimpleNamespace(engine=self.engine)
         self.runner = SchedulerRunner(self.store, factory, self.ledger, [], on_event=self.event,
                                       hard_recovery_fn=self.recover)
 

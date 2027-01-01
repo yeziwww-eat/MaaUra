@@ -10,16 +10,45 @@ from maaura.runtime.context import TaskContext
 from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.runtime.recovery import login_close_point, login_reward_allowed, wait_data_download
 from maaura.tasks._base import ScreenSpec, TaskResult, TaskStatus
-from maaura.tasks.home.screens import (BACK, BACK_GREEN, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, HOME_TAB_SCREENS,
-                                       HOME_TAB_UNSELECTED_ANCHOR, LOGIN_SKIP, REDLINES, TOUR_RESULT_CONTINUE)
-from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
-                                          COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE, continue_career_cancel)
-from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
-                                       is_date_changed_text, is_title_screen, unsafe_download)
+from maaura.tasks.home.screens import (
+    BACK,
+    BACK_GREEN,
+    BACK_KEY,
+    CLOSE,
+    EXPECTED,
+    HOME_TAB,
+    HOME_TAB_SCREENS,
+    HOME_TAB_UNSELECTED_ANCHOR,
+    LOGIN_SKIP,
+    REDLINES,
+    TOUR_RESULT_CONTINUE,
+)
+from maaura.vision.common_screens import (
+    COMMON_APP_UPDATE,
+    COMMON_DATA_DOWNLOAD,
+    COMMON_DATE_CHANGED,
+    COMMON_GACHA,
+    COMMON_HOME,
+    COMMON_MAINTENANCE,
+    continue_career_cancel,
+)
+from maaura.vision.maintenance import (
+    DATE_ACTIONS,
+    detect_maintenance_or_update,
+    find_dialog_action_button,
+    is_date_changed_text,
+    is_title_screen,
+    unsafe_download,
+)
 from maaura.vision.ocr import OcrItem
-from maaura.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineViolationError,
-                                   check_gem_screen, check_spend_guard)
-
+from maaura.vision.redline import (
+    DANGER_Y_MAX,
+    DANGER_Y_MIN,
+    GEM_SPEND_VERBS,
+    RedlineViolationError,
+    check_gem_screen,
+    check_spend_guard,
+)
 
 DESKTOP = ('游戏中心', '遊戲中心', '每日新发现', '每日新發現', '系统应用', '系統應用', '应用商店', '應用商店')
 HOME_TAB_ICON = ScreenSpec('home.tab_unselected', (HOME_TAB_UNSELECTED_ANCHOR,))

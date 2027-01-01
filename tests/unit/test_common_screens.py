@@ -6,8 +6,15 @@ import numpy as np
 from PIL import Image
 
 from maaura.vision.common_screens import (
-    COMMON_GACHA, COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_CONFIRM, COMMON_REFILL_PANEL,
-    COMMON_CLAIM_DONE_TALL, COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK, COMMON_STORY_UNLOCK_TALL,
+    COMMON_CLAIM_DONE_TALL,
+    COMMON_GACHA,
+    COMMON_HOME,
+    COMMON_REDLINE_SPECS,
+    COMMON_REFILL_CONFIRM,
+    COMMON_REFILL_PANEL,
+    COMMON_SAFE_POPUPS,
+    COMMON_STORY_UNLOCK,
+    COMMON_STORY_UNLOCK_TALL,
 )
 from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.redline import RedlineKind, check_redline_screen

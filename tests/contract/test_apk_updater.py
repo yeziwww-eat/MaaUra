@@ -16,14 +16,23 @@ from maaura.core.clock import now_local
 from maaura.core.device import wait_job_bounded
 from maaura.core.paths import resource_dir
 from maaura.core.region import get_region
-from maaura.runtime import (ApkUpdateError, TaskCancelledError, TaskContext, capture_official_apk_url,
-                            download_official_apk, extract_official_apk_url, perform_official_apk_update,
-                            stop_foreground_browser, validate_official_apk_url, verify_apk_archive)
+from maaura.runtime import (
+    ApkUpdateError,
+    TaskCancelledError,
+    TaskContext,
+    capture_official_apk_url,
+    download_official_apk,
+    extract_official_apk_url,
+    perform_official_apk_update,
+    stop_foreground_browser,
+    validate_official_apk_url,
+    verify_apk_archive,
+)
 from maaura.scheduler import SchedulerRunner, SchedulerStore
 from maaura.scheduler.notify import classify_notification
 from maaura.tasks._base import TaskStatus
 from maaura.tasks.home import HomePlugin
-from maaura.vision.engine import VisionEngine, PerfCounter
+from maaura.vision.engine import PerfCounter, VisionEngine
 from maaura.vision.maintenance import ACTION_ROI, find_dialog_action_button
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem, OcrRunner

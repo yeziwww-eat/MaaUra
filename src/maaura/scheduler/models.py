@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
+
 from maaura.core.clock import game_day_key, game_month_key, game_week_key
 from maaura.tasks._base import TaskStatus
 

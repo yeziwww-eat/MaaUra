@@ -11,13 +11,13 @@ from maaura.core.clock import now_local
 from maaura.runtime.context import TaskContext
 from maaura.runtime.ledger import ResourceLedger
 from maaura.tasks._base import TaskStatus as Status
-from maaura.tasks.train import TrainPlugin, screens as s
+from maaura.tasks.train import TrainPlugin
+from maaura.tasks.train import screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
 from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 from tests.unit.test_task_train import FINAL, ISLAND, PURCHASE, Replay, TrainReplayCase, item
-
 
 CLOSE = OcrItem('關閉', .99, (310, 810, 100, 44))
 NEWS = [item('周年活動公告', 200, 380), CLOSE]

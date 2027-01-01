@@ -1,8 +1,9 @@
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from typing import Any, Callable
+from typing import Any
 
 from maaura.core.clock import now_local
 from maaura.runtime.ledger import ResourceLedger

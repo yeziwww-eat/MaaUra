@@ -1,13 +1,13 @@
 import json
 import os
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock, RLock
-from typing import Any, Iterator
+from typing import Any
 from weakref import WeakValueDictionary
-
 
 _locks = WeakValueDictionary()
 _guard = Lock()

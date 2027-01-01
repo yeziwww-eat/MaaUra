@@ -5,7 +5,6 @@ from maaura.core.text_norm import normalize_for_match
 from maaura.tasks._base import ScreenAnchor, ScreenSpec, TaskStatus
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 
-
 EX_TITLE = (225, 25, 270, 85)
 EX_NAME = (40, 110, 640, 200)
 EX_REQUIREMENT = (40, 560, 460, 95)

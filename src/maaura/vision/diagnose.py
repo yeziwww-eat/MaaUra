@@ -12,7 +12,11 @@ from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_SAFE_POPUP
 from maaura.vision.fallback import classify_unknown_screen
 from maaura.vision.matcher import is_black_frame
 from maaura.vision.redline import (
-    DANGER_Y_MAX, DANGER_Y_MIN, RedlineVerdict, check_redline_screen, verdict_for_fallback,
+    DANGER_Y_MAX,
+    DANGER_Y_MIN,
+    RedlineVerdict,
+    check_redline_screen,
+    verdict_for_fallback,
 )
 
 Point = tuple[int, int]

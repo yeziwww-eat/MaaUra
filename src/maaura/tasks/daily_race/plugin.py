@@ -1,7 +1,6 @@
 from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskTier
 from maaura.tasks.daily_race.screens import SCREENS
 
-
 DIFFICULTIES = ('extreme', 'very_hard', 'hard', 'normal')
 
 

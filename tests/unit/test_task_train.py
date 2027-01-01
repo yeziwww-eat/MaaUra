@@ -3,19 +3,30 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+
 import numpy as np
+
 from maaura.core.clock import now_local
 from maaura.runtime.context import TaskContext
 from maaura.runtime.ledger import ResourceLedger
-from maaura.tasks._base import RecoveryMode, TaskPlugin, TaskStatus as Status, TaskTier
-from maaura.tasks.train import TrainPlugin, screens as s
+from maaura.tasks._base import RecoveryMode, TaskPlugin, TaskTier
+from maaura.tasks._base import TaskStatus as Status
+from maaura.tasks.train import TrainPlugin
+from maaura.tasks.train import screens as s
 from maaura.tasks.train.guards import parse_tp_cost_line
-from maaura.tasks.train.scenarios import SCENARIOS, VALID_SCENARIO_IDS, choose_carousel_direction, matches_scenario
+from maaura.tasks.train.scenarios import (
+    SCENARIOS,
+    VALID_SCENARIO_IDS,
+    choose_carousel_direction,
+    matches_scenario,
+)
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
+
+
 def item(t, x=240, y=1093): return OcrItem(t, 1., (x, y, 20, 20))
 LINE = (item('ＴＰ'), item('35', 460), item('50', 320), item('999', 559, 1070))
 FIXED_IDS = ['ura_1', 'aoharu_2', 'mant_3', 'grand_live_4', 'grand_masters_5', 'larc_6',
@@ -52,7 +63,8 @@ class Replay:
                       '灰': (695, 735, 250, 292, 236), '可载入': (520, 560, 530, 670, (0, 210, 80))}
             colors['金幣'] = colors['持有SP']
             for i in self.screen:
-                if i.text == '选中': frame[470:502, i.box[0]-64:i.box[0]-32] = (0, 210, 80)
+                if i.text == '选中':
+                    frame[470:502, i.box[0]-64:i.box[0]-32] = (0, 210, 80)
                 if i.text.startswith('页'):
                     frame[978:986, 276:444] = 0
                     for n in range(11):
@@ -77,22 +89,28 @@ class Replay:
         return hit
     def ocr_roi(self, frame, roi, *, only_rec):
         self.perf.roi_ocr_calls += 1
-        if only_rec and roi == (10, 10, 175, 38): return (self.title,)
-        if only_rec and roi == (476, 1164, 84, 36): return (OcrItem('決定', .999313, roi),)
+        if only_rec and roi == (10, 10, 175, 38):
+            return (self.title,)
+        if only_rec and roi == (476, 1164, 84, 36):
+            return (OcrItem('決定', .999313, roi),)
         if only_rec and roi == s.SKILL_PT_DIGITS and len(self.screen) == 7:
             self.pt_reads.append((self.screen[2], self.perf.roi_ocr_calls))
             return (OcrItem(f'{self.screen[2]:,}', .98, roi),)
         if roi == s.SKILL_PT_ROI:
             return (item('現有技能Pt', 300, 432), item(str(self.screen[2]), 550, 432), item('80', 550, 500))
-        if roi == (20, 963, 160, 53): return (item(self.screen[5], 90, 979),)
-        if roi == s.TP_LINE: return LINE
+        if roi == (20, 963, 160, 53):
+            return (item(self.screen[5], 90, 979),)
+        if roi == s.TP_LINE:
+            return LINE
         if isinstance(self.screen, dict):
-            if roi in self.screen: return self.screen[roi]
+            if roi in self.screen:
+                return self.screen[roi]
             y = 925 if roi == (210, 1025, 300, 100) else roi[1]
             return tuple(item(word, 350, y + 20) for word in self.screen[y])
         if isinstance(self.screen, list):
             tight = ((322, 892, 54, 30), (322, 970, 54, 30), (460, 1152, 115, 56))
-            if roi in tight and only_rec: return tuple(i for i in self.screen if i.box == roi)
+            if roi in tight and only_rec:
+                return tuple(i for i in self.screen if i.box == roi)
             return tuple(i for i in self.screen if roi[1] <= i.box[1] < roi[1]+roi[3] and i.box not in tight)
         if isinstance(self.screen, tuple) and self.screen[0] == s.TRAIN_AWAKEN:
             return (item('不進化' if roi[1] == 295 else '進化技能', 200, roi[1]+95),)
@@ -106,12 +124,14 @@ class Replay:
         return (item(str(self.screen)),)
     def ocr_roi_text(self, frame, roi):
         self.perf.roi_ocr_calls += 1
-        if roi == (610, 976, 43, 31): return self.screen[4]
+        if roi == (610, 976, 43, 31):
+            return self.screen[4]
         if roi in (s.GOLD_COST, s.GOLD_BALANCE, s.SCENARIO_PAGE_ROI):
             return self.screen[999 if roi == s.SCENARIO_PAGE_ROI else roi]
         return self.screen[1] if roi == s.REMAINING else '12345'
     def tap(self, x, y, *, asserted_screen, allow_danger_band):
-        if (x, y) == s.DECIDE: self.decide_ocr = self.perf.roi_ocr_calls
+        if (x, y) == s.DECIDE:
+            self.decide_ocr = self.perf.roi_ocr_calls
         self.clicks.append((x, y))
     def dump_failure_frames(self, reason, *, runtime_root): self.dumps.append(reason)
 
@@ -305,7 +325,7 @@ class TestTrain(TrainReplayCase):
     def test_dry_run(self):
         page = [item('最後確認', 300, 50), item('自主訓練方針', 300, 400), item(FINAL[4:]),
                 item('平衡', 150, 490), item('持久力', 350, 490), item('短距離', 550, 490)]
-        for policy, x in zip(('balance', 'stamina', 'sprint'), (150, 350, 550)):
+        for policy, x in zip(('balance', 'stamina', 'sprint'), (150, 350, 550), strict=True):
             result = self.play(page+[item('选中', 350 if x != 350 else 150)], page+[item('选中', x)], auto_policy=policy)
             self.assertEqual((result.payload['auto_policy_applied'], self.engine.clicks), (policy, [(x+10, 500)]))
         r = self.play(FINAL, enabled=True, dry_run=True)
@@ -545,14 +565,17 @@ class TestSettlement(TrainReplayCase):
         self.menu_clock()
         self.enterContext(patch('maaura.tasks.train.skill_buy.sleep'))
         frames, clicks = [], []
+
+        def screen(page, pt, rows):
+            return (s.SKILL_PAGE, 20 * page, pt, tuple(rows), '降序', '', '紧框')
+
         for page, prices in enumerate(pages):
             rows = [580 + i * 80 for i in range(len(prices))]
-            def screen(): return (s.SKILL_PAGE, 20 * page, pt, tuple(rows), '降序', '', '紧框')
-            frames.extend([screen()] * 2)
+            frames.extend([screen(page, pt, rows)] * 2)
             for cost in prices:
                 clicks.append((652, rows.pop(0)))
                 pt -= cost
-                frames.append(screen())
+                frames.append(screen(page, pt, rows))
         r = self.play(s.TRAIN_END, *frames, PURCHASE, '關閉', frames[-1], s.TRAIN_END, '結束', s.TRAIN_RANK, COMMON_HOME)
         self.assertEqual((r.status, r.payload['remaining_skill_pt']), (Status.SUCCESS, 40))
         self.assertEqual([p for p in self.engine.clicks if p[0] == 652], clicks)

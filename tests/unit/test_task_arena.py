@@ -11,10 +11,11 @@ from PIL import Image
 from maaura.runtime.context import TaskContext
 from maaura.runtime.ledger import ResourceLedger
 from maaura.tasks._base import TaskStatus as Status
-from maaura.tasks.arena import ArenaPlugin, screens as arena
+from maaura.tasks.arena import ArenaPlugin
+from maaura.tasks.arena import screens as arena
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import MatchResult, TemplateMatcher, to_gray_f32
-from maaura.vision.common_screens import COMMON_REDLINE_SPECS
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 
@@ -367,7 +368,7 @@ class ArenaTests(TestCase):
         self.assertEqual(result.status, Status.SUCCESS)
         self.assertEqual([c.args for c in timer.sleep.call_args_list], [(.15,)] * 94 + [(.25,)] * 26)
         self.assertEqual((times[:2], len(times)), ([0, .6], 10))
-        self.assertTrue(all(b - a >= .6 for a, b in zip(times, times[1:])))
+        self.assertTrue(all(b - a >= .6 for a, b in zip(times, times[1:], strict=False)))
 
     def test_drain(self):
         frames = ['arena.done_single' if p == 'arena.done' else p for p in ROUND]

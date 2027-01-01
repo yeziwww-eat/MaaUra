@@ -6,12 +6,17 @@ from unittest.mock import Mock, call
 import numpy as np
 
 from maaura.tasks._base import ScreenSpec
+from maaura.vision import (
+    FrameRingBuffer,
+    MatchResult,
+    NavigationTimeoutError,
+    Navigator,
+    PerfCounter,
+    RedlineViolationError,
+)
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS
 from maaura.vision.matcher import TemplateMatcher
 from tests.unit.test_common_screens import story_frame
-from maaura.vision import (
-    FrameRingBuffer, MatchResult, NavigationTimeoutError, Navigator, PerfCounter, RedlineViolationError,
-)
 
 TARGET = ScreenSpec('test.done', ())
 LOADING = ScreenSpec('common.loading', ())
@@ -42,7 +47,8 @@ class NavigatorTests(unittest.TestCase):
         self.engine.match.side_effect = TemplateMatcher().match_candidates
         for spec, point in COMMON_SAFE_POPUPS:
             frame = story_frame(spec)
-            probe = lambda **kw: self.nav.probe_unknown(frame, asserted_prefix='test', **kw)
+            def probe(frame=frame, **kw):
+                return self.nav.probe_unknown(frame, asserted_prefix='test', **kw)
             self.assertEqual(probe(forbid_boxes=[(*point, 1, 1)]).action, 'unknown')
             cancel = Mock()
             cancel.is_set.side_effect = [False, True]

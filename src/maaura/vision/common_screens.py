@@ -1,7 +1,6 @@
 from maaura.core.text_norm import normalize_for_match
 from maaura.tasks._base import ScreenAnchor, ScreenSpec
 
-
 COMMON_MAINTENANCE = 'common.maintenance'
 COMMON_APP_UPDATE = 'common.app_update'
 COMMON_DATA_DOWNLOAD = 'common.data_download'

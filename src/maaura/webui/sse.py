@@ -6,12 +6,14 @@ from datetime import datetime
 from queue import Empty, Queue
 from threading import Lock
 
+
 def encode(data):
     def convert(v): return v.isoformat() if isinstance(v, datetime) else asdict(v)
     return json.dumps(data, allow_nan=False, default=convert).encode()
 
 def format_sse(event_type=None, data=None):
-    if event_type is None: return b': heartbeat\n\n'
+    if event_type is None:
+        return b': heartbeat\n\n'
     return f'event: {event_type}\ndata: '.encode() + encode(data) + b'\n\n'
 
 class EventHub:
@@ -39,7 +41,8 @@ class EventHub:
         return client
 
     def unsubscribe(self, client):
-        with self.lock: self.clients.discard(client)
+        with self.lock:
+            self.clients.discard(client)
 
     def close(self):
         with self.lock:

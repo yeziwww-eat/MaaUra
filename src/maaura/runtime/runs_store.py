@@ -5,6 +5,7 @@ from typing import Any
 from maaura.core.atomic_io import read_json_with_backup, write_json_atomic
 from maaura.core.paths import runs_path
 
+
 @dataclass(frozen=True, slots=True)
 class RunRecord:
     run_id: str

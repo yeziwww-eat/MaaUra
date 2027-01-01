@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -10,14 +12,25 @@ import numpy as np
 
 from maaura.tasks._base import PerfMetrics, ScreenSpec
 from maaura.vision.common_screens import COMMON_GACHA, COMMON_REDLINE_SPECS
-from maaura.vision.guards import LoadingGuard, ResourceGuard
 from maaura.vision.diagnose import DiagnoseOutcome, PopupDiagnoser
-from maaura.vision.fallback import FallbackDecision, classify_unknown_screen, normalize_fallback_text
+from maaura.vision.fallback import (
+    FallbackDecision,
+    classify_unknown_screen,
+    normalize_fallback_text,
+)
+from maaura.vision.guards import LoadingGuard, ResourceGuard
 from maaura.vision.matcher import MatchResult, is_black_frame
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import (
-    DANGER_Y_MAX, DANGER_Y_MIN, RedlineKind, RedlineVerdict, RedlineViolationError, check_gem_screen,
-    check_redline_screen, check_spend_guard, verdict_for_fallback,
+    DANGER_Y_MAX,
+    DANGER_Y_MIN,
+    RedlineKind,
+    RedlineVerdict,
+    RedlineViolationError,
+    check_gem_screen,
+    check_redline_screen,
+    check_spend_guard,
+    verdict_for_fallback,
 )
 
 if TYPE_CHECKING:
@@ -143,7 +156,7 @@ class Navigator:
                  loading_specs: Sequence[ScreenSpec] = (), sleep_fn: Callable[[float], None] = time.sleep,
                  monotonic_fn: Callable[[], float] = time.monotonic, diagnoser: PopupDiagnoser | None = None,
                  loading_guard: LoadingGuard | None = None, resource_guard: ResourceGuard | None = None,
-                 trace_logger: 'TraceLogger | None' = None, gacha_back_pos: tuple[int, int] | None = None):
+                 trace_logger: TraceLogger | None = None, gacha_back_pos: tuple[int, int] | None = None):
         if gacha_back_pos is not None and not (
                 isinstance(gacha_back_pos, tuple) and len(gacha_back_pos) == 2
                 and all(type(v) is int for v in gacha_back_pos)

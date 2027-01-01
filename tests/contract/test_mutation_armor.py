@@ -13,11 +13,17 @@ import numpy as np
 from maaura.runtime import ledger
 from maaura.scheduler import policy
 from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
-from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskResult, TaskStatus
-from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.tasks._base import (
+    RecoveryMode,
+    RiskLevel,
+    ScheduleDecision,
+    ScreenAnchor,
+    ScreenSpec,
+    TaskResult,
+    TaskStatus,
+)
 from maaura.vision import diagnose, fallback, redline
 from maaura.vision.ocr import OcrItem
-
 
 NOW = datetime(2026, 6, 1, 5)
 FLIP = {ast.Eq: ast.NotEq, ast.GtE: ast.Gt, ast.LtE: ast.Lt, ast.And: ast.Or,

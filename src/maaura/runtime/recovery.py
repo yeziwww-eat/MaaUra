@@ -1,29 +1,47 @@
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, TypeVar
+from typing import Any, TypeVar
 
 import numpy as np
 
 from maaura.core.clock import now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
+from maaura.core.text_norm import normalize_for_match
 from maaura.runtime.power import AwakeGuard as AwakeGuard
 from maaura.tasks._base import TaskStatus
-from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
-                                          COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS)
+from maaura.vision.common_screens import (
+    COMMON_APP_UPDATE,
+    COMMON_DATA_DOWNLOAD,
+    COMMON_DATE_CHANGED,
+    COMMON_HOME,
+    COMMON_MAINTENANCE,
+    COMMON_REDLINE_SPECS,
+)
+from maaura.vision.maintenance import (
+    DATE_ACTIONS,
+    detect_maintenance_or_update,
+    find_dialog_action_button,
+    is_download_progress_screen,
+    is_title_screen,
+    unsafe_download,
+)
 from maaura.vision.navigator import Navigator
-from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
-                                       is_download_progress_screen, is_title_screen, unsafe_download)
-from maaura.core.text_norm import normalize_for_match
-from maaura.vision.redline import (DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineViolationError,
-                                   check_redline_screen, check_spend_guard)
+from maaura.vision.redline import (
+    DANGER_Y_MIN,
+    GEM_SPEND_VERBS,
+    RedlineViolationError,
+    check_redline_screen,
+    check_spend_guard,
+)
 
 T = TypeVar('T')
 
 class TaskCancelledError(RuntimeError):
     pass
 
-def run_with_reconnect_retry(fn: Callable[[], T], *, engine: Any, max_retries: int = 1,
+def run_with_reconnect_retry(fn: Callable[[], T], *, engine: Any, max_retries: int = 1,  # noqa: UP047 —— 见 lexicon
                              retry_delay_s: float = 0.5, sleep_fn: Callable[[float], None] = time.sleep) -> T:
     if type(max_retries) is not int or max_retries < 0:
         raise ValueError(f'max_retries={max_retries!r}，期望非负整数')

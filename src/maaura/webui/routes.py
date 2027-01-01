@@ -1,30 +1,29 @@
 import logging
 import re
 import sqlite3
-from inspect import signature
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import date, datetime
+from inspect import signature
 from threading import Lock, Thread
 from urllib.parse import parse_qsl
+
 from maaura import __version__
 from maaura.core.atomic_io import read_json_with_backup, write_json_atomic
-from maaura.core.device_config import DeviceConfig, parse_device_config
-from maaura.core.paths import device_config_path
-from maaura.runtime import updater
-from maaura.runtime.diag_bundle import build_diagnostics_zip
 from maaura.core.clock import now_local
+from maaura.core.device_config import DeviceConfig, parse_device_config
 from maaura.core.device_lease import DeviceLeaseError, is_pid_alive, read_lease_info
-from maaura.runtime import ResourceLedger, RunsStore, StatsStore, TaskContext
+from maaura.core.paths import device_config_path
+from maaura.runtime import ResourceLedger, RunsStore, StatsStore, TaskContext, updater
+from maaura.runtime.diag_bundle import build_diagnostics_zip
 from maaura.scheduler.notify import NotificationDispatcher, NotifyConfigStore
 from maaura.scheduler.policy import refusal
 from maaura.scheduler.runner import SchedulerRunner
 from maaura.scheduler.store import SchedulerStore
 from maaura.tasks._base import RiskLevel, get_plugin_tier, get_recovery_mode
-from maaura.webui.sse import EventHub
 from maaura.webui.server import BinaryResponse
-
+from maaura.webui.sse import EventHub
 
 PREFERENCES = dict(notify_enabled=bool, poll_interval_s=int, idle_action=str,
                    daily_reset_restart=bool, close_action=str, confirm_on_exit=bool)
@@ -404,7 +403,8 @@ class WebApi:
                         return 409, dict(error='配置已被后台更新，请刷新后重试')
                     cfg.tasks[key] = values
                 else:
-                    for field, value in values.items(): setattr(cfg, field, value)
+                    for field, value in values.items():
+                        setattr(cfg, field, value)
                 saved = self.save_preferences(cfg, calibrate_day=not key and 'last_daily_restart_day' in values)
                 values = saved.tasks[key] if key else {k: getattr(saved, k) for k in values}
             # 关闭超时时磁盘仍可能是启用态，普通保存绝不能据此重启。

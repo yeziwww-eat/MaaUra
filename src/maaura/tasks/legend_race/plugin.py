@@ -1,4 +1,11 @@
-from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskPlugin, TaskTier
+from maaura.tasks._base import (
+    RecoveryMode,
+    RiskLevel,
+    ScheduleDecision,
+    TaskCategory,
+    TaskPlugin,
+    TaskTier,
+)
 from maaura.tasks.legend_race.screens import SCREENS
 
 CHARACTERS = ('勝利獎券', '重砲', '目白麥昆', '小栗帽', '東海帝皇', '美浦波旁')

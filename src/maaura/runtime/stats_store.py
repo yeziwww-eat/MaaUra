@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 import sqlite3
 from bisect import bisect_right
@@ -9,7 +11,6 @@ from threading import Lock
 from maaura.core.clock import format_iso, game_day_key, game_day_of, now_local
 from maaura.core.paths import runtime_paths, stats_db_path
 from maaura.runtime.ledger import LedgerSnapshot
-
 
 _SCHEMA = '''
 CREATE TABLE IF NOT EXISTS run_metrics (
@@ -46,7 +47,7 @@ def _summary(db, bounds):
     result = dict.fromkeys(fields, 0)
     counts = {}
     for task, *values in rows:
-        for key, value in zip(fields, values):
+        for key, value in zip(fields, values, strict=True):
             result[key] += value
         if values[-1]:
             counts[task] = values[-1]
@@ -58,10 +59,14 @@ def _summary(db, bounds):
 
 
 def _value(db, column, order, bounds=None):
+    # 列名与排序只能来自内部白名单；日期边界走参数绑定，绝不拼接外部输入。
+    if column not in _COLUMNS.values() or order not in ('ASC', 'DESC'):
+        raise ValueError(f'column={column!r} order={order!r} 不在允许清单')
     # 部分观测可能缺列，不能用整行首尾相减。
     where = 'AND game_day BETWEEN ? AND ?' if bounds else ''
-    row = db.execute(f'''SELECT {column} FROM asset_snapshots WHERE {column} IS NOT NULL {where}
-                         ORDER BY recorded_at {order}, id {order} LIMIT 1''', bounds or ()).fetchone()
+    # 列名/排序来自上方白名单，日期边界走参数绑定；nosec 仅豁免"字符串拼 SQL"静态误报。
+    query = f'SELECT {column} FROM asset_snapshots WHERE {column} IS NOT NULL {where} ORDER BY recorded_at {order}, id {order} LIMIT 1'  # nosec B608
+    row = db.execute(query, bounds or ()).fetchone()
     return row[0] if row else None
 
 
@@ -90,7 +95,7 @@ class StatsStore:
             db.executescript(_SCHEMA)
 
     @classmethod
-    def open_safe(cls, runtime_root=None, logger=None) -> 'StatsStore | None':
+    def open_safe(cls, runtime_root=None, logger=None) -> StatsStore | None:
         try:
             return cls(runtime_root)
         except sqlite3.DatabaseError as exc:

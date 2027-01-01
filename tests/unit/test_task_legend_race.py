@@ -1,16 +1,25 @@
 import unittest
+from dataclasses import replace
+from datetime import datetime
+from unittest.mock import Mock, patch
+
 import numpy as np
 from PIL import Image
-from datetime import datetime
-from dataclasses import replace
-from unittest.mock import Mock, patch
 
 from maaura.runtime.context import TaskContext
 from maaura.runtime.race_selector import SelectionOutcome, SelectorStatus
 from maaura.tasks._base import TaskPlugin, TaskStatus
-from maaura.tasks.legend_race import LegendRacePlugin, screens as s
-from maaura.tasks.legend_race.screens import DAILY_CARD, LEGEND_CHALLENGE_HUB, LEGEND_RACE_HUB
-from maaura.tasks.legend_race.screens import LEGEND_ENTRY, LEGEND_LIST, LEGEND_RESULT, LEGEND_SELECT
+from maaura.tasks.legend_race import LegendRacePlugin
+from maaura.tasks.legend_race import screens as s
+from maaura.tasks.legend_race.screens import (
+    DAILY_CARD,
+    LEGEND_CHALLENGE_HUB,
+    LEGEND_ENTRY,
+    LEGEND_LIST,
+    LEGEND_RACE_HUB,
+    LEGEND_RESULT,
+    LEGEND_SELECT,
+)
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_PANEL
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import MatchResult, TemplateMatcher
@@ -506,7 +515,7 @@ class LegendRaceTests(unittest.TestCase):
         self.assertEqual(self.engine.ocr_roi.call_args.args[1], (170, 20, 380, 50))
         self.assertNotIn((80, 1140, 560, 70), [c.args[1] for c in self.engine.ocr_roi.call_args_list])
         self.assertEqual(self.engine.ocr_roi_text.call_args.args[1], (575, 830, 55, 30))
-        for call, screen in zip(calls[3:5], ('paddock', 'paid_lineup')):
+        for call, screen in zip(calls[3:5], ('paddock', 'paid_lineup'), strict=True):
             self.assertEqual(call.kwargs, dict(asserted_screen='legend_race.' + screen, allow_danger_band=True))
 
     @patch('maaura.tasks.legend_race.runner.time.sleep')

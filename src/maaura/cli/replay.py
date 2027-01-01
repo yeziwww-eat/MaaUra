@@ -1,8 +1,8 @@
 """离线回放单张 PNG 或按文件名排序的转储目录，不连接设备、不执行点击。"""
 
 import argparse
-from functools import lru_cache
 import json
+from functools import lru_cache
 from pathlib import Path
 from time import perf_counter
 
@@ -15,7 +15,13 @@ from maaura.core.device import wait_job_bounded
 from maaura.core.region import resolve_template_path
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS
 from maaura.vision.fallback import classify_unknown_screen
-from maaura.vision.matcher import TemplateMatcher, is_black_frame, match_color_points, match_template_color, to_gray_f32
+from maaura.vision.matcher import (
+    TemplateMatcher,
+    is_black_frame,
+    match_color_points,
+    match_template_color,
+    to_gray_f32,
+)
 from maaura.vision.ocr import OcrRunner
 
 

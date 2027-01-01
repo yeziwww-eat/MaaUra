@@ -176,7 +176,8 @@ def _desktop(title, body):
 
 def _post(url, data, timeout):
     request = Request(url, json.dumps(data).encode(), {'Content-Type': 'application/json'})
-    with urlopen(request, timeout=timeout) as response:
+    # webhook_url 在配置写入层（_validated）已校验 http/https 且禁止用户信息/空白/反斜杠。
+    with urlopen(request, timeout=timeout) as response:  # nosec B310
         if not 200 <= response.status < 300:
             raise OSError('Webhook 请求失败')
         if 'app' not in data:

@@ -3,11 +3,12 @@ from time import monotonic, sleep
 
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.core.text_norm import normalize_text
-from maaura.tasks._base import TaskResult, TaskStatus as Status
+from maaura.tasks._base import TaskResult
+from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.train import screens as s
 from maaura.tasks.train.plugin import FILTERS, STARS, TrainPlugin
-from maaura.vision.matcher import frame_diff_score
 from maaura.vision.common_screens import COMMON_HOME
+from maaura.vision.matcher import frame_diff_score
 
 # r274 选中帧实测：头像在分数上方约 70px；旧点击偏移 -159 会落在上一行，不能外推。
 CELLS = tuple((x, y) for y in (256, 411, 569, 725, 882) for x in (90, 224, 357, 488, 620))

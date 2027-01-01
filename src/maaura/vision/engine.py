@@ -8,10 +8,17 @@ from maa.resource import Resource
 from maa.tasker import Tasker
 
 from maaura.core import paths
-from maaura.core.region import get_region
-from maaura.core.device import (DEFAULT_JOB_TIMEOUT_S, ConnectedDevice, DeviceConnectionError,
-                                capture_frame_bounded, check_frame_health, connect_controller, wait_job_bounded)
+from maaura.core.device import (
+    DEFAULT_JOB_TIMEOUT_S,
+    ConnectedDevice,
+    DeviceConnectionError,
+    capture_frame_bounded,
+    check_frame_health,
+    connect_controller,
+    wait_job_bounded,
+)
 from maaura.core.device_config import DeviceConfig, load_device_config
+from maaura.core.region import get_region
 from maaura.tasks._base import PerfMetrics, ScreenSpec
 from maaura.vision.frame_buffer import FrameRingBuffer
 from maaura.vision.matcher import MatchResult, TemplateMatcher

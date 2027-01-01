@@ -1,10 +1,10 @@
 """检查注册模板、孤儿 PNG 与三服迁移工作量（文件名启发式估算）。"""
 
 import argparse
-from collections import defaultdict
 import json
-from pathlib import Path
 import re
+from collections import defaultdict
+from pathlib import Path
 
 from PIL import Image
 
@@ -12,9 +12,11 @@ from maaura.core import paths
 from maaura.core.region import list_regions, resolve_template_path
 from maaura.tasks.registry import list_plugins
 from maaura.vision.common_screens import (
-    COMMON_HOME, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS,
+    COMMON_HOME,
+    COMMON_RACE_SKIP,
+    COMMON_REDLINE_SPECS,
+    COMMON_SAFE_POPUPS,
 )
-
 
 _GRAPHIC = re.compile(r'(?:^|_)(?:icon|btn_back|skip|radio|check|badge|clover|rainbow|gold|silver)')
 

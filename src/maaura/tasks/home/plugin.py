@@ -2,7 +2,15 @@ from datetime import datetime
 from typing import Any
 
 from maaura.runtime.context import TaskContext
-from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, ScreenSpec, TaskCategory, TaskResult, TaskTier
+from maaura.tasks._base import (
+    RecoveryMode,
+    RiskLevel,
+    ScheduleDecision,
+    ScreenSpec,
+    TaskCategory,
+    TaskResult,
+    TaskTier,
+)
 from maaura.tasks.home.runner import run_home
 from maaura.tasks.home.screens import SCREENS
 

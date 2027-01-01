@@ -10,13 +10,17 @@ from maaura.runtime.context import TaskContext
 from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.daily_gifts import DailyGiftsPlugin
 from maaura.tasks.daily_gifts.screens import (
-    GIFT_ICON, GIFT_CLAIM_ALL, GIFT_CLOSE, GIFT_RESULT_CLOSE, MISSION_ICON, MISSION_BACK,
+    GIFT_CLAIM_ALL,
+    GIFT_CLOSE,
+    GIFT_ICON,
+    GIFT_RESULT_CLOSE,
+    MISSION_BACK,
+    MISSION_ICON,
 )
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
-
 
 GIFTS = [COMMON_HOME, GIFT_ICON, GIFT_CLAIM_ALL, GIFT_RESULT_CLOSE, GIFT_CLOSE, COMMON_HOME]
 MISSIONS = [MISSION_ICON, MISSION_BACK] + [MISSION_BACK, GIFT_RESULT_CLOSE, MISSION_BACK] * 4 + [COMMON_HOME]

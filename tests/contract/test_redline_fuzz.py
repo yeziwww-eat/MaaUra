@@ -5,13 +5,16 @@ from unittest.mock import patch
 import numpy as np
 
 from maaura.vision.fallback import FallbackCategory, classify_unknown_screen
-from maaura.vision.maintenance import (classify_service_notice, is_date_changed_text,
-                                       is_download_progress_screen, is_title_screen)
+from maaura.vision.maintenance import (
+    classify_service_notice,
+    is_date_changed_text,
+    is_download_progress_screen,
+    is_title_screen,
+)
 from maaura.vision.matcher import is_black_frame
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import check_spend_guard
-
 
 BOXES = ((534, 459, 136, 63), (352, 1042, 167, 80))
 PUNCT = '・·:：×()'

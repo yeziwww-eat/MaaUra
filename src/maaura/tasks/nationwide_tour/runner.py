@@ -6,11 +6,11 @@ from threading import Event
 from maaura.core.clock import now_local
 from maaura.core.text_norm import normalize_for_match, normalize_text, parse_remaining_seconds
 from maaura.tasks._base import TaskStatus as Status
-from maaura.tasks.nationwide_tour import NationwideTourPlugin, screens as s
+from maaura.tasks.nationwide_tour import NationwideTourPlugin
+from maaura.tasks.nationwide_tour import screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import TemplateMatcher, match_color_points
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
-
 
 # 适配赛季、元旦新活动连跳动画，每次实际推进后重新计时。
 REWARD_ANIMATION_PROBE_S = 30.0

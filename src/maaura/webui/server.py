@@ -6,6 +6,7 @@ from pathlib import Path
 from queue import Empty
 from threading import Event, Thread
 from urllib.parse import unquote, urlsplit
+
 from maaura.core.device_lease import DeviceLeaseError
 from maaura.webui.sse import encode, format_sse
 
@@ -45,7 +46,8 @@ class _Handler(BaseHTTPRequestHandler):
                 if message is None:
                     break
                 self.wfile.write(message)
-        except (ConnectionError, TimeoutError): pass
+        except (ConnectionError, TimeoutError):
+            pass
         finally:
             hub.unsubscribe(client)
 
@@ -91,7 +93,8 @@ class WebUIServer:
     def __init__(self, api, host='127.0.0.1', port=DEFAULT_PORT):
         self.http = ThreadingHTTPServer((host, port), _Handler)
         self.http.api, self.http.done = api, Event()
-        self.url = 'http://%s:%d' % self.http.server_address
+        address, port = self.http.server_address[:2]
+        self.url = f'http://{address}:{port}'
         self.thread = Thread(target=self.http.serve_forever, args=(0.05,), daemon=True)
 
     def start(self):
@@ -101,6 +104,7 @@ class WebUIServer:
     def stop(self):
         self.http.done.set()
         self.http.api.hub.close()
-        if self.thread.is_alive(): self.http.shutdown()
+        if self.thread.is_alive():
+            self.http.shutdown()
         self.http.server_close()
         self.http.api.runner.stop()

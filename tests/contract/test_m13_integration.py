@@ -11,7 +11,8 @@ from maaura.core.atomic_io import write_json_atomic
 from maaura.runtime import HardRecoveryResult, ResourceLedger, TaskContext
 from maaura.runtime.trace_log import TraceLogger
 from maaura.scheduler import SchedulerRunner, SchedulerStore
-from maaura.tasks._base import RecoveryMode, ScreenSpec, TaskResult, TaskStatus as S, TaskTier
+from maaura.tasks._base import RecoveryMode, ScreenSpec, TaskResult, TaskTier
+from maaura.tasks._base import TaskStatus as S
 from maaura.vision import MatchResult, Navigator, OcrItem
 from maaura.vision.common_screens import COMMON_GACHA, COMMON_HOME
 from maaura.vision.diagnose import PopupDiagnoser
@@ -69,7 +70,8 @@ class M13Integration(TestCase):
         store = self.migrate(bad, good)
         ledger, nav = ResourceLedger(runtime_root=self.root), self.navigation()
         recover = Mock(return_value=HardRecoveryResult(True, 'ok'))
-        factory = lambda key, settings, state: TaskContext(key, settings, self.engine, nav, ledger, self.root)
+        def factory(key, settings, state):
+            return TaskContext(key, settings, self.engine, nav, ledger, self.root)
         runner = SchedulerRunner(store, factory, ledger, [], hard_recovery_fn=recover)
         step = timedelta(minutes=5)
         start = datetime.fromisoformat('2026-12-01T12:00:00+08:00')

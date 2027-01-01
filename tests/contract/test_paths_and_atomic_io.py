@@ -6,7 +6,10 @@ from unittest.mock import patch
 
 from maaura.core import paths
 from maaura.core.atomic_io import (
-    backup_path_for, read_json_with_backup, write_json_atomic, write_text_atomic,
+    backup_path_for,
+    read_json_with_backup,
+    write_json_atomic,
+    write_text_atomic,
 )
 
 

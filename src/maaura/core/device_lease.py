@@ -7,8 +7,10 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
+
 from maaura.core import paths
 from maaura.core.clock import now_local
+
 
 class DeviceLeaseError(RuntimeError):
     pass

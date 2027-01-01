@@ -8,7 +8,8 @@ from maaura.core.clock import game_day_key
 from maaura.core.device import JobTimeoutError
 from maaura.runtime import HardRecoveryResult, ResourceLedger, TaskContext, perform_hard_recovery
 from maaura.scheduler import SchedulerRunner, SchedulerStore, pick_next_due_task
-from maaura.tasks._base import RecoveryMode, RiskLevel, TaskResult, TaskStatus as S, TaskTier, is_home_baseline
+from maaura.tasks._base import RecoveryMode, RiskLevel, TaskResult, TaskTier, is_home_baseline
+from maaura.tasks._base import TaskStatus as S
 from maaura.tasks.registry import list_plugins
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REFILL_PANEL
 from maaura.vision.redline import RedlineViolationError
@@ -35,7 +36,8 @@ class RecoveryContract(TestCase):
         self.engine.match.return_value = COMMON_HOME
         self.engine.read_tp.return_value, self.engine.read_rp.return_value = (30, 100), (0, 5)
         self.events, self.waits, self.recover = [], [], Mock()
-        factory = lambda key, settings, state: TaskContext(key, settings, self.engine, None, self.ledger)
+        def factory(key, settings, state):
+            return TaskContext(key, settings, self.engine, None, self.ledger)
         self.runner = SchedulerRunner(self.store, factory, self.ledger, [], hard_recovery_fn=self.recover,
                                       on_event=lambda k, v: self.events.append(k))
 
@@ -285,8 +287,8 @@ class RecoveryContract(TestCase):
                 self.waits.clear()
                 self.engine.reset_mock()
                 self.engine.capture.side_effect = lambda: sum(self.waits)
-                self.engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame == home_at else None
-                self.engine.fullscreen_ocr_fallback.side_effect = lambda frame, **kw: (
+                self.engine.match.side_effect = lambda frame, *a, home_at=home_at, **kw: COMMON_HOME if frame == home_at else None
+                self.engine.fullscreen_ocr_fallback.side_effect = lambda frame, title_at=title_at, home_at=home_at, **kw: (
                     [title] if frame >= title_at and (not home_at or not self.engine.tap.called) else [])
                 result = self.recover_now(self.engine, self.ledger, restart_pause_s=0)
                 self.assertEqual(result.ok, home_at is not None)

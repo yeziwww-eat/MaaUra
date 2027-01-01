@@ -1,6 +1,7 @@
-from argparse import ArgumentParser
 import os
+from argparse import ArgumentParser
 from pathlib import Path
+
 from maaura.core.device_lease import is_pid_alive
 from maaura.core.paths import webui_pid_path
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS
@@ -44,7 +45,8 @@ def main():
                 api.runner.start()
             print(server.url, PROFILE_HINT, flush=True)
             server.http.serve_forever()
-    except KeyboardInterrupt: pass
+    except KeyboardInterrupt:
+        pass
     finally:
         api.runner.stop()
         engine.close()

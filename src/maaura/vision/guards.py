@@ -1,8 +1,8 @@
 """同帧加载与资源红线守卫。"""
 
-from dataclasses import dataclass
 import time
-from typing import Callable
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 

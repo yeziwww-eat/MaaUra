@@ -4,23 +4,25 @@ import unittest
 from copy import deepcopy
 from datetime import datetime
 from tempfile import TemporaryDirectory
-from time import monotonic
 from threading import Event
+from time import monotonic
 from unittest.mock import Mock, patch
-from maaura import __version__
-from maaura.core.atomic_io import backup_path_for
-from maaura.core.device_config import load_device_config
-from maaura.runtime import updater
-from maaura.runtime.recovery import TaskCancelledError
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+from maaura import __version__
+from maaura.core.atomic_io import backup_path_for
 from maaura.core.clock import now_local
+from maaura.core.device_config import load_device_config
 from maaura.core.device_lease import DeviceLease
 from maaura.core.paths import device_lock_path, webui_pid_path
+from maaura.runtime import updater
+from maaura.runtime.recovery import TaskCancelledError
 from maaura.scheduler import SchedulerRunner
 from maaura.tasks._base import RiskLevel, ScheduleDecision, TaskResult, TaskStatus
 from maaura.webui import EventHub, WebApi, WebUIServer, format_sse
 from maaura.webui.launcher import claim_pid
+
 
 class DummyPlugin:
     id, label, help_text, verified, risk_level = 'dummy', '测试', '说明', True, RiskLevel.READ_ONLY
@@ -114,9 +116,9 @@ class Contract(unittest.TestCase):
         self.assertEqual(saved['webhook_url_masked'], 'https://example.invalid/…cdef')
         self.assertTrue(saved['has_webhook_secret'])
         self.assertFalse({'webhook_url', 'webhook_secret'} & saved.keys())
-        for patch in ({'webhook_type': 'other'}, {'webhook_url': 'file:///bad'}, {'oops': key},
-                      {'events': {'redline': 1}}, {'webhook_secret': 1}):
-            error = self.request(path, patch, 400)
+        for bad in ({'webhook_type': 'other'}, {'webhook_url': 'file:///bad'}, {'oops': key},
+                    {'events': {'redline': 1}}, {'webhook_secret': 1}):
+            error = self.request(path, bad, 400)
             self.assertNotIn(key, str(error))
         self.request(path + '/test', {'bad': True}, 400)
         result = self.request(path + '/test', {})
@@ -519,7 +521,8 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.request('/api/logs'), [start, entry, end])
         for i in range(201):
             self.api.hub.publish('log', dict(entry, message=str(i)))
-        self.assertEqual([l['message'] for l in self.request('/api/logs')], list(map(str, range(1, 201))))
+        logs = self.request('/api/logs')
+        self.assertEqual([entry['message'] for entry in logs], list(map(str, range(1, 201))))
         with urlopen(self.server.url + '/api/events', timeout=3) as stream:
             self.event(stream, 'snapshot')
             self.assertEqual(self.event(stream, 'log')['message'], '1')
@@ -542,7 +545,8 @@ class Contract(unittest.TestCase):
     def test_events(self):
         hub = EventHub(1)
         clients = [hub.subscribe(), hub.subscribe()]
-        for i in range(2): hub.publish('test', i)
+        for i in range(2):
+            hub.publish('test', i)
         self.assertEqual([q.get_nowait() for q in clients], [format_sse('test', 1)] * 2)
         with urlopen(self.server.url + '/api/events', timeout=3) as stream:
             self.assertEqual(stream.headers['Content-Type'], 'text/event-stream')
