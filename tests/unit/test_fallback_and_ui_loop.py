@@ -58,6 +58,11 @@ class FallbackTests(unittest.TestCase):
     def loop(self, **kwargs):
         return self.nav.ui_loop([DONE], runtime_root=self.root, poll_ms=500, **kwargs)
 
+    def changed_frame(self):
+        changed = self.frame.copy()
+        changed[1111, 357, 2] += 1
+        return changed
+
     def test_transition(self):
         for frame in (self.frame.transpose(1, 0, 2), self.frame[:, :, 0], np.zeros_like(self.frame)):
             decision = classify_unknown_screen(frame, engine=self.engine, runtime_root=self.root)
@@ -151,6 +156,7 @@ class FallbackTests(unittest.TestCase):
                     self.assertEqual((decision.category, decision.action, decision.target_pos, decision.allow_danger_band),
                                      (Category.UNKNOWN_UNSAFE, 'unknown_stop', None, False))
                     self.assertEqual(self.probe(allow_danger_band=True).action, 'unknown')
+                    self.engine.capture.side_effect = [self.frame, self.changed_frame()]
                     self.engine.match.side_effect = [None, None, hit(DONE)]
                     result = self.loop(fallback_after_frames=1, fallback_after_s=0)
                     self.engine.match.side_effect = None
@@ -185,6 +191,7 @@ class FallbackTests(unittest.TestCase):
         self.engine.tap.assert_not_called()
 
     def test_loop_waits_out_unsafe_page(self):
+        self.engine.capture.side_effect = [self.frame, self.changed_frame()]
         self.engine.match.side_effect = [None, None, hit(DONE)]
         self.ocr.return_value = [item('刪除'), item('OK')]
         self.assertEqual(self.loop(fallback_after_frames=1, fallback_after_s=0).status, 'matched')
@@ -319,6 +326,25 @@ class FallbackTests(unittest.TestCase):
         ignored.assert_not_called()
         self.ocr.assert_not_called()
 
+    def test_identical_misses_then_single_pixel_redline(self):
+        changed = self.changed_frame()
+        self.engine.capture.side_effect = [*(self.frame.copy() for _ in range(5)), changed]
+        self.engine.match.side_effect = [None, hit(RED)]
+        with self.assertRaises(RedlineViolationError):
+            self.loop(use_common_safe_popups=False)
+        self.assertEqual(self.engine.capture.call_count, 6)
+        self.assertEqual(self.engine.match.call_count, 2)
+        self.engine.match.assert_called_with(changed, (DONE,), redline_specs=(RED,))
+        self.ocr.assert_not_called()
+        self.engine.tap.assert_not_called()
+
+    def test_landscape_clears_miss(self):
+        self.engine.capture.side_effect = [self.frame, self.frame.transpose(1, 0, 2), self.frame]
+        self.engine.match.side_effect = [None, hit(DONE)]
+        self.assertEqual(self.loop().status, 'matched')
+        self.assertEqual(self.engine.capture.call_count, 3)
+        self.assertIs(self.engine.match.call_args.args[0], self.frame)
+
     def test_gentle_before_fallback(self):
         events = []
         self.engine.match.side_effect = lambda *a, **kw: hit(DONE) if self.engine.tap.called else None
@@ -326,6 +352,9 @@ class FallbackTests(unittest.TestCase):
         result = self.loop(gentle_recover=lambda f: events.append(('gentle', self.clock)) or True,
                            fallback_after_frames=3, fallback_after_s=1.5)
         self.assertEqual(events, [('gentle', 1.5), ('ocr', 3.5)])
+        scans = [c for c in self.engine.match.call_args_list if DONE in c.args[1]]
+        self.assertEqual(len(scans), 3)
+        self.assertEqual(self.engine.capture.call_count, 9)
         self.assertEqual((result.status, result.fallback_hits), ('matched', 1))
         self.engine.tap.assert_called_once_with(250, 720, asserted_screen='fallback.关闭', allow_danger_band=False)
 

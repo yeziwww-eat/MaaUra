@@ -77,9 +77,23 @@ class NavigatorTests(unittest.TestCase):
         self.engine.match.assert_called_once_with(self.frame, (TARGET,), redline_specs=COMMON_REDLINE_SPECS)
 
     def test_loading(self):
+        changed = self.frame.copy()
+        changed[1, 1, 0] = 1
+        self.engine.capture.side_effect = [self.frame, self.frame, changed]
         self.engine.match.side_effect = [hit(LOADING), None, hit(TARGET)]
         self.assertEqual(self.nav.wait_for_screen([TARGET]).attempts, 3)
         self.assertEqual(self.sleeps, [0.4, 0.15])
+
+    def test_identical_misses_then_single_pixel_target(self):
+        changed = self.frame.copy()
+        changed[7, 7, 2] = 1
+        self.engine.capture.side_effect = [*(self.frame.copy() for _ in range(5)), changed]
+        self.engine.match.side_effect = [None, hit(TARGET)]
+        result = self.nav.wait_for_screen([TARGET])
+        self.assertEqual(result.attempts, 6)
+        self.assertIs(result.frame, changed)
+        self.assertEqual(self.engine.match.call_count, 2)
+        self.engine.match.assert_called_with(changed, (TARGET, LOADING), redline_specs=(RED,))
 
     def test_redline_first(self):
         for spec, flagged in ((RED, False), (TARGET, True)):

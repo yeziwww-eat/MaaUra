@@ -25,12 +25,16 @@ class FrameRingBuffer:
         self._items: deque[BufferedFrame] = deque(maxlen=capacity)
         self._index = 0
 
-    def push(self, frame: np.ndarray, *, tag: str = '') -> BufferedFrame:
+    def push(self, frame: np.ndarray, *, tag: str = '', copy: bool = True) -> BufferedFrame:
+        """只读帧或 copy=False 时共享内存，调用方须保证底层数据不再变化。"""
         if not isinstance(frame, np.ndarray):
             raise ValueError(f'frame 类型为 {type(frame).__name__}，应为 ndarray')
         if frame.ndim != 3 or not frame.size or frame.shape[2] < 3:
             raise ValueError(f'frame.shape={frame.shape}，应为非空 H×W×C，C >= 3')
-        item = BufferedFrame(self._index, format_iso(now_local()), tag, frame.copy())
+        if copy and frame.flags.writeable:
+            frame = frame.copy()
+            frame.flags.writeable = False
+        item = BufferedFrame(self._index, format_iso(now_local()), tag, frame)
         self._items.append(item)
         self._index += 1
         return item

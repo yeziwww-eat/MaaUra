@@ -27,6 +27,7 @@ class LegendRaceTests(unittest.TestCase):
                                              return_value=SelectionOutcome(SelectorStatus.SELECTED, None)))
         self.watch = np.full((1280, 720, 3), 50, np.uint8)
         self.navigation = np.full_like(self.watch, 120)
+        self._nav_frame = self.navigation
         self.engine.match.side_effect = self.match
         self.engine.ocr_roi_text.return_value = '剩餘 1/1'
         self.engine.ocr_roi.side_effect = [
@@ -37,9 +38,9 @@ class LegendRaceTests(unittest.TestCase):
                                Navigator(self.engine, sleep_fn=lambda _: None), None)
 
     def match(self, frame, candidates, *, redline_specs):
-        if isinstance(frame, np.ndarray) and frame is not self.navigation and frame is not self.watch:
+        if isinstance(frame, np.ndarray) and frame is not self._nav_frame and frame is not self.watch:
             return self.matcher.match_candidates(frame, candidates, redline_specs=redline_specs)
-        if frame is self.navigation:
+        if frame is self._nav_frame:
             frame = self.current
         self.assertEqual(redline_specs, COMMON_REDLINE_SPECS)
         if candidates[0] in (s.HUB_FINISHED, s.SUMMARY_BUTTONS, s.VICTORY, s.TROPHY, s.PAID_LINEUP,
@@ -68,13 +69,18 @@ class LegendRaceTests(unittest.TestCase):
 
     def play(self, *pages, **settings):
         self.ctx.settings.update(settings)
-        queue = iter(pages)
+        queue = enumerate(pages)
         def capture(*, tag):
-            self.current = next(queue)
+            step, self.current = next(queue)
             if isinstance(self.current, str) and self.current == 'watch':
                 return self.watch
             if tag == 'ui_loop' and not isinstance(self.current, np.ndarray):
-                return self.navigation
+                # 续赛复核须保留原帧身份，切到其他页面时则需要可见的像素变化。
+                self._nav_frame = self.navigation
+                if self.current != 'resume':
+                    self._nav_frame = self.navigation.copy()
+                    self._nav_frame[0, 0, 0] = step % 120
+                return self._nav_frame
             return self.current
         self.engine.capture.side_effect = capture
         with patch('maaura.tasks.legend_race.runner.now_local', return_value=datetime(2026, 12, 26, 12)):

@@ -39,7 +39,13 @@ class ResilienceTests(unittest.TestCase):
             self.now += step
             self.page = next(queue)
             engine.perf.captures += 1
-            return self.page if isinstance(self.page, np.ndarray) else self.frame
+            if isinstance(self.page, np.ndarray):
+                return self.page
+            if self.page is None:
+                return self.frame
+            frame = self.frame.copy()
+            frame[0, 0, 0] = engine.perf.captures % 250
+            return frame
 
         def fullscreen(frame, *, reason):
             engine.perf.count_ocr(True)

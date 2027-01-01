@@ -16,6 +16,19 @@ from maaura.vision.redline import (
 
 
 class BufferTests(unittest.TestCase):
+    def test_snapshot_ownership(self):
+        ring = FrameRingBuffer()
+        frame = np.zeros((2, 2, 3), dtype=np.uint8)
+        saved = ring.push(frame).frame
+        self.assertFalse(np.shares_memory(saved, frame))
+        self.assertFalse(saved.flags.writeable)
+        frame.fill(42)
+        self.assertFalse(saved.any())
+        self.assertIs(ring.push(frame, copy=False).frame, frame)
+        self.assertTrue(frame.flags.writeable)
+        frame.flags.writeable = False
+        self.assertTrue(np.shares_memory(ring.push(frame).frame, frame))
+
     def test_validation(self):
         for capacity in (True, 0, -1, 1.5):
             with self.assertRaisesRegex(ValueError, 'capacity'):

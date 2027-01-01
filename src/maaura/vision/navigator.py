@@ -22,6 +22,17 @@ Root = str | Path | None
 Handler = Callable[[MatchResult, np.ndarray], tuple[int, int] | bool | None]
 
 
+def _frames_identical(a: np.ndarray | None, b: np.ndarray | None) -> bool:
+    if not isinstance(a, np.ndarray) or not isinstance(b, np.ndarray):
+        return False
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return False
+    if a is b:
+        return True
+    # 抽样只能否决，采样点外的单像素变化也必须重扫红线。
+    return np.array_equal(a[::16, ::16], b[::16, ::16]) and np.array_equal(a, b)
+
+
 @dataclass(frozen=True, slots=True)
 class ProbeOutcome:
     action: Literal['dismissed', 'wait', 'service_notice', 'unknown']
@@ -51,6 +62,7 @@ class _LoopState:
     cancel: Any
     root: Root
     frame: np.ndarray | None = None
+    last_miss_frame: np.ndarray | None = None
     screen: str = ''
     retry_at: float = 0
     unknown_frames: int = 0
@@ -134,12 +146,16 @@ class Navigator:
         started = self._now()
         deadline = started + timeout_s
         attempts = 0
+        last_miss_frame: np.ndarray | None = None
         if min_delay_ms:
             self._sleep(min(min_delay_ms / 1000, timeout_s))
         while self._now() < deadline:
             attempts += 1
             frame = self.engine.capture(tag='wait')
-            match = self.engine.match(frame, candidates, redline_specs=redline_specs)
+            match = None
+            if not _frames_identical(last_miss_frame, frame):
+                match = self.engine.match(frame, candidates, redline_specs=redline_specs)
+                last_miss_frame = frame if match is None else None
             interval = poll_ms
             if match is not None:
                 sid = match.screen_id
@@ -382,15 +398,20 @@ class Navigator:
             if state.cancelled():
                 return finish('stopped', reason='取消请求')
             frame = state.frame = self.engine.capture(tag='ui_loop')
+            previous_miss, state.last_miss_frame = state.last_miss_frame, None
             delay = poll_ms / 1000
             if frame.ndim != 3 or frame.shape[0] < frame.shape[1]:
                 state.unknown_frames = 0
-            elif (hit := self.engine.match(frame, candidates, redline_specs=redlines)) is not None:
+            elif not _frames_identical(previous_miss, frame) and (
+                    hit := self.engine.match(frame, candidates, redline_specs=redlines)) is not None:
                 if self._known(state, hit, targets, popups, callbacks, redlines):
                     return finish('matched', hit)
             else:
+                steps_before = state.steps
                 decision = self._unknown(state, gentle_recover, max_gentle_attempts, fallback_after_frames,
                                          fallback_after_s, expected_semantics, extra_fallback_templates, redlines)
+                if state.steps == steps_before:
+                    state.last_miss_frame = frame
                 if decision and decision.action == 'service_notice':
                     return finish('service_notice', reason=decision.reason, service_kind=decision.service_kind)
                 if decision and decision.action == 'wait':
