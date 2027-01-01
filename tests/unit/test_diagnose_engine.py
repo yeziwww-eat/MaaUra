@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -79,6 +80,23 @@ class DiagnoseTests(unittest.TestCase):
                                   click_interval_s=.5, poll_ms=500, runtime_root=self.root)
         self.assertEqual((result.status, result.elapsed_s, result.steps), ('timeout', 22, 44))
         self.engine.fullscreen_ocr_fallback.assert_not_called()
+
+    def test_probe_scrubs_injected_trace_and_ocr(self):
+        secret = 'https://example.invalid/hook/private token=private ' + chr(88) + ':/Users/private/home'
+        self.nav.trace_task_id = 'demo'
+        self.nav.trace_logger = Mock()
+        self.nav.trace_logger.recent_lines.side_effect = lambda limit: [f'{n} {secret}' for n in range(30)][-limit:]
+        result = self.nav.probe_unknown(self.frame, asserted_prefix='alias', runtime_root=self.root,
+                                        items=[*self.rows, OcrItem(secret, .95, (5, 10, 200, 40))])
+        self.assertEqual(result.action, 'dismissed')
+        self.assertTrue(result.sample_path.is_file())
+        raw = result.sample_path.with_suffix('.json').read_text(encoding='utf-8')
+        self.assertNotRegex(raw, r'private|example\.invalid|[A-Za-z]:[/\\]')
+        data = json.loads(raw)
+        self.assertEqual((data['task_id'], data['trigger_reason']), ('demo', 'probe_unknown'))
+        self.assertEqual(data['decision']['action'], 'tap_dismiss')
+        self.assertEqual([int(line.split()[0]) for line in data['recent_trace']], list(range(10, 30)))
+        self.nav.trace_logger.recent_lines.assert_called_once_with(limit=20)
 
     def test_ocr_chain_extends_to_success(self):
         self.engine.match.side_effect = lambda f, specs, **kw: (

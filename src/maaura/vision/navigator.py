@@ -12,7 +12,9 @@ from maaura.tasks._base import PerfMetrics, ScreenSpec
 from maaura.vision.common_screens import COMMON_GACHA, COMMON_REDLINE_SPECS
 from maaura.vision.guards import LoadingGuard, ResourceGuard
 from maaura.vision.diagnose import DiagnoseOutcome, PopupDiagnoser
-from maaura.vision.fallback import FallbackDecision, classify_unknown_screen, normalize_fallback_text
+from maaura.vision.fallback import (
+    FallbackDecision, classify_unknown_screen, normalize_fallback_text, save_fallback_evidence,
+)
 from maaura.vision.matcher import MatchResult, is_black_frame
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import (
@@ -344,11 +346,19 @@ class Navigator:
             return None
         if gentle and state.gentle_attempts < max_attempts and not is_black_frame(state.frame):
             state.gentle_attempts += 1
+            # 回调返回 False 只是无动作探针，不能将每次探测误记成一次回退。
             if gentle(state.frame):
+                if state.root is not None and not state.cancelled():
+                    save_fallback_evidence(state.frame, category_or_tag='gentle_recover', runtime_root=state.root,
+                                           task_id=self.trace_task_id, trigger_reason='ui_loop_gentle_recover',
+                                           decision={'action': 'gentle_recover', 'attempt': state.gentle_attempts},
+                                           trace_logger=self.trace_logger)
                 state.steps += 1
                 self.record_step()
             return None
         decision = classify_unknown_screen(state.frame, engine=self.engine, expected_semantics=semantics,
+                                           task_id=self.trace_task_id, trigger_reason='ui_loop_unknown',
+                                           trace_logger=self.trace_logger,
                                            extra_templates=extras, redline_specs=redlines, runtime_root=state.root)
         if decision.action not in ('wait', 'unknown_stop'):
             self._trace('ocr_fallback', decision.action)
@@ -396,6 +406,7 @@ class Navigator:
         decision = self.diagnoser.diagnose_unknown(
             frame, engine=self.engine, items=items, expected_semantics=expected_semantics,
             cancel_event=cancel_event, refresh=False,
+            task_id=self.trace_task_id, trigger_reason='probe_unknown', trace_logger=self.trace_logger,
             extra_templates=extra_templates, redline_specs=redline_specs, runtime_root=runtime_root,
             save_sample=save_sample, on_items=inspect_items if extra_guard or forbid_words or forbid_cancel_with_confirm else None,
         )

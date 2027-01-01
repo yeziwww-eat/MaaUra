@@ -1,7 +1,9 @@
 import logging
+import os
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from time import time_ns
@@ -10,6 +12,7 @@ from typing import Any, Literal
 import numpy as np
 from PIL import Image
 
+from maaura.core.atomic_io import write_json_atomic
 from maaura.core.paths import runtime_paths
 from maaura.core.text_norm import normalize_for_match
 from maaura.tasks._base import ScreenSpec
@@ -76,27 +79,66 @@ def _unsafe_word(text: str, *, semantics: bool = False) -> str:
     return ''
 
 
-def _sample(frame, category, root) -> Path | None:
+def _scrub(text: str) -> str:
+    from maaura.runtime.diag_bundle import sanitize_text
+
+    text = re.sub(r'[a-zA-Z]:[\\/]+[^"\r\n|]*', '<PATH>', sanitize_text(text))
+    text = re.sub(r'(?i)[\\/](?:home|users)[\\/][^\\/\r\n|]+', '/<USER>', text)
+    username = os.environ.get('USERNAME') or os.environ.get('USER')
+    if username:
+        text = re.sub(rf'(?<!\w){re.escape(username)}(?!\w)', '<USER>', text, flags=re.I)
+    return text
+
+
+def save_fallback_evidence(frame, *, category_or_tag, runtime_root, task_id=None, trigger_reason='',
+                           decision=None, ocr_items=(), trace_logger=None, trace_limit=20) -> Path | None:
+    if not isinstance(frame, np.ndarray) or frame.dtype != np.uint8:
+        return None
+    if frame.shape != (1280, 720, 3) or is_black_frame(frame):
+        return None
+    tag = re.sub(r'[^a-zA-Z0-9_-]', '_', _scrub(str(category_or_tag)))[:64]
+    fields = dict(category=tag, action='', reason='', target_pos=None, allow_danger_band=False,
+                  service_kind=None, matched_label='')
+    if isinstance(decision, FallbackDecision):
+        fields = {key: getattr(decision, key) for key in fields}
+    elif decision is not None:
+        fields.update(decision)
     try:
-        folder = runtime_paths(root).tmp / 'fallback_hits'
+        if trace_logger is None:
+            from maaura.runtime.trace_log import TraceLogger
+            trace_logger = TraceLogger(runtime_root=runtime_root)
+        lines = trace_logger.recent_lines(limit=trace_limit)
+        data = {
+            'timestamp': datetime.now().astimezone().isoformat(),
+            'task_id': _scrub(task_id or 'unknown'), 'trigger_reason': _scrub(trigger_reason),
+            'decision': {k: _scrub(v) if isinstance(v, str) else v for k, v in fields.items()},
+            'ocr_summary': [{'text': _scrub(i.text), 'score': round(float(i.score), 4),
+                             'box': list(map(int, i.box))} for i in ocr_items[:40]],
+            'recent_trace': [_scrub(line) for line in lines[-trace_limit:]] if trace_limit else [],
+        }
+        folder = runtime_paths(runtime_root).tmp / 'fallback_hits'
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f'{time_ns()}_{category.value}.png'
-        Image.fromarray(frame[:, :, 2::-1]).save(path)
+        path = folder / f'{time_ns()}_{tag}.png'
+        try:
+            Image.fromarray(frame[:, :, ::-1]).save(path)
+            write_json_atomic(path.with_suffix('.json'), data)
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise
         return path
     except OSError as exc:
-        logging.getLogger(__name__).warning('兜底样本写入失败：%s', exc)
+        logging.warning('兜底样本写入失败：%s', _scrub(str(exc)))
         return None
 
 
-def _tap(frame, label, box, root, save, *, target=False, exact=False) -> FallbackDecision:
+def _tap(frame, label, box, *, target=False, exact=False) -> FallbackDecision:
     x, y, w, h = box
     pos = x + w // 2, y + h // 2
     if not (0 <= x < x+w <= frame.shape[1] and 0 <= y < y+h <= frame.shape[0]) or pos[1] >= 1225:
         return _UNKNOWN
     category = FallbackCategory.RESKINNED_TARGET if target else FallbackCategory.SAFE_POPUP
     return FallbackDecision(category, 'tap_target' if target else 'tap_dismiss', f'安全按钮：{label}', pos,
-                            exact and DANGER_Y_MIN <= pos[1] <= DANGER_Y_MAX, matched_label=label,
-                            sample_path=_sample(frame, category, root) if save else None)
+                            exact and DANGER_Y_MIN <= pos[1] <= DANGER_Y_MAX, matched_label=label)
 
 
 def _button_geometry(frame, item: OcrItem) -> bool:
@@ -111,7 +153,7 @@ def _button(frame, item: OcrItem, *, target: bool) -> bool:
             and cy < DANGER_Y_MIN and (target or cy >= 400))
 
 
-def _reward_button(frame, pairs, text, root, save):
+def _reward_button(frame, pairs, text):
     if frame.shape != (1280, 720, 3) or not any(word in text for word in SAFE_REWARD_CONTEXT_WORDS):
         return None
     if any(word in text for word in _REWARD_VETO):
@@ -130,11 +172,11 @@ def _reward_button(frame, pairs, text, root, save):
     green = (g > 145) & (g-r > 30) & (g-b > 30)
     white = (r > 210) & (g > 210) & (b > 210)
     if green.mean() > .25 or white.mean() > .35:
-        return _tap(frame, label, row.box, root, save, exact=True)
+        return _tap(frame, label, row.box, exact=True)
     return None
 
 
-def _choose(frame, pairs, semantics, root, save) -> FallbackDecision:
+def _choose(frame, pairs, semantics) -> FallbackDecision:
     expected = {normalize_fallback_text(s) for s in semantics} - {''}
     labels = {s for s, _ in pairs}
     # 即使取消置信度过低也不降级去点旁边的确定。
@@ -146,7 +188,7 @@ def _choose(frame, pairs, semantics, root, save) -> FallbackDecision:
             return _UNKNOWN
         label, item = hits[0]
         if _button(frame, item, target=label not in _EXIT + _ADVANCE):
-            return _tap(frame, label, item.box, root, save, target=True)
+            return _tap(frame, label, item.box, target=True)
         return _UNKNOWN
     else:
         choices = _EXIT + _ADVANCE
@@ -154,7 +196,7 @@ def _choose(frame, pairs, semantics, root, save) -> FallbackDecision:
         hits = [i for s, i in pairs if s == label]
         if hits:
             if len(hits) == 1 and _button(frame, hits[0], target=False):
-                return _tap(frame, label, hits[0].box, root, save)
+                return _tap(frame, label, hits[0].box)
             return _UNKNOWN
     return _UNKNOWN
 
@@ -164,7 +206,9 @@ def classify_unknown_screen(frame: np.ndarray, *, engine: Any, expected_semantic
                             redline_specs: Sequence[ScreenSpec] = COMMON_REDLINE_SPECS,
                             runtime_root: str | Path | None = None, save_sample: bool = True,
                             items: Sequence[OcrItem] | None = None,
-                            on_items: Callable[[Sequence[OcrItem]], None] | None = None) -> FallbackDecision:
+                            on_items: Callable[[Sequence[OcrItem]], None] | None = None,
+                            task_id: str | None = None, trigger_reason: str = 'fallback_classify',
+                            trace_logger: Any = None) -> FallbackDecision:
     if frame.ndim != 3 or frame.shape[0] < frame.shape[1] or not frame.size or is_black_frame(frame):
         return FallbackDecision(FallbackCategory.LOADING_OR_TRANSITION, 'wait', '非竖屏或黑屏')
     hit = engine.match(frame, extra_templates, redline_specs=redline_specs)
@@ -179,6 +223,16 @@ def classify_unknown_screen(frame: np.ndarray, *, engine: Any, expected_semantic
         on_items(items)
     if items is None:
         items = ()
+    decision = _decide(frame, items, hit, expected_semantics, extra_templates)
+    if save_sample and decision.action in ('tap_dismiss', 'tap_target', 'unknown_stop'):
+        path = save_fallback_evidence(frame, category_or_tag=decision.category, runtime_root=runtime_root,
+                                      task_id=task_id, trigger_reason=trigger_reason, decision=decision,
+                                      ocr_items=items, trace_logger=trace_logger)
+        return replace(decision, sample_path=path)
+    return decision
+
+
+def _decide(frame, items, hit, expected_semantics, extra_templates) -> FallbackDecision:
     pairs = [(normalize_fallback_text(i.text), i) for i in items]
     # 只排除底栏独立页签，不放过正文里的抽卡提示。
     body = [(s, i) for s, i in pairs if not (s == '转蛋' and i.box[1] + i.box[3] // 2 >= 1225)]
@@ -200,7 +254,7 @@ def classify_unknown_screen(frame: np.ndarray, *, engine: Any, expected_semantic
         return _UNKNOWN
     if hit is not None:
         if any(s.screen_id == hit.screen_id for s in extra_templates):
-            return _tap(frame, hit.screen_id, hit.matched_roi, runtime_root, save_sample, exact=True)
+            return _tap(frame, hit.screen_id, hit.matched_roi, exact=True)
         return _UNKNOWN
     button = next((s for s in ('确定', '确认', 'ok', '返回标题', '下载') if s in labels), '')
     kind = classify_service_notice(text, text, button)
@@ -212,5 +266,5 @@ def classify_unknown_screen(frame: np.ndarray, *, engine: Any, expected_semantic
         return FallbackDecision(FallbackCategory.SERVICE_NOTICE, 'service_notice', kind, service_kind=kind)
     if not text or (any(s in text for s in _LOADING) and not labels.intersection(_EXIT + _ADVANCE)):
         return FallbackDecision(FallbackCategory.LOADING_OR_TRANSITION, 'wait', '加载或过渡')
-    return (_reward_button(frame, pairs, text, runtime_root, save_sample)
-            or _choose(frame, pairs, expected_semantics, runtime_root, save_sample))
+    return (_reward_button(frame, pairs, text)
+            or _choose(frame, pairs, expected_semantics))

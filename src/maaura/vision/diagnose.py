@@ -88,7 +88,8 @@ class PopupDiagnoser:
                                rounds_scanned=rounds_scanned)
 
     def diagnose_unknown(self, frame: np.ndarray, *, engine, redline_specs=COMMON_REDLINE_SPECS,
-                         cancel_event=None, items=None, refresh=True, **fallback_options) -> DiagnoseOutcome:
+                         cancel_event=None, items=None, refresh=True, task_id=None,
+                         trigger_reason='fallback_classify', trace_logger=None, **fallback_options) -> DiagnoseOutcome:
         scanned = 0
         # 外部传入的 OCR 结果只对原帧有效，不得混用新帧或跳过业务守卫。
         if items is None:
@@ -106,7 +107,8 @@ class PopupDiagnoser:
                 if hit is not None:
                     return hit
         decision = classify_unknown_screen(frame, engine=engine, redline_specs=redline_specs,
-                                           items=items, **fallback_options)
+                                           items=items, task_id=task_id, trigger_reason=trigger_reason,
+                                           trace_logger=trace_logger, **fallback_options)
         return DiagnoseOutcome(
             'ocr_fallback', decision.action, decision.reason,
             target_pos=decision.target_pos,

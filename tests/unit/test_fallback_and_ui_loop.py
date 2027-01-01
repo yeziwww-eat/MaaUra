@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,7 @@ from unittest.mock import Mock
 import numpy as np
 from PIL import Image
 
+from maaura.runtime.trace_log import TraceLogger
 from maaura.tasks._base import ScreenSpec
 from maaura.vision import FrameRingBuffer, MatchResult, Navigator, OcrItem, RedlineViolationError
 from maaura.vision.fallback import FallbackCategory as Category, classify_unknown_screen
@@ -71,6 +73,7 @@ class FallbackTests(unittest.TestCase):
         self.ocr.assert_not_called()
         for text in ('', 'Now Loading', 'CONNECTING', '遊戲啟動中', '資料下載中'):
             self.assertEqual(self.classify(item(text)).action, 'wait')
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_redline_templates_and_extra(self):
         for match in (hit(RED), hit(POP, True)):
@@ -93,7 +96,8 @@ class FallbackTests(unittest.TestCase):
                 self.assertEqual((result.category, result.action, result.target_pos),
                                  (Category.REDLINE_SPEND, 'abort_redline', None))
                 self.assertTrue(result.redline_verdict.blocked)
-                self.assertEqual(self.classify(item('OK'), expected_semantics=[word, 'OK']).action, 'unknown_stop')
+                self.assertEqual(self.classify(item('OK'), expected_semantics=[word, 'OK'],
+                                               save_sample=False).action, 'unknown_stop')
         self.engine.tap.assert_not_called()
         self.assertFalse(list(self.root.rglob('*.png')))
 
@@ -103,12 +107,14 @@ class FallbackTests(unittest.TestCase):
                      '一起縮短時間', '轉蛋', '彩虹結晶', '獲得寶石後需要', '再次參賽', '使用TP',
                      '使用RP', '使用票券', '使用金幣', '培育結束'):
             with self.subTest(word=word):
-                result = self.classify(item(word, .4), item('取消'), item('OK'), expected_semantics=['OK'])
+                result = self.classify(item(word, .4), item('取消'), item('OK'), expected_semantics=['OK'],
+                                       save_sample=False)
                 self.assertEqual((result.category, result.action, result.target_pos),
                                  (Category.UNKNOWN_UNSAFE, 'unknown_stop', None))
                 self.assertIsNone(result.redline_verdict)
                 self.assertTrue(result.reason.startswith('不可兜底页面：'))
-                self.assertEqual(self.classify(item('OK'), expected_semantics=[word, 'OK']).action, 'unknown_stop')
+                self.assertEqual(self.classify(item('OK'), expected_semantics=[word, 'OK'],
+                                               save_sample=False).action, 'unknown_stop')
         self.engine.tap.assert_not_called()
         self.assertFalse(list(self.root.rglob('*.png')))
 
@@ -120,6 +126,13 @@ class FallbackTests(unittest.TestCase):
                 result = self.classify(item(text), item('OK'))
                 self.assertEqual((result.category, result.action, result.service_kind),
                                  (Category.SERVICE_NOTICE, 'service_notice', 'common.' + kind))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_evidence_io_failure_keeps_decision(self):
+        (self.root / 'tmp').touch()
+        with self.assertLogs(level='WARNING'):
+            result = self.classify(item('刪除'))
+        self.assertEqual((result.action, result.sample_path), ('unknown_stop', None))
 
     def test_samples_and_cancel_priority(self):
         popup = self.classify(item('獲得 寶石×50'), item('轉蛋', y=1230), item('OK'), item('取消', y=800))
@@ -128,10 +141,32 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual((target.category, target.action, target.target_pos),
                          (Category.RESKINNED_TARGET, 'tap_target', (250, 720)))
         for decision in (popup, target):
+            data = json.loads(decision.sample_path.with_suffix('.json').read_text(encoding='utf-8'))
+            self.assertEqual(data['decision']['action'], decision.action)
+            self.assertEqual(data['decision']['target_pos'], list(decision.target_pos))
             self.assertEqual(decision.sample_path.parent, self.root / 'tmp' / 'fallback_hits')
             with Image.open(decision.sample_path) as image:
                 self.assertEqual(image.format, 'PNG')
                 image.verify()
+
+    def test_unknown_trace_and_opt_out(self):
+        for label in ('未知', '關閉', '刪除'):
+            self.assertIsNone(self.classify(item(label), save_sample=False).sample_path)
+        self.assertEqual(list(self.root.iterdir()), [])
+        logger = TraceLogger(runtime_root=self.root)
+        for n in range(30):
+            logger.record(task_id='test', module='nav', action=f'step{n}', outcome='ok', detail='token=private')
+        result = self.classify(*[item('未知', .91234)] * 41, task_id='demo')
+        self.assertEqual(result.action, 'unknown_stop')
+        self.assertTrue(result.sample_path.is_file())
+        data = json.loads(result.sample_path.with_suffix('.json').read_text(encoding='utf-8'))
+        self.assertEqual((data['task_id'], data['trigger_reason']), ('demo', 'fallback_classify'))
+        self.assertEqual(data['decision']['category'], 'unknown_unsafe')
+        self.assertEqual(data['ocr_summary'], [dict(text='未知', score=.9123, box=[200, 700, 100, 40])] * 40)
+        self.assertEqual(data['recent_trace'], logger.recent_lines(limit=20))
+        self.assertEqual(len(data['recent_trace']), 20)
+        self.assertIn('step10', data['recent_trace'][0])
+        self.assertNotIn('private', str(data))
 
     def test_uncertain_buttons(self):
         for items in ([item('未知')], [item('OK', .87)], [item('取消', .5), item('OK')],
@@ -201,6 +236,10 @@ class FallbackTests(unittest.TestCase):
         self.ocr.assert_called_once()
         self.engine.tap.assert_not_called()
         self.engine.dump_failure_frames.assert_not_called()
+        path, = (self.root / 'tmp/fallback_hits').glob('*.json')
+        self.assertTrue(path.with_suffix('.png').is_file())
+        data = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual((data['trigger_reason'], data['decision']['action']), ('ui_loop_unknown', 'unknown_stop'))
 
     def probe(self, **kwargs):
         return self.nav.probe_unknown(self.frame, asserted_prefix='test', runtime_root=self.root, **kwargs)
@@ -368,11 +407,23 @@ class FallbackTests(unittest.TestCase):
 
     def test_gentle_before_fallback(self):
         events = []
+        self.nav.trace_logger = Mock()
+        self.nav.trace_logger.recent_lines.side_effect = lambda limit: list(map(str, range(30)))[-limit:]
         self.engine.match.side_effect = lambda *a, **kw: hit(DONE) if self.engine.tap.called else None
         self.ocr.side_effect = lambda *a, **kw: events.append(('ocr', self.clock)) or [item('關閉')]
         result = self.loop(gentle_recover=lambda f: events.append(('gentle', self.clock)) or True,
                            fallback_after_frames=3, fallback_after_s=1.5)
         self.assertEqual(events, [('gentle', 1.5), ('ocr', 3.5)])
+        files = sorted((self.root / 'tmp/fallback_hits').glob('*.json'))
+        self.assertEqual(len(files), 2)
+        for path, trigger in zip(files, ('ui_loop_gentle_recover', 'ui_loop_unknown')):
+            self.assertTrue(path.with_suffix('.png').is_file())
+            data = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual((data['task_id'], data['trigger_reason']), ('navigator', trigger))
+            self.assertEqual(data['recent_trace'], list(map(str, range(10, 30))))
+            if trigger == 'ui_loop_gentle_recover':
+                self.assertEqual(data['decision']['attempt'], 1)
+                self.assertEqual(data['ocr_summary'], [])
         scans = [c for c in self.engine.match.call_args_list if DONE in c.args[1]]
         self.assertEqual(len(scans), 3)
         self.assertEqual(self.engine.capture.call_count, 9)

@@ -225,6 +225,9 @@ class MutationArmor(unittest.TestCase):
         decision = m.classify_unknown_screen(frame, engine=SimpleNamespace(match=lambda *a, **kw: hit),
                                              extra_templates=(spec,), save_sample=False)
         self.assertEqual((decision.target_pos, decision.allow_danger_band), ((40, 410), False))
+        opts = dict(category_or_tag='unknown', runtime_root=path.parent)
+        self.assertIsNone(m.save_fallback_evidence(frame[:-1], **opts))
+        self.assertIsNotNone(m.save_fallback_evidence(frame, **opts))
 
     def _reward(self, m):
         frame = np.full((1280, 720, 3), 100, np.uint8)
