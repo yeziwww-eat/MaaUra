@@ -8,7 +8,7 @@ from maaura.core.text_norm import normalize_for_match, normalize_text, parse_rem
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.nationwide_tour import NationwideTourPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.matcher import TemplateMatcher, match_color_points, to_gray_f32
+from maaura.vision.matcher import TemplateMatcher, match_color_points
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
 
@@ -215,6 +215,8 @@ class Tour:
         self.observe(target, detail, retry_roi=roi)
 
     def reward_action(self):
+        if self.spec == s.TOUR_RESULT_CONTINUE:
+            return '繼續', s.CLOSE
         if self.spec == s.TOUR_RESULT:
             return '全國巡演首頁', s.RETURN
         if self.spec in (s.TOUR_STORY, s.TOUR_STORY_TALL):
@@ -293,13 +295,9 @@ class Tour:
 
     def read_slots(self):
         done, empty, timers = [], [], []
-        # 目录由 ui_loop 同帧过红线，六个槽位锚点只需共享一次灰度转换。
-        gray = None
-        if self.spec == s.TOUR_HUB and hasattr(self.engine, 'matcher') and isinstance(self.engine.matcher, TemplateMatcher):
-            gray = to_gray_f32(self.frame)
         for i, (banner, blank, clock) in enumerate(s.SLOTS):
             if self.spec == s.TOUR_HUB:
-                complete, vacant = self.slot_hit(s.DONE[i], gray), self.slot_hit(s.EMPTY[i], gray)
+                complete, vacant = self.slot_hit(s.DONE[i]), self.slot_hit(s.EMPTY[i])
             else:
                 complete = self.read(banner).rstrip('!！') == '巡演完成'
                 vacant = self.read(blank) == '請選擇巡演'
@@ -335,9 +333,10 @@ class Tour:
             raise Stop('指定场地已派发', Status.WAITING, self.next_slot)
         return done, empty
 
-    def slot_hit(self, spec, gray=None):
-        if gray is not None:
-            return self.engine.matcher.match_screen(self.frame, spec, frame_gray=gray) is not None
+    def slot_hit(self, spec):
+        # 目录帧已由 ui_loop 过红线，槽位只需局部灰度。
+        if self.spec == s.TOUR_HUB and hasattr(self.engine, 'matcher') and isinstance(self.engine.matcher, TemplateMatcher):
+            return self.engine.matcher.match_screen(self.frame, spec) is not None
         hit = self.engine.match(self.frame, (spec,), redline_specs=COMMON_REDLINE_SPECS)
         if hit and hit.is_redline:
             raise Stop(hit.screen_id, Status.BLOCKED_REDLINE)

@@ -43,9 +43,13 @@ DAILY_CHALLENGE_HUB = ScreenSpec('home.daily_challenge_hub', (
     ScreenAnchor('home/daily_challenge_heading.png', (327, 769, 168, 27), offset=(6, 6), color_tolerance=30.),
     HOME_TAB_UNSELECTED_ANCHOR,
 ))
+TOUR_RESULT_CONTINUE = ScreenSpec('home.tour_result_continue', (
+    ScreenAnchor('home/tour_result_title.png', (180, 106, 362, 46), threshold=.90, offset=(6, 6), color_tolerance=28.),
+    ScreenAnchor('home/tour_result_continue.png', (250, 1152, 220, 50), threshold=.90, offset=(6, 6), color_tolerance=28.),
+))
 # 每日挑战也有绿色返回键，优先直达主页，避免多退一层。
 HOME_TAB_SCREENS = (STORY_TAB, ENHANCE_TAB, RACE_TAB, DAILY_CHALLENGE_HUB)
-SCREENS = (CLOSE, BACK, LOGIN_SKIP, CONTINUE, TRAIN, GACHA_LEAVE, *HOME_TAB_SCREENS, BACK_GREEN)
+SCREENS = (CLOSE, BACK, LOGIN_SKIP, CONTINUE, TRAIN, GACHA_LEAVE, *HOME_TAB_SCREENS, BACK_GREEN, TOUR_RESULT_CONTINUE)
 # 恢复框可能覆盖转蛋背景，优先停手；培育卡可能被气泡遮挡，不用于断言主页。
 REDLINES = tuple(sorted(COMMON_REDLINE_SPECS, key=lambda s: s == COMMON_GACHA))
 # 「繼續」不能单独证明登录奖励页，不作为通用点击目标。

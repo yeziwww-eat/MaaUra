@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
@@ -80,7 +81,8 @@ class TourTests(TestCase):
         for spec in s.TEMPLATES[1:]:
             for anchor in spec.anchors:
                 self.assertEqual(anchor.offset, (6, 6))
-                self.assertEqual(anchor.color_tolerance, 12. if spec in (s.BOND_ORDER, s.TEAM_RESET) else 38.)
+                tolerance = 12. if spec in (s.BOND_ORDER, s.TEAM_RESET) else 38.
+                self.assertEqual(anchor.color_tolerance, 28. if spec == s.TOUR_RESULT_CONTINUE else tolerance)
                 files.update((anchor.template, *anchor.alternates))
             for variant in (0, 1) if spec == s.TOUR_STORY_TALL else (0,):
                 with self.subTest(spec=spec.screen_id, variant=variant):
@@ -93,11 +95,14 @@ class TourTests(TestCase):
                          {key.split('/')[-1] for key in files} | {'home_tour_icon.png'})
 
     @staticmethod
-    def frame_for(matcher, spec, variant=0):
+    def frame_for(matcher, spec, variant=0, *, synthetic=None):
         frame = np.zeros((1280, 720, 3), dtype=np.uint8)
         for anchor in spec.anchors:
             x, y, w, h = anchor.roi
             key = anchor.alternates[0] if variant and anchor.alternates else anchor.template
+            if synthetic and key in synthetic:
+                frame[y:y+h, x:x+w] = synthetic[key]
+                continue
             with Image.open(matcher.templates_root / key) as image:
                 frame[y:y+h, x:x+w] = np.asarray(image)[:, :, ::-1]
         return frame
@@ -138,10 +143,51 @@ class TourTests(TestCase):
         self.assertEqual(engine.match.call_count, 6)
         calls = engine.matcher.match_screen.call_args_list
         self.assertEqual([c.args[1] for c in calls], [spec for pair in zip(s.DONE, s.EMPTY) for spec in pair])
-        gray = calls[0].kwargs['frame_gray']
-        self.assertIsInstance(gray, np.ndarray)
-        self.assertTrue(all(c.kwargs['frame_gray'] is gray for c in calls))
+        self.assertTrue(all(len(c.args) == 2 and not c.kwargs for c in calls))
         self.assertEqual([c.args for c in engine.tap.call_args_list], [(192, 1170)])
+
+    def test_result_continue_without_ocr(self):
+        matcher = TemplateMatcher()
+        synthetic = {}
+        rng = np.random.default_rng(265)
+        for screen in (*s.TEMPLATES, COMMON_HOME, *COMMON_REDLINE_SPECS):
+            for anchor in screen.anchors:
+                for key in (anchor.template, *anchor.alternates):
+                    if not (matcher.templates_root / key).is_file() and key not in synthetic:
+                        w, h = anchor.roi[2:]
+                        synthetic[key] = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+                        matcher.register_template_array(key, synthetic[key])
+        path = Path('.runtime/tmp/dumps/20270101_234146_799702_tour_stop/000265.png')
+        if path.is_file() and not any(a.template in synthetic for a in s.TOUR_RESULT_CONTINUE.anchors):
+            with Image.open(path) as image:
+                frame = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+        else:
+            frame = self.frame_for(matcher, s.TOUR_RESULT_CONTINUE, synthetic=synthetic)
+        hit = matcher.match_screen(frame, s.TOUR_RESULT_CONTINUE)
+        self.assertGreaterEqual(hit.score, .96)
+        self.assertIsNone(matcher.match_screen((frame * .63).astype(np.uint8), s.TOUR_RESULT_CONTINUE))
+        dual = self.frame_for(matcher, s.TOUR_RESULT, synthetic=synthetic)
+        self.assertIsNone(matcher.match_screen(dual, s.TOUR_RESULT_CONTINUE))
+        hub = self.frame_for(matcher, s.TOUR_HUB, synthetic=synthetic)
+        engine = Mock(perf=PerfCounter(), matcher=matcher)
+        engine.capture.side_effect = [frame, hub]
+        engine.match.side_effect = matcher.match_candidates
+
+        def read_timer(current, roi, only_rec):
+            self.assertIs(current, hub)
+            engine.tap.assert_called_once()
+            return (OcrItem(BUSY[roi], .99, roi),)
+
+        engine.ocr_roi.side_effect = read_timer
+        plugin = Plugin()
+        ctx = TaskContext(plugin.id, plugin.default_settings() | {'enabled': True}, engine,
+                          Navigator(engine, sleep_fn=lambda delay: None), None, allow_unverified=True)
+        result = plugin.run(ctx)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(engine.capture.call_count, 2)
+        self.assertEqual(engine.ocr_roi.call_count, 3)
+        engine.fullscreen_ocr_fallback.assert_not_called()
+        engine.tap.assert_called_once_with(360, 1170, asserted_screen='nationwide_tour.繼續', allow_danger_band=True)
 
     def test_connection_popup_stops_before_tap(self):
         for hit in (None, COMMON_HOME):

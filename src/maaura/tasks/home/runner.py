@@ -11,7 +11,7 @@ from maaura.runtime.power import launch_game_app, restart_game_app
 from maaura.runtime.recovery import login_close_point, login_reward_allowed, wait_data_download
 from maaura.tasks._base import ScreenSpec, TaskResult, TaskStatus
 from maaura.tasks.home.screens import (BACK, BACK_GREEN, BACK_KEY, CLOSE, EXPECTED, HOME_TAB, HOME_TAB_SCREENS,
-                                       HOME_TAB_UNSELECTED_ANCHOR, LOGIN_SKIP, REDLINES)
+                                       HOME_TAB_UNSELECTED_ANCHOR, LOGIN_SKIP, REDLINES, TOUR_RESULT_CONTINUE)
 from maaura.vision.common_screens import (COMMON_APP_UPDATE, COMMON_DATA_DOWNLOAD, COMMON_DATE_CHANGED,
                                           COMMON_GACHA, COMMON_HOME, COMMON_MAINTENANCE, continue_career_cancel)
 from maaura.vision.maintenance import (DATE_ACTIONS, detect_maintenance_or_update, find_dialog_action_button,
@@ -228,11 +228,20 @@ def _left_exit(ctx, frame, items, text):
             return None, 'advance'
         return None, 'hold'
     # 巡演完成页禁用系统返回，右侧再次巡演只能用作定位锚点。
-    if ('购买' not in text and '消耗' not in text
-            and sum(i.text.rstrip('!！') == '巡演完成' and i.score >= .9
-                    and 200 <= x+w/2 <= 520 and 50 <= y+h/2 <= 160
-                    for i in items for x, y, w, h in [i.box]) == 1
-            and _unique(items, '全國巡演首頁', 80, 1140, 320, 1210)
+    if ('购买' in text or '消耗' in text
+            or sum(i.text.rstrip('!！') == '巡演完成' and i.score >= .9
+                   and 200 <= x+w/2 <= 520 and 50 <= y+h/2 <= 160
+                   for i in items for x, y, w, h in [i.box]) != 1):
+        return None, 'hold'
+    if ('再次巡演' not in text and '全國巡演首頁' not in ''.join(i.text for i in items)
+            and all(any(i.score >= .9 and label in i.text for i in items) for label in ('獲得道具', '親密度'))
+            and _unique(items, '繼續', 310, 1152, 410, 1202)):
+        b, g, r = frame[1152:1202, 250:470, :3].astype(np.int16).transpose(2, 0, 1)
+        if ((g > 160) & (g-r > 30) & (g-b > 30)).mean() > .70:
+            ctx.check_cancelled()
+            ctx.engine.tap(360, 1177, asserted_screen=TOUR_RESULT_CONTINUE.screen_id, allow_danger_band=True)
+            return None, 'advance'
+    if (_unique(items, '全國巡演首頁', 80, 1140, 320, 1210)
             and _unique(items, '再次巡演', 400, 1140, 620, 1210)
             and (frame[1140:1205, 80:330, :3].min(axis=2) > 215).mean() > .60):
         ctx.engine.tap(202, 1175, asserted_screen='home.tour_result_exit', allow_danger_band=True)
@@ -330,7 +339,7 @@ def _expected(ctx):
     if not root.joinpath(template).is_file():
         ctx.log(f'缺少 {template}，本轮禁用登录奖励图标跳过')
         expected = tuple(spec for spec in expected if spec != LOGIN_SKIP)
-    for spec in (*HOME_TAB_SCREENS, BACK_GREEN):
+    for spec in (*HOME_TAB_SCREENS, BACK_GREEN, TOUR_RESULT_CONTINUE):
         if all(root.joinpath(a.template).is_file() for a in spec.anchors):
             expected += (spec,)
     return expected
@@ -356,6 +365,8 @@ def _known(ctx, frame, hit, escaping, sleep_fn):
         if ctx.settings['sync_resources']:
             return _refresh(ctx, frame, sleep_fn=sleep_fn)
         return TaskStatus.SUCCESS, '已回主页'
+    elif sid == TOUR_RESULT_CONTINUE.screen_id:
+        ctx.engine.tap(360, 1177, asserted_screen=sid, allow_danger_band=True)
     elif any(sid == spec.screen_id for spec in HOME_TAB_SCREENS):
         ctx.engine.tap(*HOME_TAB, asserted_screen=sid, allow_danger_band=True)
     elif sid in (CLOSE.screen_id, BACK.screen_id, BACK_GREEN.screen_id, LOGIN_SKIP.screen_id):

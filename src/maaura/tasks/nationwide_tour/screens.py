@@ -51,6 +51,8 @@ TOUR_CONFIRM = screen('confirm', anchor('confirm', (20, 14, 132, 29)),
                       anchor('question', (225, 1001, 267, 31)), anchor('start', (309, 1062, 96, 40)))
 # 顶部成就通知可能盖住标题上半部；底部必须同时命中左侧返回按钮，不能点到再次巡演。
 TOUR_RESULT = screen('result', anchor('result', (180, 106, 362, 46)), anchor('return', (110, 1156, 188, 41)))
+TOUR_RESULT_CONTINUE = screen('result_continue', anchor('result', (180, 106, 362, 46), tolerance=28.),
+                              anchor('result_continue', (250, 1152, 220, 50), tolerance=28.))
 TOUR_STORY = screen('story', anchor('story', (240, 391, 240, 43)), anchor('body', (250, 696, 220, 34)),
                     anchor('close', (319, 814, 82, 40)))
 TOUR_STORY_TALL = screen('story_tall', anchor('story_tall', (240, 43, 240, 43)),
@@ -63,7 +65,7 @@ EMPTY = tuple(screen(f'empty_{i}', anchor('empty', (302, 630+144*i, 114, 31))) f
 PAGES = {HUB: TOUR_HUB, MAP: TOUR_MAP, OPTIONS: TOUR_OPTIONS, TEAM: TOUR_TEAM, CONFIRM: TOUR_CONFIRM}
 INCOMPLETE = tuple(screen('pending_' + spec.screen_id.split('.')[-1], spec.anchors[0])
                    for spec in (TOUR_CONFIRM, TOUR_OPTIONS, TOUR_TEAM, TOUR_RESULT, TOUR_STORY, TOUR_STORY_TALL))
-REWARDS = (TOUR_STORY, TOUR_STORY_TALL, TOUR_RESULT)
+REWARDS = (TOUR_STORY, TOUR_STORY_TALL, TOUR_RESULT, TOUR_RESULT_CONTINUE)
 TEMPLATES = (TOUR_HOME_ENTRY, *PAGES.values(), TOUR_DETAIL, *REWARDS, TOUR_LOADING, REWARD_BANNER,
              BOND_ORDER, TEAM_RESET, *DONE, *EMPTY)
 

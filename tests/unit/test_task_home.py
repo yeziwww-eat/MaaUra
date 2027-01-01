@@ -14,7 +14,7 @@ from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.home import HomePlugin
 from maaura.tasks.home.runner import run_home
 from maaura.tasks.home.screens import (BACK, BACK_GREEN, DAILY_CHALLENGE_HUB, ENHANCE_TAB, HOME_TAB,
-                                       HOME_TAB_UNSELECTED_ANCHOR, RACE_TAB, STORY_TAB)
+                                       HOME_TAB_UNSELECTED_ANCHOR, RACE_TAB, SCREENS, STORY_TAB, TOUR_RESULT_CONTINUE)
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import MatchResult, TemplateMatcher
@@ -494,6 +494,52 @@ class HomeTests(unittest.TestCase):
         self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.challenge_hub', allow_danger_band=True)
         self.simulate([None] * 11 + [HOME], items)
         self.engine.tap.assert_not_called()
+
+    def test_tour_result_continue_without_ocr(self):
+        matcher = TemplateMatcher()
+        synthetic = {}
+        rng = np.random.default_rng(326)
+        for screen in (*SCREENS, COMMON_HOME, *COMMON_REDLINE_SPECS):
+            for anchor in screen.anchors:
+                for key in (anchor.template, *anchor.alternates):
+                    if not (matcher.templates_root / key).is_file() and key not in synthetic:
+                        # 同一返回图可在不同大小的搜索窗复用。
+                        w, h = anchor.roi[2:] if screen == TOUR_RESULT_CONTINUE else (16, 16)
+                        synthetic[key] = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+                        matcher.register_template_array(key, synthetic[key])
+        path = Path('.runtime/tmp/dumps/20270101_234523_601185_home_failed/000326.png')
+        if path.is_file() and not any(a.template in synthetic for a in TOUR_RESULT_CONTINUE.anchors):
+            with Image.open(path) as image:
+                frame = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+        else:
+            frame = np.zeros((1280, 720, 3), np.uint8)
+            for anchor in TOUR_RESULT_CONTINUE.anchors:
+                x, y, w, h = anchor.roi
+                if anchor.template in synthetic:
+                    frame[y:y+h, x:x+w] = synthetic[anchor.template]
+                    continue
+                with Image.open(matcher.templates_root / anchor.template) as image:
+                    frame[y:y+h, x:x+w] = np.asarray(image.convert('RGB'))[:, :, ::-1]
+        self.assertGreaterEqual(matcher.match_screen(frame, TOUR_RESULT_CONTINUE).score, .96)
+        self.assertIsNone(matcher.match_screen((frame * .63).astype(np.uint8), TOUR_RESULT_CONTINUE))
+        result = self.simulate([frame, HOME], matcher=matcher, sync_resources=False)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.ocr_roi.assert_not_called()
+        self.engine.fullscreen_ocr_fallback.assert_not_called()
+        self.engine.tap.assert_called_once_with(360, 1177, asserted_screen='home.tour_result_continue',
+                                                allow_danger_band=True)
+
+    def test_tour_result_fallback_requires_single_green_button(self):
+        frame = np.full((1280, 720, 3), 150, np.uint8)
+        frame[1152:1202, 250:470] = (5, 210, 115)
+        items = (OcrItem('巡演完成！', .99, (200, 90, 320, 60)), '獲得道具', '親密度',
+                 OcrItem('繼續', .99, (320, 1155, 80, 40)))
+        for sample, lines in ((frame, items + ('再次巡演',)), (frame // 2, items), (frame, items[:1] + items[2:])):
+            self.simulate([sample] * 11 + [HOME], lines)
+            self.engine.tap.assert_not_called()
+        self.simulate([frame] * 11 + [HOME], items)
+        self.engine.tap.assert_called_once_with(360, 1177, asserted_screen='home.tour_result_continue',
+                                                allow_danger_band=True)
 
     def test_plain_back_without_fallback(self):
         matcher = TemplateMatcher()
