@@ -14,7 +14,8 @@ from maaura.runtime import ledger
 from maaura.scheduler import policy
 from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
 from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskResult, TaskStatus
-from maaura.vision import fallback, redline
+from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.vision import diagnose, fallback, redline
 from maaura.vision.ocr import OcrItem
 
 
@@ -30,15 +31,23 @@ SITES = {
     fallback: ('cy <', 'cy >=', '12 <= h', '24 <= w', '(0.85 if target', 'len(hits) ==',
                'len(hits) !=', 's == label', 'label not in', 'hit.is_redline or',
                "s == '转蛋' and", 'i.box[1] +', "'取消' in labels and", 'word in text',
-               'not text or', 'target or cy', 's in expected'),
+               'not text or', 'target or cy', 's in expected', '0 <= x <=', '0 <= y <=',
+               '_button_geometry(frame, item) and', 'frame.shape !=', 's in _EXIT', 'len(bottom)',
+               'label in', '0.9 <= row.score', '200 <= x', 'DANGER_Y_MIN <= y', 'g >', 'r >',
+               'b >', 'g - r >', 'g - b >', 'green.mean()', 'white.mean()', 'exact and'),
+    diagnose: ('sid in self._library', 'sid not in self._library', 'hit is None', 'hit.is_redline or',
+               's.screen_id == sid', 'point is None', 'len(spec.anchors) >', 'x + w', 'y + h',
+               'DANGER_Y_MIN <=', 'items is None', 'frame.shape !=', 'hit is not None'),
     policy: ('plugin.risk_level ==', 'plugin.verified is not', 'allow_unverified is not',
              'not config.enabled or', 'state.last_status in', 'wake <=', 'failures >=',
              'result.status in RETRYABLE', 'result.status ==', 'result.status in PAUSED',
-             'config.last_daily_restart_day !=', 'config.enabled and'),
+             'config.last_daily_restart_day !=', 'config.enabled and', 'DEFER_RETRY_LIMIT +',
+             "a['task_id'] !=", 'result.reason and', 'result.status !=', 'n > 0', 'type(value) is',
+             'value > 0', 'wake.date() ==', 'cfg.enabled and', 'next_game_day_reset(at) -'),
     ledger: ('estimate[0] <', "key == 'tp'", 'value - spent', 'snapshot.exp_total +',
              'gold is None', 'gems is None', 'type(value) is not int or'),
 }
-NUMBERS = {redline: (1090, 1265), policy: (300, 1800, 120, 5, 3)}
+NUMBERS = {redline: (1090, 1265), policy: (300, 1800, 120, 5, 3, 2), diagnose: (2,)}
 
 
 class Mutator(ast.NodeTransformer):
@@ -70,6 +79,8 @@ class Mutator(ast.NodeTransformer):
         return node
 
     def visit_keyword(self, node):
+        if self.module is diagnose and node.arg == 'last' and self.select(node, '移至队尾'):
+            node.value = ast.Constant(True)
         if node.arg in ('frozen', 'slots', 'exc_info'):
             return node
         return self.generic_visit(node)
@@ -85,6 +96,10 @@ class Mutator(ast.NodeTransformer):
         return self.generic_visit(node)
 
     def visit_If(self, node):
+        if self.module is fallback and '_REWARD_VETO' in ast.unparse(node.test):
+            if self.select(node, '忽略否决词'):
+                node.test = ast.Constant(False)
+                return node
         if self.module is ledger and ast.unparse(node.test) == 'from_backup':
             if self.select(node, '备份保留旧余额'):
                 node.test = ast.Constant(False)
@@ -165,6 +180,7 @@ class MutationArmor(unittest.TestCase):
         self._run(fallback, self._fallback)
 
     def _fallback(self, m, path):
+        self._reward(m)
         frame = np.full((1280, 720, 3), 180, np.uint8)
         def item(text, cy=400, score=.88, w=24, h=12):
             return OcrItem(text, score, (20, cy-h//2, w, h))
@@ -201,11 +217,54 @@ class MutationArmor(unittest.TestCase):
         goal = item('活动', 300, .85)
         expect('reskinned_target', 'tap_target', goal, target=('活动',))
         expect(*unknown, goal, goal, target=('活动',))
+        for x in (0, 696):
+            expect(*popup, OcrItem('OK', 1, (x, 400, 24, 12)))
+        expect('reskinned_target', 'tap_target', OcrItem('活动', 1, (0, 0, 24, 12)), target=('活动',))
+        spec = ScreenSpec('close', (ScreenAnchor('close', (20, 400, 40, 20)),))
+        hit = SimpleNamespace(screen_id='close', is_redline=False, matched_roi=spec.anchors[0].roi)
+        decision = m.classify_unknown_screen(frame, engine=SimpleNamespace(match=lambda *a, **kw: hit),
+                                             extra_templates=(spec,), save_sample=False)
+        self.assertEqual((decision.target_pos, decision.allow_danger_band), ((40, 410), False))
+
+    def _reward(self, m):
+        frame = np.full((1280, 720, 3), 100, np.uint8)
+        engine = SimpleNamespace(match=lambda *a, **kw: None)
+        green, white = (80, 180, 80), (240, 240, 240)
+
+        def probe(allow, *, x=360, y=1150, w=40, h=20, score=.9, label='OK', context='活动报酬',
+                  color=green, count=None, extra=()):
+            left, top = x-w//2, y-h//2
+            pixels = np.full((w*h, 3), 100, np.uint8)
+            pixels[:count] = color
+            frame[top:top+h, left:left+w] = pixels.reshape(h, w, 3)
+            items = (OcrItem(context, 1, (20, 100, 100, 20)), OcrItem(label, score, (left, top, w, h)), *extra)
+            d = m.classify_unknown_screen(frame, engine=engine, items=items, save_sample=False, redline_specs=())
+            self.assertEqual((d.action, d.target_pos, d.allow_danger_band),
+                             ('tap_dismiss', (x, y), True) if allow else ('unknown_stop', None, False))
+
+        probe(True, x=200, y=1090, w=24, h=12)
+        probe(True, x=520, y=1220, h=120, score=1, label='继续', color=white)
+        probe(True, w=560, label='关闭', context='领取完毕')
+        for options in (dict(x=199), dict(x=521), dict(y=1221), dict(w=23), dict(w=561), dict(h=11),
+                        dict(h=121), dict(score=.899), dict(score=1.01), dict(label='返回'), dict(context='活动')):
+            probe(False, **options)
+        for veto in ('取消', '价格', '扣除', '耗费', '消费', '使用', '确认', '确定', '商店', '是否', '需要'):
+            probe(False, context='活动报酬' + veto)
+        for label, y in [('残字', 1090), ('关闭', 300), ('轉蛋', 1240)]:
+            probe(False, extra=(OcrItem(label, .1, (20, y-10, 40, 20)),))
+        for color in ((80, 145, 80), (150, 180, 80), (80, 180, 150),
+                      (210, 240, 240), (240, 210, 240), (240, 240, 210)):
+            probe(False, color=color)
+        for color, threshold in ((green, 200), (white, 280)):
+            probe(False, color=color, count=threshold)
+            probe(True, color=color, count=threshold+1)
 
     def test_policy(self):
         self._run(policy, self._policy)
 
     def _policy(self, m, path):
+        self._summary(m)
+        self.assertEqual((m.IMMEDIATE_RETRY_LIMIT, m.DEFER_RETRY_LIMIT, m.HARD_RECOVERY_MAX_PER_TASK), (2, 2, 3))
         cfg = SchedulerConfig(enabled=True, last_daily_restart_day='2026-05-31')
         self.assertTrue(m.needs_daily_reset_restart(cfg, NOW))
         self.assertFalse(m.needs_daily_reset_restart(cfg, NOW-timedelta(seconds=1)))
@@ -246,6 +305,75 @@ class MutationArmor(unittest.TestCase):
             cfg.tasks['b']['enabled'] = False
             self.assertEqual(pick(), 'a' if n < 3 else None)
             cfg.tasks['b']['enabled'] = True
+        self.assertTrue(state.last_reason.startswith('已移出队列待更新：'))
+        cfg.alerts = [{'task_id': 'a'}, {'task_id': 'b'}]
+        m.clear_task_errors(cfg, 'a')
+        self.assertEqual(cfg.alerts, [{'task_id': 'b'}])
+        self.assertEqual((state.last_status, state.next_run, state.last_reason, state.consecutive_failures),
+                         (None, None, '', 0))
+        self.assertEqual(pick(), 'a')
+
+    def _summary(self, m):
+        plugin = SimpleNamespace(label='测试')
+        result = TaskResult(TaskStatus.SUCCESS, reason='忽略', spent_tp=1, spent_rp=2,
+                            payload=dict(score=1234, fans=0, exp=5, gold=10, gems=0))
+        self.assertEqual(m.format_summary(plugin, result, NOW, NOW),
+                         '测试 完成，消耗 1 TP · 消耗 2 RP · 评分 1,234 · 经验 +5 · 金币 +10，下次 05:00')
+        tomorrow = NOW + timedelta(days=1)
+        waiting = TaskResult(TaskStatus.WAITING, reason='冷却', payload=dict(score=True))
+        self.assertEqual(m.format_summary(plugin, waiting, NOW, tomorrow), '测试 进入等待（冷却），下次 06-02 05:00')
+        self.assertEqual(m.format_summary(plugin, TaskResult(TaskStatus.SKIPPED), NOW, None), '测试 已跳过')
+        cfg = SchedulerConfig(enabled=True, daily_reset_restart=True)
+        for wake in (None, tomorrow, NOW):
+            self.assertEqual(m.idle_wake(cfg, NOW, wake), NOW if wake == NOW else tomorrow-timedelta(seconds=120))
+        cfg.daily_reset_restart = False
+        self.assertEqual(m.idle_wake(cfg, NOW, tomorrow), tomorrow)
+
+    def test_diagnose(self):
+        self._run(diagnose, self._diagnose)
+
+    def _diagnose(self, m, path):
+        frame = np.full((1280, 720, 3), 140, np.uint8)
+        anchor = ScreenAnchor('title', (10, 20, 40, 20))
+        button = ScreenAnchor('button', (300, 1255, 120, 20))
+        a, b = ScreenSpec('a', (anchor,)), ScreenSpec('b', (anchor, button))
+        c = ScreenSpec('c', (anchor,))
+        waits, calls = [], []
+        d = m.PopupDiagnoser(((a, None), (b, None), (c, (300, 1090))), sleep_fn=waits.append)
+        hit = SimpleNamespace(screen_id='c', is_redline=False, matched_roi=(80, 200, 40, 20))
+
+        def match(image, specs, *, redline_specs):
+            calls.append((image is frame, tuple(s.screen_id for s in specs), tuple(redline_specs)))
+            return hit if image is frame else None
+
+        engine = SimpleNamespace(match=match, capture=lambda **kw: frame, fullscreen_ocr_fallback=lambda *a, **kw: ())
+        out = d.diagnose_unknown(frame, engine=engine, redline_specs=(), save_sample=False)
+        self.assertIsNotNone(out)
+        self.assertEqual((out.action, out.target_pos, out.allow_danger_band, out.rounds_scanned),
+                         ('tap_dismiss', (300, 1090), True, 1))
+        self.assertEqual(d.order(), ('c', 'a', 'b'))
+        hit.screen_id = 'b'
+        calls.clear()
+        out = d.diagnose_unknown(frame.view(), engine=engine, redline_specs=(a,), save_sample=False)
+        self.assertIsNotNone(out)
+        self.assertEqual(calls, [(False, ('c', 'a', 'b'), (a,)), (True, ('c', 'a', 'b'), (a,))])
+        self.assertEqual(waits, [.2])
+        self.assertEqual((out.target_pos, out.allow_danger_band, out.rounds_scanned), ((360, 1265), True, 2))
+        self.assertEqual(d.order(), ('b', 'c', 'a'))
+        for hit.screen_id, hit.is_redline, specs in [('a', True, ()), ('a', False, (a,)), ('common.gacha', False, ())]:
+            out = d.match_lru(frame, engine=engine, redline_specs=specs)
+            self.assertIsNotNone(out)
+            self.assertEqual((out.action, out.target_pos, d.order()), ('abort_redline', None, ('b', 'c', 'a')))
+        hit.screen_id = 'a'
+        out = d.match_lru(frame, engine=engine, redline_specs=())
+        self.assertEqual((out.target_pos, out.allow_danger_band), ((100, 210), False))
+        out = d.diagnose_unknown(np.zeros_like(frame), engine=engine, save_sample=False)
+        self.assertEqual((out.action, out.rounds_scanned), ('wait', 0))
+        calls.clear()
+        engine.capture = lambda **kw: frame.view()
+        out = d.diagnose_unknown(frame.view(), engine=engine, save_sample=False)
+        self.assertEqual((out.source, out.rounds_scanned), ('ocr_fallback', 2))
+        self.assertEqual([specs for _, specs, _ in calls], [('a', 'b', 'c')] * 2 + [()])
 
     def test_ledger(self):
         self._run(ledger, self._ledger)

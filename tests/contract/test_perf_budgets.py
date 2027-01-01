@@ -1,6 +1,7 @@
 """核心视觉热路径：先锁定工作量，再用宽松墙钟预算拦截数量级退化。"""
 
 from time import perf_counter
+from types import SimpleNamespace
 import tracemalloc
 import unittest
 from unittest.mock import patch
@@ -9,7 +10,9 @@ import numpy as np
 
 from maaura.tasks._base import ColorPoint, ScreenAnchor, ScreenSpec
 from maaura.vision import matcher
+from maaura.vision.diagnose import PopupDiagnoser
 from maaura.vision.frame_buffer import FrameRingBuffer
+from maaura.vision.guards import LoadingGuard
 from maaura.vision.navigator import NavigationTimeoutError, Navigator
 from maaura.vision.redline import RedlineKind, check_spend_guard
 
@@ -60,6 +63,44 @@ class StaticEngine:
 
 
 class PerfBudgets(unittest.TestCase):
+    def test_loading_guard(self):
+        guard = LoadingGuard()
+        frame = np.random.default_rng(13).integers(0, 256, SHAPE, dtype=np.uint8)
+        self.assertTrue(guard.is_loading_frame(np.zeros_like(frame)))
+        start = perf_counter()
+        results = [guard.is_loading_frame(frame) for _ in range(100)]
+        mean_ms = (perf_counter() - start) * 1000 / 100
+        self.assertEqual(results, [False] * 100)
+        print(f'[budget] loading100={mean_ms:.4f} ms/frame')
+        self.assertLess(mean_ms, 10)
+
+    def test_popup_promotion(self):
+        frame = np.full(SHAPE, 140, np.uint8)
+        specs = [ScreenSpec(key, (ScreenAnchor(key, (10, 20, 40, 20)),)) for key in 'abcd']
+        diagnoser = PopupDiagnoser([(spec, (30, 30)) for spec in specs])
+        hit = SimpleNamespace(screen_id='d', is_redline=False)
+        visits = []
+
+        def match(image, candidates, *, redline_specs):
+            for spec in candidates:
+                visits.append(spec.screen_id)
+                if spec.screen_id == hit.screen_id:
+                    return hit
+
+        engine = SimpleNamespace(match=match)
+        self.assertEqual(diagnoser.match_lru(frame, engine=engine).action, 'tap_dismiss')
+        self.assertEqual(visits, list('abcd'))
+        self.assertEqual(diagnoser.order(), tuple('dabc'))
+        visits.clear()
+        start = perf_counter()
+        hits = [diagnoser.match_lru(frame, engine=engine).screen_id for _ in range(200)]
+        elapsed_ms = (perf_counter() - start) * 1000
+        self.assertEqual(hits, ['d'] * 200)
+        self.assertEqual(visits, hits)
+        self.assertEqual(diagnoser.order()[0], 'd')
+        print(f'[budget] popup_lru200={elapsed_ms:.3f} ms')
+        self.assertLess(elapsed_ms, 50)
+
     def test_template_scan(self):
         scanner, frame, screens = make_scan()
         # 从公开 FFT 调用区分模板和搜索区，不依赖缓存内部键或淘汰顺序。
