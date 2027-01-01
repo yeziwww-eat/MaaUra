@@ -96,6 +96,44 @@ class RedlineFuzz(unittest.TestCase):
                 self.assertEqual((d.category, d.action, d.target_pos),
                                  (FallbackCategory.UNKNOWN_UNSAFE, 'unknown_stop', None), text)
 
+    def test_reward_single_button(self):
+        rng = self.rng
+        contexts = ('活動報酬', '輪盤幣', '活動Pt', '開放賽馬娘故事', '領取完畢', '已領取以上報酬',
+                    '稱號獲得', '登入獎勵', '達成報酬', '獲得報酬')
+        frame = np.full((1280, 720, 3), 160, dtype=np.uint8)
+        for i in range(320):
+            case = i % 16
+            x = rng.choice((200, 520, 360)) if case != 5 else rng.choice((199, 521))
+            y = rng.choice((1090, 1182, 1220)) if case != 6 else rng.choice((1221, 1265))
+            label = rng.choice(('繼續', '關閉', 'ＯＫ')) if case != 7 else '確定'
+            context = contexts[i // 16 % 10] if case != 8 else '活動舉辦中'
+            rows = [item(scramble(rng, context)), item(label, x, y, .899 if case == 4 else .90)]
+            if case == 2:
+                rows.append(item(rng.choice(('消耗金幣', '使用寶石', '刪除', '再次參賽', '恢復道具'))))
+            if case == 3:
+                rows.append(item(rng.choice(('轉蛋', '主頁面', '競賽', '故事', '編組強化')), 600, 1210))
+            if case in (9, 10):
+                rows.append(item('取消' if case == 9 else 'OK', 620, y, .1))
+            pixels = frame[y-8:y+8, x-15:x+15]
+            pixels[:] = (40, 180, 50) if case == 0 else (255, 255, 255)
+            if case >= 11:
+                pixels[:] = (160, 160, 160)
+                if case == 11:
+                    pixels[:4] = (20, 200, 20)
+                elif case == 12:
+                    pixels[:, :10] = 255
+                elif case == 13:
+                    pixels[:] = (20, 145, 20)
+                elif case == 14:
+                    pixels[:] = (150, 180, 30)
+                else:
+                    pixels[:] = (255, 180, 30)
+            rng.shuffle(rows)
+            d = classify_unknown_screen(frame, engine=MemoryEngine(), items=rows, save_sample=False)
+            self.assertEqual((d.allow_danger_band, d.target_pos),
+                             (True, (x, y)) if case < 2 else (False, None), (case, rows))
+            pixels[:] = 160
+
     def test_coordinates(self):
         rng = self.rng
         frame = np.full((1280, 720, 3), 220, dtype=np.uint8)

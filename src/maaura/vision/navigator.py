@@ -9,7 +9,8 @@ from typing import Any, Literal, Protocol
 import numpy as np
 
 from maaura.tasks._base import PerfMetrics, ScreenSpec
-from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS
+from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.diagnose import DiagnoseOutcome, PopupDiagnoser
 from maaura.vision.fallback import FallbackDecision, classify_unknown_screen, normalize_fallback_text
 from maaura.vision.matcher import MatchResult, is_black_frame
 from maaura.vision.ocr import OcrItem
@@ -61,6 +62,10 @@ class _LoopState:
     interval: float
     cancel: Any
     root: Root
+    hard_deadline: float
+    extension: float
+    popup_rounds: int = 0
+    next_scan: float = 0
     frame: np.ndarray | None = None
     last_miss_frame: np.ndarray | None = None
     screen: str = ''
@@ -73,6 +78,9 @@ class _LoopState:
 
     def cancelled(self) -> bool:
         return self.cancel is not None and self.cancel.is_set()
+
+    def renew(self, now: float) -> None:
+        self.deadline = min(self.hard_deadline, max(self.deadline, now + self.extension))
 
     def ready(self, screen: str, now: float) -> bool:
         if screen != self.screen:
@@ -116,11 +124,22 @@ def _validate(expected, timeout_s, poll_ms, loading_poll_ms, min_delay_ms):
             raise ValueError(f'{name}={value!r}，期望整数 >= {lower}')
 
 
+def _validate_loop(click_interval_s, fallback_after_s, fallback_after_frames, max_gentle_attempts):
+    for name, value in [('click_interval_s', click_interval_s), ('fallback_after_s', fallback_after_s)]:
+        if not isfinite(value) or value < 0:
+            raise ValueError(f'{name}={value!r}，期望非负有限数')
+    for name, value, low in [('fallback_after_frames', fallback_after_frames, 1),
+                             ('max_gentle_attempts', max_gentle_attempts, 0)]:
+        if type(value) is not int or value < low:
+            raise ValueError(f'{name}={value!r}，期望整数 >= {low}')
+
+
 class Navigator:
     def __init__(self, engine: _Engine, *, redline_specs: Sequence[ScreenSpec] = (),
                  loading_specs: Sequence[ScreenSpec] = (), sleep_fn: Callable[[float], None] = time.sleep,
-                 monotonic_fn: Callable[[], float] = time.monotonic):
+                 monotonic_fn: Callable[[], float] = time.monotonic, diagnoser: PopupDiagnoser | None = None):
         self.engine = engine
+        self.diagnoser = diagnoser or PopupDiagnoser(sleep_fn=sleep_fn)
         self.redline_specs = tuple(redline_specs)
         self.loading_specs = tuple(loading_specs)
         self._sleep = sleep_fn
@@ -227,11 +246,13 @@ class Navigator:
         self._guard_hit(hit, redlines, state.root)
         sid = hit.screen_id
         state.unknown_frames = 0
+        state.popup_rounds = 0
         if sid in targets:
             return True
         if not state.ready(sid, self._now()):
             return False
         if sid in popups:
+            self.diagnoser.promote(sid)
             x, y, w, h = hit.matched_roi
             action = popups[sid] or (x + w // 2, y + h // 2)
         elif sid in callbacks:
@@ -239,23 +260,45 @@ class Navigator:
         else:
             return False
         if isinstance(action, tuple):
-            self._loop_tap(state, sid, action, DANGER_Y_MIN <= action[1] <= DANGER_Y_MAX)
+            if self._loop_tap(state, sid, action, DANGER_Y_MIN <= action[1] <= DANGER_Y_MAX) and sid in popups:
+                state.renew(self._now())
         elif action is True:
             self.record_step()
             state.steps += 1
         return False
 
-    def _unknown(self, state, gentle, max_attempts, frames, seconds, semantics, extras, redlines):
+    def _unknown(self, state, gentle, max_attempts, frames, seconds, semantics, extras, redlines, common, poll):
         now = self._now()
         if not state.unknown_frames:
             state.unknown_since = now
         state.unknown_frames += 1
+        if state.cancelled() or now >= state.deadline:
+            return None
+        # 首轮只提前一个轮询周期，短暂的正常过渡不应触发弹窗库。
+        if state.unknown_frames + 1 < frames or now + poll < state.unknown_since + seconds:
+            return None
+        # 复用循环的新帧做第二轮，期间正常后继屏仍可立即抢占。
+        if common and state.popup_rounds < self.diagnoser.lru_rounds:
+            if state.popup_rounds and now < state.next_scan:
+                return None
+            state.popup_rounds += 1
+            state.next_scan = now + self.diagnoser.round_interval_s
+            popup = self.diagnoser.match_lru(state.frame, engine=self.engine, redline_specs=redlines)
+            if popup is not None:
+                state.popup_rounds = state.unknown_frames = 0
+                if popup.action == 'abort_redline':
+                    self._fallback_guard(popup, state.root)
+                if self._loop_tap(state, popup.screen_id, popup.target_pos, popup.allow_danger_band):
+                    state.renew(self._now())
+                return popup
+            if state.popup_rounds < self.diagnoser.lru_rounds:
+                return None
         if not self.should_trigger_l3(state.unknown_frames, now-state.unknown_since,
                                       min_frames=frames, min_elapsed_s=seconds):
             return None
         # 每次探测都重新积累未知帧，避免静止画面每轮都触发全屏识别。
-        state.unknown_frames = 0
-        if state.cancelled() or now >= state.deadline:
+        state.popup_rounds = state.unknown_frames = 0
+        if state.cancelled() or self._now() >= state.deadline:
             return None
         if gentle and state.gentle_attempts < max_attempts and not is_black_frame(state.frame):
             state.gentle_attempts += 1
@@ -268,43 +311,18 @@ class Navigator:
         if decision.action == 'abort_redline':
             self._fallback_guard(decision, state.root)
         if decision.action in ('tap_target', 'tap_dismiss') and decision.target_pos is not None:
-            if state.cancelled() or (decision.target_pos[1] >= DANGER_Y_MIN and not (
-                    decision.allow_danger_band and any(s.screen_id == decision.matched_label for s in extras))):
+            if state.cancelled() or (decision.target_pos[1] >= DANGER_Y_MIN and decision.allow_danger_band is not True):
                 return None
             sid = f'fallback.{decision.matched_label}'
             if self._loop_tap(state, sid, decision.target_pos, decision.allow_danger_band):
                 state.fallback_hits += 1
+                if decision.action == 'tap_dismiss':
+                    state.renew(self._now())
         return decision
 
-    def _fallback_guard(self, decision: FallbackDecision, root: Root) -> None:
+    def _fallback_guard(self, decision: FallbackDecision | DiagnoseOutcome, root: Root) -> None:
         verdict = decision.redline_verdict or verdict_for_fallback(decision.reason)
         self._guard(verdict, 'fallback', root)
-
-    def _probe_popup(self, frame, redlines, boxes, cancel, root):
-        if not isinstance(frame, np.ndarray) or frame.shape != (1280, 720, 3):
-            return None
-        # 抽样像素的亮度总和已超过整帧黑屏上限时，无需再转一次全帧灰度。
-        sample = frame[::3, ::3]
-        if is_black_frame(sample, mean_threshold=12 * frame.size / sample.size) and is_black_frame(frame):
-            return None
-        specs = tuple(spec for spec, _ in COMMON_SAFE_POPUPS)
-        hit = self.engine.match(frame, specs, redline_specs=redlines)
-        if hit is None:
-            return None
-        self._guard_hit(hit, redlines, root)
-        for spec, point in COMMON_SAFE_POPUPS:
-            if hit.screen_id != spec.screen_id:
-                continue
-            x, y, w, h = spec.anchors[-1].roi
-            px, py = point or (x + w // 2, y + h // 2)
-            if any(x <= px < x+w and y <= py < y+h for x, y, w, h in boxes):
-                return ProbeOutcome('unknown', '命中禁点区域')
-            if cancel is not None and cancel.is_set():
-                return ProbeOutcome('unknown', '取消请求')
-            self.engine.tap(px, py, asserted_screen=hit.screen_id, allow_danger_band=DANGER_Y_MIN <= py <= DANGER_Y_MAX)
-            self.record_step()
-            return ProbeOutcome('dismissed', f'安全弹窗模板：{hit.screen_id}', matched_label=hit.screen_id)
-        return None
 
     def probe_unknown(
         self, frame: np.ndarray, *, asserted_prefix: str, items: Sequence[OcrItem] | None = None,
@@ -322,10 +340,6 @@ class Navigator:
         labels = set()
         if cancel_event is not None and cancel_event.is_set():
             return ProbeOutcome('unknown', '取消请求')
-        if items is None:
-            popup = self._probe_popup(frame, redline_specs, forbid_boxes, cancel_event, runtime_root)
-            if popup is not None:
-                return popup
 
         # 复用分类器模板未命中后的唯一一次识别，避免业务守卫抢在红线模板之前触发 OCR。
         def inspect_items(rows):
@@ -335,8 +349,9 @@ class Navigator:
             if extra_guard is not None and (verdict := extra_guard(text, rows)) is not None:
                 self._guard(verdict, 'fallback', runtime_root)
 
-        decision = classify_unknown_screen(
+        decision = self.diagnoser.diagnose_unknown(
             frame, engine=self.engine, items=items, expected_semantics=expected_semantics,
+            cancel_event=cancel_event, refresh=False,
             extra_templates=extra_templates, redline_specs=redline_specs, runtime_root=runtime_root,
             save_sample=save_sample, on_items=inspect_items if extra_guard or forbid_words or forbid_cancel_with_confirm else None,
         )
@@ -352,7 +367,9 @@ class Navigator:
         label = normalize_fallback_text(decision.matched_label)
         if any(x <= pos[0] < x+w and y <= pos[1] < y+h for x, y, w, h in forbid_boxes):
             return ProbeOutcome('unknown', '命中禁点区域')
-        if pos[1] >= DANGER_Y_MIN and not (allow_danger_band and decision.allow_danger_band):
+        extra = any(s.screen_id == decision.matched_label for s in extra_templates)
+        if pos[1] >= DANGER_Y_MIN and (decision.allow_danger_band is not True or (
+                extra and not allow_danger_band and decision.source != 'popup_lru')):
             return ProbeOutcome('unknown', '危险带未授权')
         if label in map(normalize_fallback_text, forbid_labels) or any(normalize_fallback_text(w) in text for w in forbid_words):
             return ProbeOutcome('unknown', '命中禁点标签或页面词')
@@ -360,7 +377,8 @@ class Navigator:
             return ProbeOutcome('unknown', '取消与确认同屏')
         if cancel_event is not None and cancel_event.is_set():
             return ProbeOutcome('unknown', '取消请求')
-        self.engine.tap(*pos, asserted_screen=f'{asserted_prefix}.fallback', allow_danger_band=decision.allow_danger_band)
+        sid = decision.screen_id or f'{asserted_prefix}.fallback'
+        self.engine.tap(*pos, asserted_screen=sid, allow_danger_band=decision.allow_danger_band)
         self.record_step()
         return ProbeOutcome('dismissed', decision.reason, matched_label=decision.matched_label,
                             sample_path=decision.sample_path)
@@ -374,21 +392,23 @@ class Navigator:
                 stuck_timeout_s: float = 60.0, poll_ms: int = 150, cancel_event: Any = None,
                 runtime_root: Root = None) -> UiLoopOutcome:
         _validate(expected, stuck_timeout_s, poll_ms, poll_ms, 0)
-        for name, value in [('click_interval_s', click_interval_s), ('fallback_after_s', fallback_after_s)]:
-            if not isfinite(value) or value < 0:
-                raise ValueError(f'{name}={value!r}，期望非负有限数')
-        for name, value, low in [('fallback_after_frames', fallback_after_frames, 1),
-                                 ('max_gentle_attempts', max_gentle_attempts, 0)]:
-            if type(value) is not int or value < low:
-                raise ValueError(f'{name}={value!r}，期望整数 >= {low}')
+        _validate_loop(click_interval_s, fallback_after_s, fallback_after_frames, max_gentle_attempts)
         targets = {s.screen_id for s in expected}
-        safe_popups = (*safe_popups, *(COMMON_SAFE_POPUPS if use_common_safe_popups else ()))
+        # 单帧恢复回调必须收到原帧；预期屏未命中后在同一批次短路匹配弹窗。
+        if use_common_safe_popups and gentle_recover:
+            safe_popups = (*safe_popups, *self.diagnoser.popups())
+            use_common_safe_popups = False
+        elif use_common_safe_popups:
+            common_ids = set(self.diagnoser.order())
+            handlers = [(s, fn) for s, fn in handlers if s.screen_id not in common_ids]
         popups = {s.screen_id: p for s, p in reversed(safe_popups)}
         callbacks = {s.screen_id: fn for s, fn in handlers}
         candidates = (*expected, *(s for s, _ in safe_popups), *(s for s, _ in handlers), *self.loading_specs)
         redlines = self.redline_specs or COMMON_REDLINE_SPECS
         start = self._now()
-        state = _LoopState(start + stuck_timeout_s, click_interval_s, cancel_event, runtime_root)
+        hard_deadline = start + max(stuck_timeout_s * 3.0, stuck_timeout_s + 20.0)
+        state = _LoopState(start + stuck_timeout_s, click_interval_s, cancel_event, runtime_root,
+                           hard_deadline, min(stuck_timeout_s, 12.0))
 
         def finish(status, match=None, **kwargs):
             return UiLoopOutcome(status, match, state.frame, state.steps, self._now()-start,
@@ -401,7 +421,7 @@ class Navigator:
             previous_miss, state.last_miss_frame = state.last_miss_frame, None
             delay = poll_ms / 1000
             if frame.ndim != 3 or frame.shape[0] < frame.shape[1]:
-                state.unknown_frames = 0
+                state.popup_rounds = state.unknown_frames = 0
             elif not _frames_identical(previous_miss, frame) and (
                     hit := self.engine.match(frame, candidates, redline_specs=redlines)) is not None:
                 if self._known(state, hit, targets, popups, callbacks, redlines):
@@ -409,7 +429,8 @@ class Navigator:
             else:
                 steps_before = state.steps
                 decision = self._unknown(state, gentle_recover, max_gentle_attempts, fallback_after_frames,
-                                         fallback_after_s, expected_semantics, extra_fallback_templates, redlines)
+                                         fallback_after_s, expected_semantics, extra_fallback_templates, redlines,
+                                         use_common_safe_popups, delay)
                 if state.steps == steps_before:
                     state.last_miss_frame = frame
                 if decision and decision.action == 'service_notice':

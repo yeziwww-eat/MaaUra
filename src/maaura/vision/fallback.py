@@ -44,7 +44,13 @@ class FallbackDecision:
     redline_verdict: RedlineVerdict | None = None
 
 
-_VARIANTS = str.maketrans('刪棄縮領報藥線錯誤敗訊連遊戲啟資載過參', '删弃缩领报药线错误败讯连游戏启资载过参')
+_VARIANTS = str.maketrans('刪棄縮領報藥線錯誤敗訊連遊戲啟資載過參輪盤馬畢稱號頁編組價',
+                          '删弃缩领报药线错误败讯连游戏启资载过参轮盘马毕称号页编组价')
+SAFE_REWARD_CONTEXT_WORDS = (
+    '活动报酬', '轮盘币', '活动pt', '开放赛马娘故事', '领取完毕', '已领取以上报酬',
+    '称号获得', '登入奖励', '达成报酬', '获得报酬',
+)
+_REWARD_VETO = ('取消', '价格', '扣除', '耗费', '消费', '使用', '确认', '确定', '商店', '是否', '需要')
 _NON_FALLBACK_WORDS = (
     '购买', '交换', '兑换', '删除', '放弃', '转籍', '重置', '消耗', '确定要继续', '确认要继续',
     '花费', '付费', '支付', '再次获得因子', '再次培育', '一起缩短时间', '再次参赛', '培育结束',
@@ -93,13 +99,39 @@ def _tap(frame, label, box, root, save, *, target=False, exact=False) -> Fallbac
                             sample_path=_sample(frame, category, root) if save else None)
 
 
-def _button(frame, item: OcrItem, *, target: bool) -> bool:
+def _button_geometry(frame, item: OcrItem) -> bool:
     x, y, w, h = item.box
-    cy = y + h // 2
-    if not ((.85 if target else .88) <= item.score <= 1 and 12 <= h <= 120 and 24 <= w <= 560
-            and 0 <= x <= frame.shape[1]-w and 0 <= y <= frame.shape[0]-h and cy < DANGER_Y_MIN):
-        return False
-    return target or cy >= 400
+    return (12 <= h <= 120 and 24 <= w <= 560
+            and 0 <= x <= frame.shape[1]-w and 0 <= y <= frame.shape[0]-h)
+
+
+def _button(frame, item: OcrItem, *, target: bool) -> bool:
+    cy = item.box[1] + item.box[3] // 2
+    return (_button_geometry(frame, item) and (.85 if target else .88) <= item.score <= 1
+            and cy < DANGER_Y_MIN and (target or cy >= 400))
+
+
+def _reward_button(frame, pairs, text, root, save):
+    if frame.shape != (1280, 720, 3) or not any(word in text for word in SAFE_REWARD_CONTEXT_WORDS):
+        return None
+    if any(word in text for word in _REWARD_VETO):
+        return None
+    # 任何额外底部文字都否决，包括 1210 以下的转蛋、主页面、竞赛、故事、编组强化及低分残字。
+    bottom = [(s, i) for s, i in pairs if i.box[1] + i.box[3] // 2 >= DANGER_Y_MIN or s in _EXIT + _ADVANCE]
+    if len(bottom) != 1:
+        return None
+    label, row = bottom[0]
+    x, y, w, h = row.box
+    if not (label in ('继续', '关闭', 'ok') and .90 <= row.score <= 1
+            and 200 <= x+w//2 <= 520 and DANGER_Y_MIN <= y+h//2 <= 1220
+            and _button_geometry(frame, row)):
+        return None
+    b, g, r = frame[y:y+h, x:x+w].astype(np.int16).transpose(2, 0, 1)
+    green = (g > 145) & (g-r > 30) & (g-b > 30)
+    white = (r > 210) & (g > 210) & (b > 210)
+    if green.mean() > .25 or white.mean() > .35:
+        return _tap(frame, label, row.box, root, save, exact=True)
+    return None
 
 
 def _choose(frame, pairs, semantics, root, save) -> FallbackDecision:
@@ -180,4 +212,5 @@ def classify_unknown_screen(frame: np.ndarray, *, engine: Any, expected_semantic
         return FallbackDecision(FallbackCategory.SERVICE_NOTICE, 'service_notice', kind, service_kind=kind)
     if not text or (any(s in text for s in _LOADING) and not labels.intersection(_EXIT + _ADVANCE)):
         return FallbackDecision(FallbackCategory.LOADING_OR_TRANSITION, 'wait', '加载或过渡')
-    return _choose(frame, pairs, expected_semantics, runtime_root, save_sample)
+    return (_reward_button(frame, pairs, text, runtime_root, save_sample)
+            or _choose(frame, pairs, expected_semantics, runtime_root, save_sample))

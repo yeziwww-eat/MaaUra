@@ -156,9 +156,12 @@ class FallbackTests(unittest.TestCase):
                     self.assertEqual((decision.category, decision.action, decision.target_pos, decision.allow_danger_band),
                                      (Category.UNKNOWN_UNSAFE, 'unknown_stop', None, False))
                     self.assertEqual(self.probe(allow_danger_band=True).action, 'unknown')
-                    self.engine.capture.side_effect = [self.frame, self.changed_frame()]
-                    self.engine.match.side_effect = [None, None, hit(DONE)]
+                    self.engine.capture.side_effect = [self.frame, self.frame, self.changed_frame()]
+                    self.engine.match.side_effect = [None, None, None, None, hit(DONE)]
+                    self.ocr.reset_mock()
                     result = self.loop(fallback_after_frames=1, fallback_after_s=0)
+                    self.ocr.assert_called_once()
+                    self.engine.capture.side_effect = None
                     self.engine.match.side_effect = None
                     self.assertEqual((result.status, result.steps, result.fallback_hits, self.nav.steps),
                                      ('matched', 0, 0, 0))
@@ -191,10 +194,11 @@ class FallbackTests(unittest.TestCase):
         self.engine.tap.assert_not_called()
 
     def test_loop_waits_out_unsafe_page(self):
-        self.engine.capture.side_effect = [self.frame, self.changed_frame()]
-        self.engine.match.side_effect = [None, None, hit(DONE)]
+        self.engine.capture.side_effect = [self.frame, self.frame, self.changed_frame()]
+        self.engine.match.side_effect = [None, None, None, None, hit(DONE)]
         self.ocr.return_value = [item('刪除'), item('OK')]
         self.assertEqual(self.loop(fallback_after_frames=1, fallback_after_s=0).status, 'matched')
+        self.ocr.assert_called_once()
         self.engine.tap.assert_not_called()
         self.engine.dump_failure_frames.assert_not_called()
 
