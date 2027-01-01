@@ -63,6 +63,10 @@ class ColorReplay(ReplayWithFallback):
             self.loop_frames += 1
         if self.screen in s.COLOR_SCREENS:
             return render(self.screen)
+        if isinstance(self.screen, list) and CLOSE in self.screen:
+            # 有正文和关闭钮的弹窗不能用纯色加载帧模拟。
+            frame[300:900, 60:660] = 235
+            frame[810:854, 310:410] = 120
         return frame
 
     def match(self, frame, specs, *, redline_specs):

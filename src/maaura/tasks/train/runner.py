@@ -8,7 +8,7 @@ from maaura.core.text_norm import normalize_for_match, parse_int
 from maaura.tasks._base import TaskResult, TaskStatus as Status
 from maaura.tasks.train import TrainPlugin, scenarios as setup, screens as s
 from maaura.tasks.train.guards import (is_hall_of_fame_limit_dialog, is_rental_auto_select_dialog,
-                                      is_continue_career_dialog, opening_pages, parse_panel_remaining, parse_tp_cost_line)
+                                      opening_pages, parse_panel_remaining, parse_tp_cost_line)
 from maaura.tasks.train.skill_buy import buy_skills, resolve_evolutions
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.matcher import frame_diff_score
@@ -22,7 +22,7 @@ def _balance(ctx):
         return TaskResult(Status.SKIPPED, '账本 TP 不足或未观测', now + timedelta(minutes=5))
 
 
-def _panel(ctx, frame, spent=0):
+def _panel(ctx, frame):
     for attempt in range(4):
         if attempt:
             sleep(.15)
@@ -35,7 +35,7 @@ def _panel(ctx, frame, spent=0):
     else:
         raise s.Recoverable('面板剩余时间不可读')
     if rem > 0:
-        return TaskResult(Status.WAITING, '自主训练中', now_local() + timedelta(seconds=rem + 15), spent_tp=spent)
+        return TaskResult(Status.WAITING, '自主训练中', now_local() + timedelta(seconds=rem + 15))
     s.tap(ctx, s.TRAIN_PANEL, (517, 832))
     # 跨日恢复可能跳过履历，直接进入评价或因子页。
     expected = (s.TRAIN_HISTORY, s.TRAIN_END, s.GRADE, s.GRADE_TITLE, s.TRAIN_RANK)
@@ -43,11 +43,11 @@ def _panel(ctx, frame, spent=0):
     while monotonic() < deadline:
         frame, spec = s.observe(ctx, expected)
         if spec in expected:
-            return replace(_settle(ctx, spec, frame), spent_tp=spent)
+            return _settle(ctx, spec, frame)
         header, _ = s.read(ctx, frame, (0, 0, 720, 210))
         text, _ = s.read(ctx, frame, (45, 270, 630, 650))
         if (res := _resume_settlement(ctx, frame, header, text)) is not None:
-            return replace(res, spent_tp=spent)
+            return res
         sleep(.15)
     raise s.Recoverable("未确认 ['train.history']")
 
@@ -78,8 +78,7 @@ def _enter_skills(ctx, frame):
     # 履历切场时标题先于底部按钮出现；旧落点压在 Pt 数字下缘，可能吞点。
     deadline = monotonic() + 8
     spec = s.TRAIN_END
-    attempts = 0
-    retry_at = 0
+    attempts = retry_at = 0
     loading = False
     while monotonic() < deadline:
         if not loading and attempts < 3 and monotonic() >= retry_at and spec == s.TRAIN_END and s.is_end_skill_btn_ready(frame):
@@ -96,9 +95,7 @@ def _enter_skills(ctx, frame):
             # 一旦离开结束页，只等加载完成，不能在切页残影上补拍。
             loading = True
             deadline = monotonic() + 8
-    if attempts:
-        raise s.Recoverable("未确认 ['train.skill_page']")
-    raise s.Recoverable('培育结束确认页技能按钮未就绪')
+    raise s.Recoverable("未确认 ['train.skill_page']" if attempts else '培育结束确认页技能按钮未就绪')
 
 
 def _settle(ctx, spec, frame=None, *, initial=None):
@@ -231,18 +228,17 @@ def _result_action(spec, text, items):
             return None
         raise s.Review('因子确认疑似扣费')
     footer = [i for i in items if i.score >= .9 and i.box[1] >= 925]
-    if ('再次培育' in text or '培育结束' in text) and not any(t in text for t in ('前往主頁面', '前往主页面')):
+    home = ('前往主頁面', '前往主页面')
+    has_home = any(t in text for t in home)
+    if not has_home and ('再次培育' in text or '培育结束' in text):
         return None
-    if any(t in text for t in ('前往主頁面', '前往主页面', '再次培育', '开放赛馬娘故事', '培育结束')) or _is_event_complete(text):
-        home = ('前往主頁面', '前往主页面')
-        labels = home if any(t in text for t in home) else ('关闭',)
+    if has_home or '开放赛馬娘故事' in text or _is_event_complete(text):
+        labels = home if has_home else ('关闭',)
         targets = [i for i in items if i.score >= .9 and i.box[1] >= 700
-                   and (labels == home or i.box[1] < 1060) and normalize_for_match(i.text).rstrip('!！') in labels]
+                   and (has_home or i.box[1] < 1060) and normalize_for_match(i.text).rstrip('!！') in labels]
         pos = s.button(targets, targets[0].text) if len(targets) == 1 else None
         return ('train.finished', pos) if pos is not None else None
-    if '因子获得' in text:
-        return None
-    if '再次获得' in text:
+    if '因子获得' in text or '再次获得' in text:
         return None
     if spec or s.is_grade(items) or any(t in text for t in ('詳情', '详情', '历代', '获得', '報酬', '报酬', '已領取', '已领取', '新增粉絲', 'rank')):
         targets = [i for i in footer if normalize_for_match(i.text) in ('继续', '下一步', 'ok', '关闭')]
@@ -322,11 +318,9 @@ def _background(ctx, text, items, payload):
     delay = rem + 15 if rem and rem > 0 else s.DEFAULT_AUTO_TRAIN_MINUTES * 60
     # 菜单轮询中途触发红线时，异常出口也必须知道已扣 TP。
     payload['backgrounded'] = False
-    if _return_home(ctx, text, items):
-        payload['backgrounded'] = True
+    payload['backgrounded'] = _return_home(ctx, text, items)
     reason = '自主训练已启动并放后台' if payload['backgrounded'] else '自主训练已启动（待人工回主页）'
-    return TaskResult(Status.WAITING, reason, now_local() + timedelta(seconds=delay),
-                      spent_tp=ctx.settings['tp_cost'], payload=payload)
+    return TaskResult(Status.WAITING, reason, now_local() + timedelta(seconds=delay), payload=payload)
 
 
 def _confirm(ctx, frame, items, payload):
@@ -364,7 +358,7 @@ def _confirm(ctx, frame, items, payload):
         frame, spec = s.observe(ctx, (s.TRAIN_PANEL,))
         if spec == s.TRAIN_PANEL:
             payload['panel_entered'] = True
-            result = _panel(ctx, frame, spent=ctx.settings['tp_cost'])
+            result = _panel(ctx, frame)
             return replace(result, payload=payload | result.payload)
         text, items = _running(ctx, frame)
         if text:
@@ -401,85 +395,43 @@ def _resume_settlement(ctx, frame, header, text):
     if '确认技能進化' in header or ('技能進化' in text and any(
             i.score >= .9 and i.text == '技能進化！' and 800 <= i.box[1] <= 890
             for i in s.settlement(ctx, frame)[1])):
-        if ctx.settings['dry_run']:
-            return TaskResult(Status.SKIPPED, '演练模式跳过培育结算')
-        frame, spec = resolve_evolutions(ctx)
-        return _settle(ctx, spec, frame)
+        return _settle(ctx, s.TRAIN_EVO, frame)
     if '赛馬娘詳情' in header and '培育資訊' in text and (
             ctx.engine.ocr_roi_text(frame, (349, 203, 190, 33)) == '自主訓練賽馬娘'):
         return _settle(ctx, None, frame)
 
 
 def _resume(ctx, spec, frame, text, items, header, payload, allow_retire):
-    if not allow_retire and (is_hall_of_fame_limit_dialog(text) or '殿堂赛馬娘一覽' in header):
+    limit = is_hall_of_fame_limit_dialog(text)
+    hall = '殿堂赛馬娘一覽' in header
+    if not allow_retire and (limit or hall):
         raise s.Review('单轮转籍后仍遇殿堂上限，防止死循环停止')
     if spec is None and '培育结束' in text:
         final, boxes = s.settlement(ctx, frame)
         if '再次培育' in final and '前往主頁面' in final:
             return _settle(ctx, None, frame, initial=(final, boxes))
-    if is_hall_of_fame_limit_dialog(text):
+    if limit:
         return handle_limit(ctx, frame, items, payload)
     if spec is None and (result := _resume_settlement(ctx, frame, header, text)):
         return result
-    if ctx.settings['hall_limit_policy'] in ('auto', 'filter') and '殿堂赛馬娘一覽' in header:
+    if hall and ctx.settings['hall_limit_policy'] in ('auto', 'filter'):
         if ctx.settings['dry_run']:
             return handle_limit(ctx, frame, items, payload, rehearse=True)
         return handle_limit(ctx, frame, items, payload, from_list=True)
 
 
-def _opening_dialog(opening, frame, text, items, payload, seen):
-    opening.watch.protected = True
-    if '继续培育' not in text:
-        return opening.rental(frame, text, items)
-    ctx, watch = opening.ctx, opening.watch
-    edges, edge_items = s.read(ctx, frame, (0, 0, 720, 210), (35, 925, 650, 320))
-    page = edges + text
-    # 原正文与页脚恰好切断两钮，保留原红线文本并同帧补读完整按钮。
-    extra, dialog = s.read(ctx, frame, (45, 270, 630, 710))
-    if not is_continue_career_dialog(frame, page + extra, dialog):
-        if sum(normalize_for_match(i.text) == '继续' for i in dialog) > 1:
-            raise s.Review('继续培育按钮不唯一')
-        # 灰色删除入口先于双按钮淡入，不据此判定为删除确认。
-        s.reject_destructive(normalize_for_match(''.join(
-            i.text for i in (*edge_items, *items, *dialog)
-            if not (i.box[0] >= 360 and i.box[1] < 400 and i.text in ('刪除資料', '删除资料')))))
-        sleep(.15)
-        return
-    if ctx.settings['dry_run']:
-        return TaskResult(Status.SKIPPED, '演练模式跳过继续培育弹窗', payload=payload)
-    key = ('continue_career', '繼續')
-    if key not in seen:
-        seen.add(key)
-        s.tap(ctx, 'train.continue_career', (520, 920))
+def _progress_or_wait(watch, changed):
+    if changed:
         watch.progress(monotonic())
-    elif monotonic() - watch.last_action > 8:
-        raise s.Review('继续培育弹窗点击未生效')
     else:
         sleep(.15)
-
-
-def _navigate(opening, frame, spec, seen, carousel):
-    if result := _balance(opening.ctx):
-        return result
-    if spec not in (s.INHERIT_TITLE, s.SCENARIO_TITLE) and opening.navigate(frame, spec, seen, carousel):
-        opening.watch.progress(monotonic())
-    else:
-        sleep(.15)
-
-
-def _retry_home(ctx, spec, seen, watch, items, buttons):
-    # 连接常需 4～6 秒，过早补点会在切页瞬间打开劇本一覽。
-    if spec != COMMON_HOME or seen != {('', '培育')} or monotonic() - watch.last_action < 8.0:
-        return False
-    s.tap(ctx, COMMON_HOME, s.button((*items, *buttons), '培育'))
-    return True
 
 
 def _start(ctx, payload, *, allow_retire=True):
     opening = setup.Opening(ctx, payload, s.OpeningWatch(monotonic()))
     settlement = (s.TRAIN_HISTORY, s.TRAIN_END, s.TRAIN_AWAKEN, s.TRAIN_EVO, s.GRADE, s.GRADE_TITLE, s.TRAIN_RANK)
     expected = (s.TRAIN_PANEL, *settlement, s.TRAIN_MODE, COMMON_HOME)
-    seen, seen_retry_home, carousel = set(), False, setup.Carousel()
+    seen = set()
     prev_frame, watch = None, opening.watch
     while monotonic() < watch.deadline:
         frame, spec = s.observe(ctx, (*opening_pages(seen), *expected))
@@ -489,8 +441,9 @@ def _start(ctx, payload, *, allow_retire=True):
         if spec in settlement:
             return _settle(ctx, spec, frame)
         if spec in (s.SCENARIO, s.INHERIT, s.SUPPORT_READY, s.SUPPORT, s.INHERIT_TITLE, s.SCENARIO_TITLE):
-            if result := _navigate(opening, frame, spec, seen, carousel):
+            if result := _balance(ctx):
                 return result
+            _progress_or_wait(watch, opening.navigate(frame, spec, seen))
             expected = (s.TRAIN_PANEL, s.TRAIN_MODE)
             continue
         previous, prev_frame = prev_frame, frame
@@ -499,8 +452,10 @@ def _start(ctx, payload, *, allow_retire=True):
             continue
         text, items = s.read(ctx, frame, (45, 270, 630, 650))
         if is_rental_auto_select_dialog(text) or '继续培育' in text:
-            if result := _opening_dialog(opening, frame, text, items, payload, seen):
+            result = opening.dialog(frame, text, items, seen, monotonic())
+            if isinstance(result, TaskResult):
                 return result
+            _progress_or_wait(watch, result)
             continue
         header, titles = s.read(ctx, frame, (0, 0, 720, 210))
         if result := _resume(ctx, spec, frame, text, items, header, payload, allow_retire):
@@ -520,14 +475,13 @@ def _start(ctx, payload, *, allow_retire=True):
         opening.confirm_ready_at = None
         if spec != COMMON_HOME and (result := _balance(ctx)):
             return result
-        retry_home = not seen_retry_home and _retry_home(ctx, spec, seen, watch, items, buttons)
-        seen_retry_home |= retry_home
-        if retry_home or opening.advance(frame, spec, header, text, items, footer, buttons, seen, carousel):
+        advanced = opening.advance(frame, spec, header, text, items, footer, buttons, seen, monotonic())
+        if advanced:
             if ('', '培育') in seen or ('', '一般模式') in seen or any(label == '下一步' for _, label in seen):
-                home = (COMMON_HOME,) if not retry_home and seen == {('', '培育')} else ()
+                home = (COMMON_HOME,) if not opening.retried_home and seen == {('', '培育')} else ()
                 expected = (s.TRAIN_PANEL, s.TRAIN_MODE, *home)
             watch.progress(monotonic())
-        elif spec or setup.setup_action(header, text, footer, seen) or setup.next_label(spec, seen, header, footer):
+        elif spec or advanced is False:
             watch.misses = 0
         elif allow_retire and not (opening.requested and not opening.accepted):
             watch.unknown(ctx, frame, monotonic(), (*titles, *items, *buttons))

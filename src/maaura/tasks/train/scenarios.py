@@ -161,16 +161,43 @@ class Opening:
         self.last_deck = None
         self.confirm_ready_at = None
         self.watch = watch
+        self.carousel = Carousel()
+        self.retried_home = False
 
-    def rental(self, frame, text, items):
+    def continue_ready(self, frame, text, items):
+        edges, edge_items = s.read(self.ctx, frame, (0, 0, 720, 210), (35, 925, 650, 320))
+        # 原正文与页脚恰好切断两钮，保留原红线文本并同帧补读完整按钮。
+        extra, dialog = s.read(self.ctx, frame, (45, 270, 630, 710))
+        if g.is_continue_career_dialog(frame, edges + text + extra, dialog):
+            return True
+        if sum(normalize_for_match(i.text) == '继续' for i in dialog) > 1:
+            raise s.Review('继续培育按钮不唯一')
+        # 灰色删除入口先于双按钮淡入，不据此判定为删除确认。
+        s.reject_destructive(normalize_for_match(''.join(
+            i.text for i in (*edge_items, *items, *dialog)
+            if not (i.box[0] >= 360 and i.box[1] < 400 and i.text in ('刪除資料', '删除资料')))))
+        return False
+
+    def dialog(self, frame, text, items, seen, now):
+        self.watch.protected = True
+        if '继续培育' in text:
+            if not self.continue_ready(frame, text, items):
+                return False
+            if self.ctx.settings['dry_run']:
+                return TaskResult(Status.SKIPPED, '演练模式跳过继续培育弹窗', payload=self.payload)
+            key = ('continue_career', '繼續')
+            if key in seen:
+                if now - self.watch.last_action > 8:
+                    raise s.Review('继续培育弹窗点击未生效')
+                return False
+            seen.add(key)
+            s.tap(self.ctx, 'train.continue_career', (520, 920))
+            return True
         self.watch.misses = 0
         before = self.toggles, self.accepted
         if result := self.handle_rental(frame, text, items):
             return result
-        if before != (self.toggles, self.accepted):
-            self.watch.progress(monotonic())
-        else:
-            sleep(.15)
+        return before != (self.toggles, self.accepted)
 
     def handle_rental(self, frame, text, items):
         if self.accepted:
@@ -202,6 +229,10 @@ class Opening:
                     break
 
     def prepare(self, page, frame):
+        if page == 'scenario':
+            turns = self.carousel.turns
+            if not self.carousel.select(self.ctx, frame):
+                return self.carousel.turns != turns
         if page == 'inherit' and self.inherit != 'keep' and not self.accepted:
             if self.requested:
                 return False
@@ -244,13 +275,14 @@ class Opening:
             self.payload['schedule_applied'] = self.schedule
         return True
 
-    def navigate(self, frame, spec, seen, carousel):
+    def navigate(self, frame, spec, seen):
+        if spec in (s.INHERIT_TITLE, s.SCENARIO_TITLE):
+            return False
         if spec == s.SCENARIO:
             if ('scenario', '繼續') in seen:
                 return False
-            turns = carousel.turns
-            if not carousel.select(self.ctx, frame):
-                return carousel.turns != turns
+            if (changed := self.prepare('scenario', frame)) is not None:
+                return changed
             s.tap(self.ctx, spec, s.DECIDE)
             seen.add(('scenario', '繼續'))
             return True
@@ -267,15 +299,24 @@ class Opening:
         seen.add(('support', '開始培育！'))
         return True
 
-    def advance(self, frame, spec, header, text, items, footer, buttons, seen, carousel):
+    def advance(self, frame, spec, header, text, items, footer, buttons, seen, now) -> bool | None:
+        # 连接常需 4～6 秒，过早补点会在切页瞬间打开劇本一覽。
+        if (spec == COMMON_HOME and not self.retried_home and seen == {('', '培育')}
+                and now - self.watch.last_action >= 8):
+            s.tap(self.ctx, spec, s.button((*items, *buttons), '培育'))
+            self.retried_home = True
+            return True
         action = setup_action(header, text, footer, seen)
         if action:
             if action[0] == 'schedule' and self.schedule != 'auto_load':
                 return self.prompt(text, items, seen)
-            return _advance(self.ctx, frame, action, seen, carousel, self)
+            return _advance(self.ctx, frame, action, seen, self)
         label = next_label(spec, seen, header, footer)
+        # 未知页才交给诊断；已识别但按钮尚未就绪或已点过时只等下一帧。
+        if not label:
+            return None
         key = (header if label == '下一步' else '', label)
-        if not label or key in seen:
+        if key in seen:
             return False
         s.tap(self.ctx, spec or 'train.setup', s.button((*items, *buttons), label))
         seen.add(key)
@@ -375,7 +416,7 @@ def _load_slot(ctx, slot):
     raise s.Review(f'未核实我的赛程表{slot}载入完成')
 
 
-def _advance(ctx, frame, action, seen, carousel, opening):
+def _advance(ctx, frame, action, seen, opening):
     page, label, roi = action
     if (page, label) in seen:
         return False
@@ -383,10 +424,6 @@ def _advance(ctx, frame, action, seen, carousel, opening):
         return changed
     if page == 'support' and g.is_support_start_disabled(frame):
         return False
-    if page == 'scenario':
-        turns = carousel.turns
-        if not carousel.select(ctx, frame):
-            return carousel.turns != turns
     targets = s.read(ctx, frame, roi)[1]
     ready = [i for i in targets if i.score >= .90]
     # 标题可能先于按钮淡入；缺失时沿用外层截止时间，歧义仍立即停手。
