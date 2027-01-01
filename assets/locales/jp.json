@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "region": "jp",
+  "redline": {
+    "gem_currency": ["ジュエル", "有償ジュエル", "無償ジュエル"],
+    "gem_spend_verbs": ["使用", "消費", "購入", "交換", "支払う", "使う"],
+    "gem_strong_words": ["ガチャ確認", "ガチャを引く", "1回引く", "10回引く"],
+    "reward_verbs": ["獲得", "報酬", "受け取る"],
+    "ask_refill_words": ["回復", "TP回復", "RP回復", "アイテムを使用", "タフネス30", "にんじんゼリー"],
+    "refill_item_words": ["タフネス30", "にんじんゼリー"],
+    "gacha_labels": ["ガチャ"],
+    "crystal_words": ["虹の解放結晶"],
+    "crystal_consume_verbs": ["使用", "消費", "使う"]
+  },
+  "service_notice": {
+    "maintenance": ["メンテナンス", "緊急メンテナンス"],
+    "app_update": ["アップデート", "バージョンアップ"],
+    "date_changed": ["日付が変わりました"],
+    "connection_error": ["通信エラー"],
+    "loading": ["読み込み中", "ダウンロード中", "Connecting", "Now Loading"]
+  },
+  "safe_actions": {
+    "close": ["閉じる"], "cancel": ["キャンセル"], "ok": ["決定", "OK"],
+    "continue": ["続ける"], "skip": ["スキップ"], "back": ["戻る"]
+  },
+  "race": {
+    "surfaces": ["芝", "ダート"], "distances": ["短距離", "マイル", "中距離", "長距離"],
+    "styles": ["逃げ", "先行", "差し", "追込"], "stats": ["スピード", "スタミナ", "パワー", "根性", "賢さ"]
+  }
+}
