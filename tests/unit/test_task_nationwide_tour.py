@@ -31,6 +31,10 @@ class Frame(dict):
     ndim = 3
     shape = (1280, 720, 3)
 
+    def __array__(self, dtype=None, copy=None):
+        # 字典只描述业务锚点，像素层提供非黑屏、非加载的普通底色。
+        return np.full(self.shape, 180, dtype=dtype or np.uint8)
+
 
 class TourTests(TestCase):
     def setUp(self):
@@ -322,12 +326,20 @@ class TourTests(TestCase):
         self.assertEqual(self.taps[4:], [(365, 1080)]*2)
         fallback.assert_not_called()
 
-    def test_reward_timeout_boundary(self):
+    def test_reward_animation_twenty_seconds_per_stage(self):
         self.probe_clock()
-        self.assertEqual(self.play(DUE, *([DUE]*30)).status, S.NEEDS_REVIEW)
+        reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}
+        result = self.play(DUE, *([{}]*40), reward, *([reward]*40), BUSY)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(self.taps, [(132, 609), (360, 1170)])
+
+    def test_reward_timeout_boundary(self):
+        fallback = self.probe_clock()
+        self.assertEqual(self.play(DUE, *([DUE]*60)).status, S.NEEDS_REVIEW)
         self.assertEqual(self.taps, [(132, 609)])
         reward = {s.RESULT: '巡演完成', s.CLOSE: '關閉'}
-        self.assertEqual(self.play(DUE, reward, *([{}]*30)).status, S.RECOVERABLE)
+        fallback.side_effect = lambda *a, **kw: ProbeOutcome('wait', '加载')
+        self.assertEqual(self.play(DUE, reward, *([{}]*60)).status, S.RECOVERABLE)
         self.assertEqual(self.taps, [(132, 609), (360, 1170)])
 
     def test_success_without_dump(self):

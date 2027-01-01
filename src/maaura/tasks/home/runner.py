@@ -21,6 +21,20 @@ from maaura.vision.redline import (DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS, 
                                    check_gem_screen, check_spend_guard)
 
 
+DESKTOP = ('游戏中心', '遊戲中心', '每日新发现', '每日新發現', '系统应用', '系統應用', '应用商店', '應用商店')
+HOME_TAB_ICON = ScreenSpec('home.tab_unselected', (HOME_TAB_UNSELECTED_ANCHOR,))
+ICON_CHARS = str.maketrans('後遊戲圖連線錯誤標題畫', '后游戏图连线错误标题画')
+UNSAFE_DIALOG = (*GEM_SPEND_VERBS, '宝石', '购买', '道具', '刪除', '删除', '取消')
+ARENA_RETRY = ('再次參賽', '再次参賽', '再次参赛')
+ARENA_RESULTS = ('所有競賽結果', '分數資訊')
+PROGRESS = {'startup': ('遊戲啟動中', (234, 1125, 122, 36)),
+            'downloading': ('資料下載中', (27, 1077, 132, 36))}
+SERVICE_STOPS = {
+    COMMON_MAINTENANCE: (TaskStatus.MAINTENANCE, '官服维护中'),
+    COMMON_APP_UPDATE: (TaskStatus.APP_UPDATE_REQUIRED, '检测到客户端强制更新，请手动安装新版本后恢复挂机'),
+}
+
+
 def _refresh(ctx, frame, *, sleep_fn=time.sleep):
     # 刚回主页时任务横幅可能遮住顶栏，不能用旧帧推断新帧仍是主页。
     for attempt in range(4):
@@ -47,38 +61,26 @@ def _refresh(ctx, frame, *, sleep_fn=time.sleep):
     return TaskStatus.SUCCESS, '已回主页'
 
 
-DESKTOP = ('游戏中心', '遊戲中心', '每日新发现', '每日新發現', '系统应用', '系統應用', '应用商店', '應用商店')
-
-
 def _unique(items, label, left, top, right, bottom):
     return sum(i.text == label and i.score >= .9 and left <= x+w/2 <= right and top <= y+h/2 <= bottom
                for i in items for x, y, w, h in [i.box]) == 1
 
 
-def _race_tab(ctx, frame, items):
-    return (_unique(items, '競賽', 30, 155, 160, 215) and _unique(items, '隊伍競技場', 80, 850, 340, 965)
-            and _home_tab_ready(ctx, frame, items))
-
-
-def _challenge_hub(ctx, frame, items):
-    return (_unique(items, '每日挑戰內容', 260, 740, 540, 815)
+def _tab_screen(items):
+    if _unique(items, '競賽', 30, 155, 160, 215) and _unique(items, '隊伍競技場', 80, 850, 340, 965):
+        return 'home.race_tab'
+    if (_unique(items, '每日挑戰內容', 260, 740, 540, 815)
             and _unique(items, '每日競賽', 90, 950, 340, 1040)
-            and _unique(items, '每日傳奇競賽', 370, 950, 640, 1040)
-            and _home_tab_ready(ctx, frame, items))
-
-
-def _story_tab(ctx, frame, items):
+            and _unique(items, '每日傳奇競賽', 370, 950, 640, 1040)):
+        return 'home.challenge_hub'
     titles = [i for i in items if i.box[1] < 220 and i.text.lstrip('↺↻⟳⟲ ') == '故事']
-    return (len(titles) == 1 and _unique(titles, titles[0].text, 30, 150, 160, 220)
-            and _unique(items, '主線故事', 100, 860, 320, 970)
-            and _home_tab_ready(ctx, frame, items))
+    if (len(titles) == 1 and _unique(titles, titles[0].text, 30, 150, 160, 220)
+            and _unique(items, '主線故事', 100, 860, 320, 970)):
+        return 'home.story_tab'
 
 
 def _read_roi(ctx, frame, roi):
     return ctx.engine.ocr_roi(frame, roi, only_rec=True)
-
-
-HOME_TAB_ICON = ScreenSpec('home.tab_unselected', (HOME_TAB_UNSELECTED_ANCHOR,))
 
 
 def _home_tab_ready(ctx, frame, items):
@@ -94,6 +96,12 @@ def _home_tab_ready(ctx, frame, items):
     return hit is not None and not hit.is_redline and hit.screen_id == HOME_TAB_ICON.screen_id
 
 
+def _advance(ctx, screen, x, y, *, danger=False):
+    ctx.check_cancelled()
+    ctx.engine.tap(x, y, asserted_screen=screen, allow_danger_band=danger)
+    return None, 'advance'
+
+
 def _date_dialog(ctx, frame, items, text, *, localized):
     if localized:
         if unsafe_download(text) or '取消' in text:
@@ -105,11 +113,7 @@ def _date_dialog(ctx, frame, items, text, *, localized):
             return None, 'hold'
         x, y, w, h = buttons[0].box
         point = (x+w//2, y+h//2) if 0 <= x < x+w <= 720 and 0 <= y < y+h <= DANGER_Y_MIN else None
-    if not point:
-        return None, 'hold'
-    ctx.check_cancelled()
-    ctx.engine.tap(*point, asserted_screen=COMMON_DATE_CHANGED, allow_danger_band=False)
-    return None, 'advance'
+    return _advance(ctx, COMMON_DATE_CHANGED, *point) if point else (None, 'hold')
 
 
 def _recover(ctx, frame, *, starting, localized=False):
@@ -117,11 +121,12 @@ def _recover(ctx, frame, *, starting, localized=False):
     ctx.check_cancelled()
     text = normalize_for_match(''.join(i.text for i in items))
     # 普通页余额不是消费；跨日确认和带关闭按钮的未知弹窗仍按严格规则复核。
-    strict = localized or is_date_changed_text(text) or any(normalize_for_match(i.text) == '关闭' for i in items)
+    date_changed = localized or is_date_changed_text(text)
+    strict = date_changed or any(normalize_for_match(i.text) == '关闭' for i in items)
     for verdict in (check_gem_screen(text), check_spend_guard(text, strict_currency=strict)):
         if verdict.blocked:
             return verdict.reason, 'blocked'
-    if localized or is_date_changed_text(text):
+    if date_changed:
         return _date_dialog(ctx, frame, items, text, localized=localized)
     # 2.30.5 启动进度条仍保留版本号和版权角标，不能当成待点击的标题页。
     for action, (label, roi) in PROGRESS.items():
@@ -130,9 +135,7 @@ def _recover(ctx, frame, *, starting, localized=False):
     if not text or any(word in text for word in ('connecting', 'loading', '下載中', '下载中')):
         return None, 'loading'
     if cancel := continue_career_cancel(frame, text, items):
-        ctx.check_cancelled()
-        ctx.engine.tap(*cancel, asserted_screen='home.continue_career', allow_danger_band=False)
-        return None, 'advance'
+        return _advance(ctx, 'home.continue_career', *cancel)
     if dialog := _startup_dialog(ctx, frame, items, text):
         return dialog
     reason, action = _navigate(ctx, frame, items, text, starting)
@@ -144,28 +147,15 @@ def _recover(ctx, frame, *, starting, localized=False):
             allow_danger_band=False, cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
     except RedlineViolationError as exc:
         return str(exc), 'blocked'
-    if decision.action == 'service_notice':
-        if decision.service_kind in (COMMON_MAINTENANCE, COMMON_APP_UPDATE):
-            return decision.reason, decision.service_kind
-        # 跨日、下载、连线异常须由专用规则复核，不能用通用按钮替代。
-        return None, 'hold'
+    # 跨日、下载、连线异常须由专用规则复核，不能用通用按钮替代。
+    if decision.action == 'service_notice' and decision.service_kind in SERVICE_STOPS:
+        return decision.reason, decision.service_kind
     if decision.action == 'wait':
         return None, 'loading'
     if decision.action == 'dismissed':
         ctx.log(f'已清除新弹窗「{decision.matched_label}」，请补模板，样本：{decision.sample_path}')
         return None, 'advance'
     return None, 'hold'
-
-
-ICON_CHARS = str.maketrans('後遊戲圖連線錯誤標題畫', '后游戏图连线错误标题画')
-UNSAFE_DIALOG = (*GEM_SPEND_VERBS, '宝石', '购买', '道具', '刪除', '删除', '取消')
-
-
-def _conn_error(ctx, items, text):
-    if any(v in text for v in (*UNSAFE_DIALOG, '维护', '維護', '更新')):
-        return None, 'hold'
-    return _dialog_action(ctx, items, ('连线错误', 320, 390, 400, 435), ('返回游戏标题画面', '返回标题画面'),
-                          (550, 730), ('返回标题', 310, 790, 410, 875), 'home.conn_error', 'advance')
 
 
 def _dialog_action(ctx, items, title, hints, rows, button, screen, action):
@@ -179,10 +169,6 @@ def _dialog_action(ctx, items, title, hints, rows, button, screen, action):
         return None, 'hold'
     ctx.engine.tap(x+w//2, y+h//2, asserted_screen=screen, allow_danger_band=False)
     return None, action
-
-
-ARENA_RETRY = ('再次參賽', '再次参賽', '再次参赛')
-ARENA_RESULTS = ('所有競賽結果', '分數資訊')
 
 
 def _arena_exit(ctx, frame, items, text):
@@ -206,9 +192,7 @@ def _arena_exit(ctx, frame, items, text):
         local = _read_roi(ctx, frame, (460, 1174, 120, 56))
         if len(local) != 1 or local[0].text not in labels or not local[0].score >= .90:
             return None, 'hold'
-    ctx.check_cancelled()
-    ctx.engine.tap(573, 1179, asserted_screen='home.arena_done_continue', allow_danger_band=True)
-    return None, 'advance'
+    return _advance(ctx, 'home.arena_done_continue', 573, 1179, danger=True)
 
 
 def _left_exit(ctx, frame, items, text):
@@ -224,8 +208,7 @@ def _left_exit(ctx, frame, items, text):
                         and 560 <= i.box[1] <= 660 for i in items)
                 and _unique(items, '取消', 150, 805, 250, 860)
                 and (frame[800:860, 80:320, :3].min(axis=2) > 215).mean() > .70):
-            ctx.engine.tap(200, 832, asserted_screen='home.daily_ticket_cancel', allow_danger_band=False)
-            return None, 'advance'
+            return _advance(ctx, 'home.daily_ticket_cancel', 200, 832)
         return None, 'hold'
     # 巡演完成页禁用系统返回，右侧再次巡演只能用作定位锚点。
     if ('购买' in text or '消耗' in text
@@ -238,14 +221,11 @@ def _left_exit(ctx, frame, items, text):
             and _unique(items, '繼續', 310, 1152, 410, 1202)):
         b, g, r = frame[1152:1202, 250:470, :3].astype(np.int16).transpose(2, 0, 1)
         if ((g > 160) & (g-r > 30) & (g-b > 30)).mean() > .70:
-            ctx.check_cancelled()
-            ctx.engine.tap(360, 1177, asserted_screen=TOUR_RESULT_CONTINUE.screen_id, allow_danger_band=True)
-            return None, 'advance'
+            return _advance(ctx, TOUR_RESULT_CONTINUE.screen_id, 360, 1177, danger=True)
     if (_unique(items, '全國巡演首頁', 80, 1140, 320, 1210)
             and _unique(items, '再次巡演', 400, 1140, 620, 1210)
             and (frame[1140:1205, 80:330, :3].min(axis=2) > 215).mean() > .60):
-        ctx.engine.tap(202, 1175, asserted_screen='home.tour_result_exit', allow_danger_band=True)
-        return None, 'advance'
+        return _advance(ctx, 'home.tour_result_exit', 202, 1175, danger=True)
     return None, 'hold'
 
 
@@ -259,15 +239,15 @@ def _startup_dialog(ctx, frame, items, text):
                 or not any(i.score >= .9 and i.box[0] >= 350 and 1145 <= i.box[1] <= 1210
                            and any(label in normalize_for_match(i.text) for label in starts) for i in items)):
             return None, 'hold'
-        ctx.engine.tap(200, 1180, asserted_screen='home.train_confirm_cancel', allow_danger_band=True)
-        return None, 'advance'
-    if '连线错误' in text.translate(ICON_CHARS):
-        return _conn_error(ctx, items, text)
-    if (allowed := login_reward_allowed(items, text)) is not None:
-        if not allowed:
+        return _advance(ctx, 'home.train_confirm_cancel', 200, 1180, danger=True)
+    translated = text.translate(ICON_CHARS)
+    if '连线错误' in translated:
+        if any(v in text for v in (*UNSAFE_DIALOG, '维护', '維護', '更新')):
             return None, 'hold'
-        ctx.engine.tap(360, 640, asserted_screen='home.login_reward', allow_danger_band=False)
-        return None, 'advance'
+        return _dialog_action(ctx, items, ('连线错误', 320, 390, 400, 435), ('返回游戏标题画面', '返回标题画面'),
+                              (550, 730), ('返回标题', 310, 790, 410, 875), 'home.conn_error', 'advance')
+    if (allowed := login_reward_allowed(items, text)) is not None:
+        return _advance(ctx, 'home.login_reward', 360, 640) if allowed else (None, 'hold')
     if (any(i.text in (*ARENA_RETRY, *ARENA_RESULTS) for i in items)
             or any(label in text for label in ('购买每日竞赛券', '每日竞赛券不足', '巡演完成', '再次巡演'))):
         return _left_exit(ctx, frame, items, text)
@@ -275,19 +255,16 @@ def _startup_dialog(ctx, frame, items, text):
     if (_unique(items, '可購買高級通行證', 340, 400, 380, 430)
             and _unique(items, '取消', 185, 815, 215, 850)
             and _unique(items, '購買', 500, 815, 535, 850)):
-        ctx.engine.tap(200, 832, asserted_screen='home.pass_cancel', allow_danger_band=False)
-        return None, 'advance'
+        return _advance(ctx, 'home.pass_cancel', 200, 832)
     # 空白公告的关闭键位于危险带，不能复用通用关闭按钮规则。
     if (len(items) == 2 and _unique(items, '公告', 345, 50, 375, 80)
             and _unique(items, '關閉', 345, 1170, 375, 1195)):
-        ctx.engine.tap(360, 1181, asserted_screen='home.blank_notice', allow_danger_band=True)
-        return None, 'advance'
+        return _advance(ctx, 'home.blank_notice', 360, 1181, danger=True)
     if (_unique(items, '禮物盒', 330, 50, 390, 80)
             and _unique(items, '領取紀錄', 500, 120, 560, 150)
             and _unique(items, '關閉', 180, 1165, 225, 1200)):
-        ctx.engine.tap(201, 1181, asserted_screen='home.gift_box_close', allow_danger_band=True)
-        return None, 'advance'
-    if '更换app图示' in text.translate(ICON_CHARS) or '确认更换后将关闭游戏' in text.translate(ICON_CHARS):
+        return _advance(ctx, 'home.gift_box_close', 201, 1181, danger=True)
+    if '更换app图示' in translated or '确认更换后将关闭游戏' in translated:
         if any(v in text for v in UNSAFE_DIALOG):
             return None, 'hold'
         return _dialog_action(ctx, items, ('更换app图示', 340, 315, 380, 345), ('确认更换后将关闭游戏',),
@@ -300,8 +277,7 @@ def _navigate(ctx, frame, items, text, starting):
     if any(word in text for word in DESKTOP):
         return None, 'desktop'
     if point := login_close_point(items, text):
-        ctx.engine.tap(*point, asserted_screen='home.close_ocr', allow_danger_band=False)
-        return None, 'advance'
+        return _advance(ctx, 'home.close_ocr', *point)
     labels = {normalize_for_match(i.text) for i in items}
     if labels & {'关闭', 'skip'}:
         return None, 'hold'
@@ -311,19 +287,11 @@ def _navigate(ctx, frame, items, text, starting):
             ctx.engine.press_key(BACK_KEY)
         return None, 'loading'
     if is_title_screen(items, text):
-        ctx.engine.tap(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
-        return None, 'advance'
+        return _advance(ctx, 'home.title_screen', 360, 640)
     # 一级页系统返回键无效，只有标题、入口与底栏同帧定位才允许切页。
-    if not any(w in text for w in ('确定', '确认', '取消')):
-        if _race_tab(ctx, frame, items):
-            screen = 'home.race_tab'
-        elif _challenge_hub(ctx, frame, items):
-            screen = 'home.challenge_hub'
-        else:
-            screen = 'home.story_tab' if _story_tab(ctx, frame, items) else None
-        if screen:
-            ctx.engine.tap(*HOME_TAB, asserted_screen=screen, allow_danger_band=True)
-            return None, 'advance'
+    if (not any(w in text for w in ('确定', '确认', '取消'))
+            and (screen := _tab_screen(items)) and _home_tab_ready(ctx, frame, items)):
+        return _advance(ctx, screen, *HOME_TAB, danger=True)
     return None, 'hold'
 
 
@@ -339,10 +307,8 @@ def _expected(ctx):
     if not root.joinpath(template).is_file():
         ctx.log(f'缺少 {template}，本轮禁用登录奖励图标跳过')
         expected = tuple(spec for spec in expected if spec != LOGIN_SKIP)
-    for spec in (*HOME_TAB_SCREENS, BACK_GREEN, TOUR_RESULT_CONTINUE):
-        if all(root.joinpath(a.template).is_file() for a in spec.anchors):
-            expected += (spec,)
-    return expected
+    return expected + tuple(spec for spec in (*HOME_TAB_SCREENS, BACK_GREEN, TOUR_RESULT_CONTINUE)
+                            if all(root.joinpath(a.template).is_file() for a in spec.anchors))
 
 
 def _finish(ctx, started, status, reason):
@@ -386,10 +352,6 @@ def _wait_data_download(ctx, start_frame, sleep_fn, monotonic_fn, timeout_s=600.
         return start_frame, TaskResult(TaskStatus.BLOCKED_REDLINE, str(exc))
 
 
-PROGRESS = {'startup': ('遊戲啟動中', (234, 1125, 122, 36)),
-            'downloading': ('資料下載中', (27, 1077, 132, 36))}
-
-
 def _wait_progress(ctx, action, sleep_fn, monotonic_fn):
     label, roi = PROGRESS[action]
     deadline = monotonic_fn() + (600 if action == 'downloading' else 180)
@@ -409,17 +371,10 @@ def _wait_progress(ctx, action, sleep_fn, monotonic_fn):
     return TaskStatus.MAINTENANCE, f'{label}等待超时，保留现场稍后复查'
 
 
-def _should_restart(ctx, stagnant, escaping, restarted, action):
-    return (stagnant >= 12 and not (escaping or restarted) and action != 'desktop'
-            and ctx.settings['auto_restart_on_stuck'])
-
-
 def _recover_unknown(ctx, frame, starting, sleep_fn, monotonic_fn):
     reason, action = _recover(ctx, frame, starting=starting)
-    if action == COMMON_MAINTENANCE:
-        return action, (TaskStatus.MAINTENANCE, '官服维护中')
-    if action == COMMON_APP_UPDATE:
-        return action, (TaskStatus.APP_UPDATE_REQUIRED, '检测到客户端强制更新，请手动安装新版本后恢复挂机')
+    if action in SERVICE_STOPS:
+        return action, SERVICE_STOPS[action]
     if reason:
         return action, (TaskStatus.BLOCKED_REDLINE, reason)
     if action == 'icon_change':
@@ -427,26 +382,17 @@ def _recover_unknown(ctx, frame, starting, sleep_fn, monotonic_fn):
         for _ in range(10):
             ctx.check_cancelled()
             sleep_fn(.25)
-    if action in PROGRESS:
-        return action, _wait_progress(ctx, action, sleep_fn, monotonic_fn)
-    return action, None
-
-
-def _update(ctx, frame, tried, sleep_fn, monotonic_fn):
-    if tried or not ctx.settings['auto_official_apk_update']:
-        return '检测到客户端强制更新，请手动安装新版本后恢复挂机'
-    outcome = perform_official_apk_update(ctx.engine, frame, runtime_root=ctx.runtime_root,
-                                          check_cancelled=ctx.check_cancelled, log_fn=ctx.log,
-                                          sleep_fn=sleep_fn, monotonic_fn=monotonic_fn)
-    return None if outcome.ok else outcome.reason
+    return action, _wait_progress(ctx, action, sleep_fn, monotonic_fn) if action in PROGRESS else None
 
 
 def _service_notice(ctx, notice, frame, action, tried, sleep_fn, monotonic_fn):
-    if notice == COMMON_MAINTENANCE:
-        return action, (TaskStatus.MAINTENANCE, '官服维护中')
-    if notice == COMMON_APP_UPDATE:
-        reason = _update(ctx, frame, tried, sleep_fn, monotonic_fn)
-        return action, (TaskStatus.APP_UPDATE_REQUIRED, reason) if reason else None
+    if notice == COMMON_APP_UPDATE and not tried and ctx.settings['auto_official_apk_update']:
+        outcome = perform_official_apk_update(ctx.engine, frame, runtime_root=ctx.runtime_root,
+                                              check_cancelled=ctx.check_cancelled, log_fn=ctx.log,
+                                              sleep_fn=sleep_fn, monotonic_fn=monotonic_fn)
+        return action, None if outcome.ok else (TaskStatus.APP_UPDATE_REQUIRED, outcome.reason)
+    if notice in SERVICE_STOPS:
+        return action, SERVICE_STOPS[notice]
     if action != COMMON_DATE_CHANGED:
         reason, step = _recover(ctx, frame, starting=True, localized=True)
         if reason:
@@ -460,15 +406,16 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
     engine, nav = ctx.engine, ctx.navigator
     started, expected = nav.reset_perf(), _expected(ctx)
     unknown = stagnant = landscape = 0
-    action = None
-    inspected = loading = escaping = launched = restarted = apk_update_tried = False
+    unseen = object()
+    action, last = None, unseen
+    loading = escaping = launched = restarted = apk_update_tried = False
     for _ in range(ctx.settings['max_steps']):
         ctx.check_cancelled()
         nav.record_step()
         frame = engine.capture(tag='home')
         if isinstance(frame, np.ndarray) and frame.ndim >= 2 and frame.shape[1] > frame.shape[0]:
             landscape += 1
-            inspected, stagnant, unknown = False, 0, 0
+            last, stagnant, unknown = unseen, 0, 0
             if landscape < 3:
                 sleep_fn(.8)
                 continue
@@ -486,12 +433,13 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                 since = monotonic_fn()
             unknown += 1
             # 只累计与已过 L3 安全检查的帧完全相同的连续帧，桌面由自动拉起开关管理。
-            unchanged = inspected and np.array_equal(frame, last)
+            unchanged = last is not unseen and np.array_equal(frame, last)
             stagnant = stagnant + 1 if unchanged else 0
-            if _should_restart(ctx, stagnant, escaping, restarted, action):
+            if (stagnant >= 12 and not (escaping or restarted) and action != 'desktop'
+                    and ctx.settings['auto_restart_on_stuck']):
                 restart_game_app(engine, sleep_fn=sleep_fn)
                 restarted = launched = loading = True
-                inspected, stagnant, unknown = False, 0, 0
+                last, stagnant, unknown = unseen, 0, 0
             elif not unchanged and nav.should_trigger_l3(unknown, monotonic_fn() - since):
                 notice = detect_maintenance_or_update(engine, frame)
                 if notice in (COMMON_MAINTENANCE, COMMON_APP_UPDATE, COMMON_DATE_CHANGED):
@@ -499,33 +447,29 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                     if result:
                         return _finish(ctx, started, *result)
                     apk_update_tried |= notice == COMMON_APP_UPDATE
-                    inspected, stagnant, unknown, loading = False, 0, 0, True
+                    last, stagnant, unknown, loading = unseen, 0, 0, True
                     continue
                 if notice == COMMON_DATA_DOWNLOAD:
                     frame, outcome = _wait_data_download(ctx, frame, sleep_fn, monotonic_fn)
                     if outcome:
                         return _finish(ctx, started, outcome.status, outcome.reason)
-                    inspected, stagnant, unknown = False, 0, 0
+                    last, stagnant, unknown = unseen, 0, 0
                     hit = engine.match(frame, expected, redline_specs=REDLINES)
                     ctx.check_cancelled()
                 else:
-                    inspected, last, unknown = True, frame, 0
                     action, result = _recover_unknown(ctx, frame, loading or launched, sleep_fn, monotonic_fn)
                     if result:
                         return _finish(ctx, started, *result)
+                    last, unknown = (unseen if action in PROGRESS else frame), 0
                     if action == 'icon_change':
-                        launched = loading = inspected = False
-                        stagnant = unknown = 0
+                        launched, loading, last = False, False, unseen
                         continue
-                    if action in PROGRESS:
-                        inspected, stagnant, unknown = False, 0, 0
                     loading = action in ('desktop', 'loading', 'advance', *PROGRESS)
                     if action == 'desktop' and ctx.settings['auto_launch'] and not launched:
                         launch_game_app(engine, sleep_fn=sleep_fn)
-                        launched, inspected = True, False
+                        launched, last = True, unseen
         if hit is not None:
-            unknown = stagnant = 0
-            inspected = loading = False
+            last, unknown, stagnant, loading = unseen, 0, 0, False
             if result := _known(ctx, frame, hit, escaping, sleep_fn):
                 return _finish(ctx, started, *result)
             escaping |= hit.screen_id == COMMON_GACHA.screen_id

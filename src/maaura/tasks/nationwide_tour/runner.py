@@ -12,6 +12,10 @@ from maaura.vision.matcher import TemplateMatcher, match_color_points
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
 
+# 适配赛季、元旦新活动连跳动画，每次实际推进后重新计时。
+REWARD_ANIMATION_PROBE_S = 30.0
+
+
 class _OrEvent:
     def __init__(self, missing, host):
         self.missing, self.host = missing, host
@@ -32,17 +36,18 @@ class Probe:
         self.limit = self.deadline + 2 * timeout
         self.reset()
 
-    def reset(self):
+    def reset(self, *, advanced=False):
+        if advanced:
+            self.deadline = min(self.limit, time.monotonic() + self.timeout)
         self.misses = 0
         self.after = time.monotonic() + 1.5
 
-    def unknown(self, tour):
+    def unknown(self, tour, *, extend_wait=True):
         self.misses += 1
         if self.misses < 3 or time.monotonic() < self.after:
             return
-        if tour.fallback():
-            self.deadline = min(self.limit, time.monotonic() + self.timeout)
-        self.reset()
+        action = tour.fallback()
+        self.reset(advanced=action == 'dismissed' or (extend_wait and action == 'wait'))
 
 
 class Tour:
@@ -148,7 +153,7 @@ class Tour:
         if result.action == 'service_notice':
             status = {'common.maintenance': Status.MAINTENANCE, 'common.app_update': Status.APP_UPDATE_REQUIRED}
             raise Stop(result.reason, status.get(result.service_kind, Status.RECOVERABLE))
-        return result.action in ('dismissed', 'wait')
+        return result.action
 
     def retry(self, source, roi):
         if source == s.HUB:
@@ -191,12 +196,11 @@ class Tour:
                 if retry_roi and time.monotonic() >= retry_at:
                     self.retry(source, retry_roi)
                     retry_roi = None
-            elif not strict and expected != s.CONFIRM:
+            elif not strict:
                 retry_roi = None
-                probe.unknown(self)
-            elif expected == s.CONFIRM and not strict:
-                retry_roi = None
-                if time.monotonic() >= probe.after and '開始巡演' in self.read(s.QUESTION):
+                if expected != s.CONFIRM:
+                    probe.unknown(self)
+                elif time.monotonic() >= probe.after and '開始巡演' in self.read(s.QUESTION):
                     raise Stop('疑似巡演确认页，禁止兜底')
             time.sleep(.15)
         reason = f'等待 {expected} 超时，不重放输入' if expected else '缺少巡演目录上下文'
@@ -244,31 +248,28 @@ class Tour:
         return None
 
     def rewards(self, *, resume=False):
-        probe = Probe(15)
+        probe = Probe(REWARD_ANIMATION_PROBE_S)
         previous = None
         while time.monotonic() < probe.deadline:
             if not resume:
                 self.page = self.capture(timeout=probe.deadline-time.monotonic()) or self.read(s.HEADER)
             resume = False
             action = self.reward_action()
-            header = self.page
-            if header == s.CONFIRM:
+            if self.page == s.CONFIRM:
                 raise Stop('结算误入巡演确认页')
             if action and action != previous:
                 self.page, roi = action
                 self.tap(roi)
                 previous = action
-                probe.reset()
-                probe.deadline = min(probe.limit, time.monotonic() + 15)
-            elif not action and previous and header == s.HUB:
-                self.page = s.HUB
+                probe.reset(advanced=True)
+                continue
+            if not action and previous and self.page == s.HUB:
                 return
+            if not action and self.page != s.HUB:
+                probe.unknown(self, extend_wait=False)
             else:
-                if not action and header != s.HUB:
-                    probe.unknown(self)
-                else:
-                    probe.reset()
-                time.sleep(.15)
+                probe.reset()
+            time.sleep(.15)
         raise Stop('巡演结算动画或按钮等待超时，不重放输入', Status.RECOVERABLE if previous else Status.NEEDS_REVIEW)
 
     def commit_guard(self):
@@ -360,11 +361,8 @@ class Tour:
                     occupied.add(self.read(card).removesuffix('賽場'))
                 continue
             venue = self.read(card).removesuffix('賽場')
-            if venue not in s.VENUES:
-                continue
-            if mode == 'specific' and venue not in self.targets:
-                continue
-            return index, card, venue
+            if venue in s.VENUES and (mode != 'specific' or venue in self.targets):
+                return index, card, venue
         if self.next_slot and mode == 'specific' and self.targets <= occupied:
             raise Stop('指定场地已派发', Status.WAITING, self.next_slot)
         raise Stop('未识别目标场地', Status.RECOVERABLE)
