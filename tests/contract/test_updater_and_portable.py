@@ -51,6 +51,13 @@ class UpdateContract(unittest.TestCase):
                          ('2.1.0-rc1', '2.1.0')]:
             self.assertTrue(is_newer_version(old, new))
             self.assertFalse(is_newer_version(new, old))
+        # SemVer：预发布标识按 '.' 逐段比较，数字段按数值而非字典序。
+        for old, new in [('2.0.0-alpha.9', '2.0.0-alpha.10'), ('2.0.0-alpha', '2.0.0-alpha.1'),
+                         ('2.0.0-alpha.1', '2.0.0-alpha.beta'), ('2.0.0-rc.2', '2.0.0-rc.10'),
+                         ('2.0.0-dev', '2.0.0-rc1')]:
+            self.assertTrue(is_newer_version(old, new))
+            self.assertFalse(is_newer_version(new, old))
+        self.assertFalse(is_newer_version('2.0.0-rc.1', '2.0.0-rc.1'))
         for invalid in ('', 'v2.x.1', '2..0', '2.0.0-', 'abc'):
             with self.assertRaises(ValueError):
                 parse_version(invalid)

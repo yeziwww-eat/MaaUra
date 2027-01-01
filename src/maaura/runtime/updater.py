@@ -65,8 +65,18 @@ def parse_version(raw: str) -> tuple[tuple[int, ...], int, str]:
     return tuple(map(int, match[1].split('.'))), int(not suffix), suffix
 
 
+def _prerelease_key(suffix: str) -> tuple[tuple[int, int, str], ...]:
+    """SemVer 预发布优先级：数字标识符按数值比较且低于字母标识符，缺段更低。"""
+    return tuple((0, int(part), '') if part.isdigit() else (1, 0, part)
+                 for part in suffix.split('.'))
+
+
 def is_newer_version(current: str, latest: str) -> bool:
-    return parse_version(latest) > parse_version(current)
+    current, latest = parse_version(current), parse_version(latest)
+    if current[:2] != latest[:2]:
+        return latest[:2] > current[:2]
+    # 预发布标识须按 '.' 逐段比较：整串字典序会把 alpha.10 误判小于 alpha.9。
+    return _prerelease_key(latest[2]) > _prerelease_key(current[2])
 
 
 def _fetch(url, timeout):
