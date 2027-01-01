@@ -74,11 +74,8 @@ class _Shop:
                 heading = norm(self.read(s.HEADING))
                 if check_spend_guard(heading).blocked:
                     raise _Stop('商店红线弹窗', Status.BLOCKED_REDLINE)
-                if self.strict and heading == '确认兑换':
-                    time.sleep(.12)
-                    continue
                 if any(word in heading for word in _TRADE):
-                    if self.strict:
+                    if self.strict and heading != '确认兑换':
                         raise _Stop('意外交易弹窗')
                     time.sleep(.12)
                     continue
@@ -134,8 +131,7 @@ class _Shop:
             return icon.matched_roi
 
     def navigate(self, locate, page, specs=()):
-        roi = self.wait(locate, specs, browse=True)
-        self.tap(roi, page)
+        self.tap(self.wait(locate, specs, browse=True), page)
         self.retry = (lambda: (not specs or self.match(specs)) and locate()), page
 
     def enter(self):
@@ -244,8 +240,6 @@ class _Shop:
     def run(self):
         names = {norm(t) for t in self.cfg['whitelist_items']}
         reset, total = next_game_month_reset(self.now), len(names)
-        if not names:
-            return TaskResult(Status.SKIPPED, '白名单为空', reset)
         self.enter()
         balance, sold = self.listing(), set()
         if offers := self.scan(names, sold, balance):
@@ -267,7 +261,7 @@ class _Shop:
                     return self.preview(*offers[0])
         if names:
             self.data['missing'] = sorted(names)
-            return TaskResult(Status.NEEDS_REVIEW, f'未定位全部白名单商品：{sorted(names)}', payload=self.data)
+            return TaskResult(Status.NEEDS_REVIEW, f"未定位全部白名单商品：{self.data['missing']}", payload=self.data)
         if len(sold) == total:
             self.data['cleared'] = [self.data['month'], [self.key], self.cfg['whitelist_items']]
             return TaskResult(Status.SUCCESS, '本月已兑清', reset, payload=self.data)
@@ -285,6 +279,7 @@ def _run_shops(ctx, cfg):
     for key in shops:
         shop = _Shop(ctx, cfg, key, now, strict)
         reports[key] = shop.data
+        report = shop.data if len(shops) == 1 else payload
         try:
             result = shop.run()
             strict = shop.strict
@@ -295,12 +290,10 @@ def _run_shops(ctx, cfg):
             if key != shops[-1]:
                 shop.leave()
         except RedlineViolationError as exc:
-            return TaskResult(Status.BLOCKED_REDLINE, str(exc), payload=shop.data if len(shops) == 1 else payload)
+            return TaskResult(Status.BLOCKED_REDLINE, str(exc), payload=report)
         except _Stop as stop:
-            status = stop.status
-            if status == Status.RECOVERABLE and shop.strict:
-                status = Status.NEEDS_REVIEW
-            return TaskResult(status, stop.reason, payload=shop.data if len(shops) == 1 else payload)
+            status = Status.NEEDS_REVIEW if shop.strict and stop.status == Status.RECOVERABLE else stop.status
+            return TaskResult(status, stop.reason, payload=report)
     if missing:
         return TaskResult(Status.NEEDS_REVIEW, f'未定位全部白名单商品：{sorted(missing)}', payload=payload)
     if all('cleared' in d for d in reports.values()):

@@ -27,19 +27,25 @@ def _click(ctx, point, sid):
     ctx.navigator.record_step()
 
 
+def _observe(ctx, specs):
+    ctx.check_cancelled()
+    frame = ctx.engine.capture(tag='daily_gifts')
+    hit = ctx.engine.match(frame, specs, redline_specs=COMMON_REDLINE_SPECS)
+    if hit and hit.is_redline:
+        raise RedlineViolationError(check_redline_screen(hit.screen_id))
+    return hit, frame
+
+
 def _wait(ctx, *expected, grace_parent=None, retry=None, tab_frame=None):
     started = since = time.monotonic()
     deadline, misses = started + 8, 0
     icons = tuple(s for s in (GIFT_ICON, MISSION_ICON) if retry and s.screen_id == retry[1])
+    specs, expected_ids = expected + icons, tuple(s.screen_id for s in expected)
     retried = False
     while time.monotonic() < deadline:
-        ctx.check_cancelled()
-        frame = ctx.engine.capture(tag='daily_gifts')
-        hit = ctx.engine.match(frame, (*expected, *icons), redline_specs=COMMON_REDLINE_SPECS)
+        hit, frame = _observe(ctx, specs)
         now = time.monotonic()
         if hit:
-            if hit.is_redline:
-                raise RedlineViolationError(check_redline_screen(hit.screen_id))
             misses = 0
             if retry and hit.screen_id == retry[1]:
                 # 分页前后都可见返回键，只有页签区域变化才说明切换已响应。
@@ -48,9 +54,8 @@ def _wait(ctx, *expected, grace_parent=None, retry=None, tab_frame=None):
                 if not retried and now - started >= 3:
                     _click(ctx, *retry)
                     retried = True
-            elif any(hit.screen_id == spec.screen_id for spec in expected):
-                if hit.screen_id != grace_parent or now - started >= .6:
-                    return hit, frame
+            elif hit.screen_id in expected_ids and (hit.screen_id != grace_parent or now - started >= .6):
+                return hit, frame
         else:
             if not misses:
                 since = now
@@ -71,7 +76,7 @@ def _wait(ctx, *expected, grace_parent=None, retry=None, tab_frame=None):
                 if probe.action in ('dismissed', 'wait'):
                     deadline = min(started + 16, time.monotonic() + 8)
         time.sleep(.15)
-    raise NavigationTimeoutError(tuple(s.screen_id for s in expected), ())
+    raise NavigationTimeoutError(expected_ids, ())
 
 
 def _tap(ctx, page, *expected, pos=None, grace_parent=None):
@@ -89,8 +94,7 @@ def _tap(ctx, page, *expected, pos=None, grace_parent=None):
 
 def _claim(ctx, match, parent, pos=None):
     # 请求刚发出时底层返回键仍可见，只延迟接受父页，不延迟处理奖励框。
-    result = _tap(ctx, match, GIFT_RESULT_CLOSE, parent, pos=pos, grace_parent=parent.screen_id)
-    return _dismiss(ctx, result, parent)
+    return _dismiss(ctx, _tap(ctx, match, GIFT_RESULT_CLOSE, parent, pos=pos, grace_parent=parent.screen_id), parent)
 
 
 def _dismiss(ctx, page, parent, target=None):
@@ -108,8 +112,7 @@ def _dismiss(ctx, page, parent, target=None):
 
 
 def _collect(ctx):
-    settings = ctx.settings
-    claimed, checked = False, 0
+    settings, claimed, checked = ctx.settings, False, 0
     if settings['claim_gifts']:
         box = _tap(ctx, _wait(ctx, GIFT_ICON), GIFT_CLAIM_ALL, GIFT_CLOSE)
         if box[0].screen_id == GIFT_CLAIM_ALL.screen_id:
@@ -135,13 +138,9 @@ def _collect(ctx):
 def run_daily_gifts(ctx: TaskContext) -> TaskResult:
     nav = ctx.navigator
     started = nav.reset_perf()
-    ctx.check_cancelled()
     try:
-        frame = ctx.engine.capture(tag='daily_gifts')
-        hit = ctx.engine.match(frame, (COMMON_HOME,), redline_specs=COMMON_REDLINE_SPECS)
-        if hit and hit.is_redline:
-            raise RedlineViolationError(check_redline_screen(hit.screen_id))
-        elif not hit or hit.screen_id != COMMON_HOME.screen_id:
+        hit, _ = _observe(ctx, (COMMON_HOME,))
+        if not hit or hit.screen_id != COMMON_HOME.screen_id:
             result = TaskResult(TaskStatus.SKIPPED, '当前不在主页面，请先执行回主页')
         elif not (ctx.settings['claim_gifts'] or ctx.settings['claim_missions']):
             result = TaskResult(TaskStatus.SKIPPED, '未选择领取目标')
