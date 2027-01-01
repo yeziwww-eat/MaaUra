@@ -67,6 +67,10 @@ def scheduler_config_path(runtime_root: str | Path | None = None) -> Path:
     return runtime_paths(runtime_root).config / "scheduler.json"
 
 
+def task_state_path(runtime_root: str | Path | None = None) -> Path:
+    return runtime_paths(runtime_root).state / "task_state.json"
+
+
 def ledger_path(runtime_root: str | Path | None = None) -> Path:
     return runtime_paths(runtime_root).state / "resource_ledger.json"
 

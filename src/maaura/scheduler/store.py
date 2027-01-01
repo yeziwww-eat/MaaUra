@@ -2,13 +2,41 @@ from datetime import date
 from dataclasses import asdict
 from maaura.core.atomic_io import read_json_with_backup, write_json_atomic
 from maaura.core.clock import format_iso, parse_iso
-from maaura.core.paths import scheduler_config_path
+from maaura.core.paths import scheduler_config_path, task_state_path
 from maaura.scheduler.models import SchedulerConfig, TaskRuntimeState
 from maaura.tasks._base import TaskStatus
 from maaura.scheduler.policy import MAINTENANCE_INITIAL_BACKOFF_S, MAINTENANCE_MAX_BACKOFF_S
 from maaura.tasks.registry import list_plugins
 
 _CONFIG_DATES = ('wake_at', 'maintenance_next_probe', 'maintenance_since')
+_STATE = {*_CONFIG_DATES, 'maintenance_mode', 'maintenance_reason', 'maintenance_attempts',
+          'maintenance_backoff_s', 'last_daily_restart_day', 'alerts', 'task_states'}
+_STATIC = {'enabled', 'poll_interval_s', 'notify_enabled', 'idle_action', 'close_action',
+           'confirm_on_exit', 'daily_reset_restart', 'tasks', '_orphaned', 'schema_version'}
+
+
+def _read(path, allowed):
+    try:
+        raw, backup = read_json_with_backup(path)
+    except FileNotFoundError:
+        return None, False
+    if not isinstance(raw, dict):
+        raise ValueError(f'{path.name}={raw!r} 应为对象')
+    for legacy in ('degraded', 'degraded_reason', 'recovery_timestamps'):
+        raw.pop(legacy, None)
+    if extra := raw.keys() - allowed:
+        raise ValueError(f'{path.name} 不支持字段 {extra}')
+    version = raw.get('schema_version', 1)
+    if type(version) is not int or version != 1:
+        raise ValueError(f'{path.name}.schema_version={version!r} 应为整数1')
+    return raw, backup
+
+
+def _validate_counts(key, state):
+    for name in ('daily_runs', 'weekly_runs', 'monthly_runs', 'consecutive_failures'):
+        count = getattr(state, name)
+        if type(count) is not int or count < 0:
+            raise ValueError(f'{key}.{name}={count!r} 应为非负整数')
 
 
 def _validate_config(cfg):
@@ -38,21 +66,27 @@ def _dates(data, convert, *keys):
             data[key] = convert(data[key])
     return data
 
+
 class SchedulerStore:
     def __init__(self, plugins=None, *, runtime_root=None):
         self.plugins = {p.id: p for p in (list_plugins() if plugins is None else plugins)}
         self.runtime_root = runtime_root
         self.path = scheduler_config_path(runtime_root)
+        self.state_path = task_state_path(runtime_root)
+
+    def load_config_only(self) -> dict:
+        raw, _ = _read(self.path, _STATIC | _STATE)
+        return {k: v for k, v in (raw or {}).items() if k in _STATIC}
 
     def load(self) -> SchedulerConfig:
-        try:
-            raw, backup = read_json_with_backup(self.path)
-        except FileNotFoundError:
-            raw, backup = {}, False
-        if not isinstance(raw, dict):
-            raise ValueError(f'scheduler={raw!r} 应为对象')
-        for legacy in ('degraded', 'degraded_reason', 'recovery_timestamps'):
-            raw.pop(legacy, None)
+        config, backup = _read(self.path, _STATIC | _STATE)
+        raw = config or {}
+        runtime, state_backup = _read(self.state_path, _STATE | {'schema_version'})
+        legacy = {k: raw.pop(k) for k in raw.keys() & _STATE}
+        if legacy and runtime is not None:
+            # 旧备份中的运行态不能覆盖更新的独立状态，但仍须拒绝非法配置。
+            _validate_config(SchedulerConfig(**_dates(legacy, parse_iso, *_CONFIG_DATES)))
+        raw.update(legacy if runtime is None else runtime)
         archive = raw.pop('_orphaned', {})
         cfg = SchedulerConfig(**_dates(raw, parse_iso, *_CONFIG_DATES), orphaned=archive)
         _validate_config(cfg)
@@ -71,23 +105,40 @@ class SchedulerStore:
         for key, plugin in self.plugins.items():
             settings = cfg.tasks[key] if key in cfg.tasks else plugin.default_settings()
             cfg.tasks[key] = plugin.validate_settings(settings)
-            data = _dates(cfg.task_states.get(key, {}), parse_iso, 'next_run', 'last_run')
+            data = cfg.task_states.get(key, {})
+            if not isinstance(data, dict):
+                raise ValueError(f'task_states.{key}={data!r} 应为对象')
+            _dates(data, parse_iso, 'next_run', 'last_run')
             if data.get('last_status') is not None:
                 data['last_status'] = TaskStatus(data['last_status'])
             state = TaskRuntimeState(**data)
-            for name in ('daily_runs', 'consecutive_failures'):
-                count = getattr(state, name)
-                if type(count) is not int or count < 0:
-                    raise ValueError(f'{key}.{name}={count!r} 应为非负整数')
+            _validate_counts(key, state)
             cfg.task_states[key] = state
-        if unknown or backup:
-            self.save(cfg, keep_backup=not backup)
+        # 拆迁先落运行态，避免中断时旧文件已被剥离而新文件尚未写入。
+        if state_backup or (legacy and runtime is None):
+            self.save_state_only(cfg, keep_backup=not state_backup)
+        if unknown or backup or legacy:
+            self.save_config_only(cfg, keep_backup=not backup)
+        if unknown and runtime is not None and not state_backup:
+            self.save_state_only(cfg)
         return cfg
 
     def save(self, config: SchedulerConfig, *, keep_backup=True):
+        self.save_state_only(config, keep_backup=keep_backup)
+        self.save_config_only(config, keep_backup=keep_backup)
+
+    def save_config_only(self, config: SchedulerConfig, *, keep_backup=True):
         _validate_config(config)
-        raw = _dates(asdict(config), format_iso, *_CONFIG_DATES)
-        raw['_orphaned'] = raw.pop('orphaned')
-        for state in raw['task_states'].values():
-            _dates(state, format_iso, 'next_run', 'last_run')
+        raw = {k: getattr(config, k) for k in sorted(_STATIC) if k != '_orphaned'}
+        raw['_orphaned'] = config.orphaned
         write_json_atomic(self.path, raw, keep_backup=keep_backup)
+
+    def save_state_only(self, config: SchedulerConfig, *, keep_backup=True):
+        _validate_config(config)
+        raw = {k: getattr(config, k) for k in sorted(_STATE | {'schema_version'})}
+        _dates(raw, format_iso, *_CONFIG_DATES)
+        raw['task_states'] = {}
+        for key, state in config.task_states.items():
+            _validate_counts(key, state)
+            raw['task_states'][key] = _dates(asdict(state), format_iso, 'next_run', 'last_run')
+        write_json_atomic(self.state_path, raw, keep_backup=keep_backup)

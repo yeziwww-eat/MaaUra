@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
-from maaura.core.clock import game_day_key
+from maaura.core.clock import game_day_key, game_month_key, game_week_key
 from maaura.tasks._base import TaskStatus
 
 
@@ -15,10 +15,23 @@ class TaskRuntimeState:
     daily_runs: int = 0
     daily_day_key: str = ''
     payload: dict[str, Any] = field(default_factory=dict)
+    weekly_runs: int = 0
+    weekly_key: str = ''
+    monthly_runs: int = 0
+    monthly_key: str = ''
 
     def for_day(self, now: datetime):
-        key = game_day_key(now)
-        return self if self.daily_day_key == key else replace(self, daily_day_key=key, daily_runs=0)
+        day, week, month = game_day_key(now), game_week_key(now), game_month_key(now)
+        changes = {}
+        if self.daily_day_key != day:
+            changes.update(daily_day_key=day, daily_runs=0)
+        if self.weekly_key != week:
+            changes.update(weekly_key=week, weekly_runs=0)
+        if self.monthly_key != month:
+            changes.update(monthly_key=month, monthly_runs=0)
+        return replace(self, **changes) if changes else self
+
+    for_period = for_day
 
 
 @dataclass(slots=True)
