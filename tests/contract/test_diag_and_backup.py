@@ -33,6 +33,12 @@ class Diagnostics(unittest.TestCase):
 
     def test_roundtrip(self):
         self.request('/api/scheduler', dict(poll_interval_s=21))
+        runtime = self.api.store.state_path
+        self.assertFalse(runtime.exists())
+        cfg = self.api.store.load()
+        cfg.task_states['dummy'].daily_runs = 7
+        self.api.store.save_state_only(cfg)
+        state_before = runtime.read_bytes()
         original = self.request('/api/config/export')
         self.assertEqual(set(original), {'schema_version', 'scheduler', 'tasks', 'exported_at'})
         self.assertEqual(set(original['scheduler']), {'poll_interval_s', 'notify_enabled', 'idle_action',
@@ -41,7 +47,10 @@ class Diagnostics(unittest.TestCase):
         self.request('/api/scheduler', dict(poll_interval_s=22))
         self.request('/api/tasks/dummy/settings', dict(enabled=True))
         before = self.path.read_bytes()
-        self.request('/api/config/import', original)
+        self.assertEqual(self.request('/api/config/import', original), {'imported': True})
+        self.assertEqual(runtime.read_bytes(), state_before)
+        self.assertFalse(backup_path_for(runtime).exists())
+        self.assertFalse({'task_states', 'alerts', 'wake_at'} & json.loads(self.path.read_bytes()).keys())
         self.assertEqual(backup_path_for(self.path).read_bytes(), before)
         restored = self.request('/api/config/export')
         for field in ('tasks', 'scheduler'):
@@ -69,15 +78,23 @@ class Diagnostics(unittest.TestCase):
 
     def check_zip(self, data):
         with ZipFile(io.BytesIO(data)) as z:
-            self.assertEqual(sorted(z.namelist()), ['manifest.json', 'notify_sanitized.json', 'recent_runs.json',
-                                                    'scheduler_sanitized.json', 'templates_sha256.json'])
-            docs = {name: json.loads(z.read(name)) for name in z.namelist()}
-            text = json.dumps(docs, ensure_ascii=False)
+            self.assertEqual(sorted(z.namelist()), ['config_sanitized.json', 'manifest.json', 'notify_sanitized.json',
+                                                    'recent_runs.json', 'recent_trace.txt', 'task_state_sanitized.json',
+                                                    'templates_sha256.json'])
+            docs = {name: json.loads(z.read(name)) for name in z.namelist() if name.endswith('.json')}
+            trace = z.read('recent_trace.txt').decode()
+            self.assertEqual(len(trace.splitlines()), 50)
+            self.assertEqual(trace.splitlines()[0], 'step 3')
+            text = json.dumps(docs, ensure_ascii=False) + trace
+            for marker in ('private-user', 'private-auth', 'private-value'):
+                self.assertNotIn(marker, text)
             for s in ('https://', 'example.invalid', 'private-sign', '私 人', 'hidden-dir', 'raw-pixels', 'raw-token'):
                 self.assertNotIn(s, text)
             self.assertNotRegex(text, r'[A-Za-z]:[\\/]')
             self.assertEqual(len(docs['recent_runs.json']), 30)
-            self.assertTrue(docs['scheduler_sanitized.json']['alerts'])
+            self.assertTrue(docs['task_state_sanitized.json']['alerts'])
+            self.assertNotIn('alerts', docs['config_sanitized.json'])
+            self.assertEqual(docs['config_sanitized.json']['poll_interval_s'], 21)
             self.assertEqual(docs['notify_sanitized.json'], {'desktop_enabled': True, 'events': {'key_finished': False}})
             return docs
 
@@ -88,7 +105,13 @@ class Diagnostics(unittest.TestCase):
         message = url + r' C:\Users\私 人\logs'
         write_json_atomic(notify_config_path(self.root), dict(webhook_url=url, webhook_secret='private-sign',
                                                              desktop_enabled=True, events={'key_finished': False}))
-        write_json_atomic(self.path, dict(alerts=[dict(message=message)], access_token='raw-token'))
+        write_json_atomic(self.path, dict(poll_interval_s=21, access_token='raw-token'))
+        write_json_atomic(self.api.store.state_path, dict(alerts=[dict(message=message)], username='private-user'))
+        logs = self.root / 'logs'
+        logs.mkdir(exist_ok=True)
+        lines = [f'step {i}' for i in range(50)] + [message, 'private-sign',
+                'username=private-user Authorization: Bearer private-auth password=private-value']
+        (logs / 'trace-2026-01-01.log').write_text('\n'.join(lines), encoding='utf-8')
         write_json_atomic(runs_path(self.root), [dict(reason=r'D:\hidden-dir\run', payload='raw-pixels'),
                                                 dict(reason='private-sign')] * 20)
         templates = self.root / 'templates'

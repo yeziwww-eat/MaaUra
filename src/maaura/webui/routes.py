@@ -3,6 +3,7 @@ import re
 import sqlite3
 from inspect import signature
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import date, datetime
 from threading import Lock, Thread
@@ -37,8 +38,20 @@ def plugin_category(plugin):
 
 class _Snapshot(SchedulerStore):
     # 读取备份或孤儿配置时，禁止 GET 触发自动修复。
-    def save(self, config, *, keep_backup=True):
+    def save_config_only(self, config, *, keep_backup=True):
         pass
+
+    save_state_only = save_config_only
+
+
+class _WebStore(SchedulerStore):
+    # 急停仍由调度器串行收尾；只限制请求线程的关闭写入，不拦截工作线程的取消结算。
+    disabling = ContextVar('disabling', default=False)
+
+    def save_state_only(self, config, *, keep_backup=True):
+        if not self.disabling.get():
+            super().save_state_only(config, keep_backup=keep_backup)
+
 
 def check(body, **fields):
     for k, v in body.items():
@@ -71,7 +84,7 @@ class WebApi:
         self.update_status = dict(current_version=__version__, checked=False)
         self.notify_store = NotifyConfigStore(runtime_root=runtime_root)
         self.notifier = NotificationDispatcher(self.notify_store) if notifier is None else notifier
-        self.store = SchedulerStore(plugins, runtime_root=runtime_root)
+        self.store = _WebStore(plugins, runtime_root=runtime_root)
         self.view = _Snapshot(self.store.plugins.values(), runtime_root=runtime_root)
         self.hub, self.control = EventHub(), Lock()
         self._pending_disable = False
@@ -330,8 +343,17 @@ class WebApi:
             with self.serialized():
                 cfg = replace(self.view.load(), **prefs)
                 cfg.tasks.update(tasks)
-                self.store.save(cfg, keep_backup=True)
+                saved = self.save_preferences(cfg)
+                if any(getattr(saved, k) != prefs[k] for k in prefs) or any(saved.tasks[k] != tasks[k] for k in tasks):
+                    return 409, dict(error='配置已被后台更新，请刷新后重试')
             return self.changed(dict(imported=True))
+
+    def save_preferences(self, cfg, *, calibrate_day=False):
+        self.store.save_config_only(cfg, keep_backup=True)
+        # 旧接口允许显式校准跨日标记；它不是可导入的用户偏好。
+        if calibrate_day:
+            self.store.save_state_only(cfg)
+        return self.view.load()
 
     @staticmethod
     def validate_scheduler(body, **extra):
@@ -359,10 +381,15 @@ class WebApi:
         if not self.control.acquire(timeout=2):
             return 202, dict(stopping=True)
         try:
-            if not self.runner.stop_and_disable(**body):
-                return 202, dict(stopping=True)
+            scope = self.store.disabling.set('last_daily_restart_day' not in body)
+            try:
+                if not self.runner.stop_and_disable(**body):
+                    return 202, dict(stopping=True)
+            finally:
+                self.store.disabling.reset(scope)
             self._pending_disable = False
-            return self.changed(body)
+            saved = self.view.load()
+            return self.changed({k: getattr(saved, k) for k in body})
         finally:
             self.control.release()
 
@@ -371,21 +398,15 @@ class WebApi:
             return self.update_scheduler(values)
         with self.control:
             with self.serialized():
-                cfg = self.store.load()
+                cfg = self.view.load()
                 if key:
                     if expected is not None and cfg.tasks[key] != expected:
                         return 409, dict(error='配置已被后台更新，请刷新后重试')
                     cfg.tasks[key] = values
-                    state = cfg.task_states[key]
-                    if values.get('enabled') is True and state.last_status in (
-                            'needs_review', 'failed', 'blocked_redline', 'app_update_required'):
-                        state.last_status = state.next_run = None
-                        state.last_reason = ''
-                        state.consecutive_failures = 0
-                        cfg.alerts = [a for a in cfg.alerts if a['task_id'] != key]
                 else:
                     for field, value in values.items(): setattr(cfg, field, value)
-                self.store.save(cfg)
+                saved = self.save_preferences(cfg, calibrate_day=not key and 'last_daily_restart_day' in values)
+                values = saved.tasks[key] if key else {k: getattr(saved, k) for k in values}
             # 关闭超时时磁盘仍可能是启用态，普通保存绝不能据此重启。
             if not key and values.get('enabled') is True:
                 self.runner.start()

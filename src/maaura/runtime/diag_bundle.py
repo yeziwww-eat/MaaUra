@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import platform
 import re
 import zipfile
@@ -10,19 +11,20 @@ from pathlib import Path
 from maaura import __version__
 from maaura.core.atomic_io import read_json_with_backup
 from maaura.core.clock import now_local
-from maaura.core.paths import project_root, runs_path, runtime_paths, scheduler_config_path, templates_dir
+from maaura.core.paths import project_root, runs_path, runtime_paths, scheduler_config_path, task_state_path, templates_dir
 
 
-_PRIVATE = re.compile(r'secret|token|key|webhook_url|password', re.I)
+_PRIVATE = re.compile(r'secret|token|key|webhook_url|password|user(?:_?name)?|authorization|cookie', re.I)
 _URL = re.compile(r'https?:(?:\\?/){2}[^\s"<>]*', re.I)
 _PROFILE = re.compile(r'([a-z]:[\\/]+users[\\/]+)[^\\/"\r\n]+', re.I)
 _DRIVE = re.compile(r'[a-z]:[\\/]+[^"\r\n]*', re.I)
-_ASSIGN = re.compile(r'''(?i)([\w.-]*(?:secret|token|key|webhook_url|password)[\w.-]*["']?\s*[:=]\s*)'''
+_ASSIGN = re.compile(rf'''(?i)([\w.-]*(?:{_PRIVATE.pattern})[\w.-]*["']?\s*[:=]\s*)'''
                      r'''("(?:\\.|[^"\\])*"|'[^']*'|[^,;\s}]+)''')
 
 
 def sanitize_text(text: str) -> str:
     text = _URL.sub('<REDACTED_URL>', text)
+    text = re.sub(r'(?i)\bBearer\s+[^\s,;"\']+', '<REDACTED>', text)
     text = _ASSIGN.sub(r'\1"<REDACTED>"', text)
     text = _PROFILE.sub(r'\1<USER>', text)
     return _DRIVE.sub(lambda m: m[0] if _PROFILE.match(m[0]) else '<PATH>', text)
@@ -75,8 +77,10 @@ def _read(path, default):
         return default
 
 
-def _encode(obj, secret):
+def _encode(obj, secret, *, trace=False):
     # 日志里可能复述未标注的加签密钥；最终输出连匿名用户目录的盘符也不保留。
+    username = os.environ.get('USERNAME') or os.environ.get('USER')
+
     def scrub(value):
         if isinstance(value, dict):
             return {scrub(k): scrub(v) for k, v in value.items()}
@@ -84,17 +88,24 @@ def _encode(obj, secret):
             return [scrub(v) for v in value]
         if isinstance(value, str):
             value = _DRIVE.sub('<PATH>', value)
+            value = re.sub(r'(?i)/(?:home|users)/[^/\r\n]+', '/<USER>', value)
+            if username:
+                value = re.sub(rf'(?<!\w){re.escape(username)}(?!\w)', '<USER>', value, flags=re.I)
             if secret and secret in value:
                 return '<REDACTED>'
         return value
 
-    text = json.dumps(scrub(obj), ensure_ascii=False, allow_nan=False, indent=2)
+    safe = scrub(obj)
+    text = '\n'.join(safe) if trace else json.dumps(safe, ensure_ascii=False, allow_nan=False, indent=2)
     if _URL.search(text) or _DRIVE.search(text):
         raise ValueError('诊断包脱敏核查失败')
     return text
 
 
 def build_diagnostics_zip(*, runtime_root=None, templates_root=None, repo_root=None) -> tuple[bytes, str]:
+    # 追踪模块复用本模块的文本脱敏器，延迟导入避免初始化环。
+    from maaura.runtime.trace_log import TraceLogger
+
     root = project_root() if repo_root is None else Path(repo_root)
     templates = templates_dir(root) if templates_root is None else Path(templates_root)
     now = now_local()
@@ -105,7 +116,9 @@ def build_diagnostics_zip(*, runtime_root=None, templates_root=None, repo_root=N
     entries = {
         'manifest.json': dict(version=__version__, python=platform.python_version(), os=platform.platform(),
                               git_head=_head(root), dependencies=_versions(), timestamp=now.isoformat()),
-        'scheduler_sanitized.json': _read(scheduler_config_path(runtime_root), {}),
+        'config_sanitized.json': _read(scheduler_config_path(runtime_root), {}),
+        'task_state_sanitized.json': _read(task_state_path(runtime_root), {}),
+        'recent_trace.txt': TraceLogger(runtime_root=runtime_root).recent_lines(limit=50),
         'notify_sanitized.json': switches,
         'recent_runs.json': [{k: v for k, v in row.items() if k != 'payload'} for row in runs],
         'templates_sha256.json': _templates(templates),
@@ -115,5 +128,5 @@ def build_diagnostics_zip(*, runtime_root=None, templates_root=None, repo_root=N
         for name, data in entries.items():
             # key_finished 是事件开关而非密钥，通知仅保留已筛过的布尔值。
             safe = data if data is switches else sanitize_obj(data)
-            archive.writestr(name, _encode(safe, notify.get('webhook_secret')))
+            archive.writestr(name, _encode(safe, notify.get('webhook_secret'), trace=name == 'recent_trace.txt'))
     return buffer.getvalue(), f'maaura-diag-{now:%Y%m%d-%H%M%S}.zip'

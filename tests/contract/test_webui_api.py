@@ -1,12 +1,14 @@
 import json
 import os
 import unittest
+from copy import deepcopy
 from datetime import datetime
 from tempfile import TemporaryDirectory
 from time import monotonic
 from threading import Event
 from unittest.mock import Mock, patch
 from maaura import __version__
+from maaura.core.atomic_io import backup_path_for
 from maaura.core.device_config import load_device_config
 from maaura.runtime import updater
 from maaura.runtime.recovery import TaskCancelledError
@@ -235,6 +237,22 @@ class Contract(unittest.TestCase):
         self.assertTrue(self.api.store.load().tasks['dummy']['enabled'])
         self.assertEqual(self.request(path, dict(enabled=False)), dict(enabled=False))
 
+    def test_settings_response_reads_disk(self):
+        store = self.api.store
+        save = store.save_config_only
+
+        def persist(cfg, **kwargs):
+            # 模拟磁盘落盘值与请求不同，防止接口直接回显请求体。
+            cfg = deepcopy(cfg)
+            cfg.tasks['dummy'] = dict(enabled=False)
+            cfg.poll_interval_s = 31
+            save(cfg, **kwargs)
+
+        with patch.object(store, 'save_config_only', side_effect=persist):
+            self.assertEqual(self.request('/api/tasks/dummy/settings', dict(enabled=True)), dict(enabled=False))
+            self.assertEqual(self.request('/api/scheduler', dict(poll_interval_s=12)), dict(poll_interval_s=31))
+        self.assertFalse(store.state_path.exists())
+
     def test_scheduler(self):
         path = '/api/scheduler'
         for invalid in (True, 0, 86401, '1'):
@@ -326,7 +344,7 @@ class Contract(unittest.TestCase):
                 self.plugin.category = category
                 self.assertEqual(self.request('/api/state')['plugins'][0]['category'], value)
 
-    def test_reenable(self):
+    def test_reenable_preserves_runtime_until_explicit_reset(self):
         path = '/api/tasks/dummy/settings'
         for status in (TaskStatus.NEEDS_REVIEW, TaskStatus.FAILED, TaskStatus.BLOCKED_REDLINE,
                        TaskStatus.APP_UPDATE_REQUIRED):
@@ -336,9 +354,17 @@ class Contract(unittest.TestCase):
             state.consecutive_failures, state.next_run = 3, now_local()
             self.api.store.save(cfg)
             self.api.runner.push_alert('dummy', 'warning', '错误')
+            runtime = self.api.store.state_path
+            before = runtime.read_bytes(), backup_path_for(runtime).read_bytes()
             self.request(path, dict(enabled=False))
             self.assertEqual(self.api.store.load().task_states['dummy'].last_status, status)
             self.request(path, dict(enabled=True))
+            self.request('/api/scheduler', dict(poll_interval_s=23, enabled=False))
+            self.assertEqual((runtime.read_bytes(), backup_path_for(runtime).read_bytes()), before)
+            saved = json.loads(self.api.store.path.read_bytes())
+            self.assertTrue(saved['tasks']['dummy']['enabled'])
+            self.assertFalse({'task_states', 'alerts', 'wake_at'} & saved.keys())
+            self.request('/api/tasks/dummy/reset', {})
             cfg = self.api.store.load()
             state = cfg.task_states['dummy']
             self.assertEqual((state.last_status, state.last_reason, state.consecutive_failures,
