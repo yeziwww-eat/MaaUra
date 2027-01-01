@@ -71,6 +71,7 @@
 2. **越界与工作区污染**：改动白名单外文件、未批私建文件、在根目录或 `src/` 留 `_tmp*` / `*.bak` / 临时日志截图。
 3. **破坏可插拔性**：出现 `tasks.<A>` 横向导入 `tasks.<B>`；在 `scheduler/`、`runtime/`、`webui/` 硬编码具体玩法名；单插件目录超 8 个 `.py` 文件。
 4. **滥用 OCR 或过度脆停**：新增/重构玩法仍用 OCR 精确文案比对认固定页面或按钮（未用彩色图形模板）；主循环默认每步全屏 OCR；非消费导航一抖就直接 `NEEDS_REVIEW` 不走定时补点与安全弹窗自愈；正常流程写读硬盘 PNG；堆砌 `time.sleep(>=1.0)` 固定死等。
+4.5 **任务内过度防御性编程（一票否决）**：Astra 在 `tasks/<id>/` 中掺入私有 Loading 等待循环、重复的重试/回主页胶水、散落的限时活动弹窗补丁、拿孤立小词草木皆兵的资源检查，或用 `.get()` / 宽泛 `except` 做假防御——所有横切容错必须归中央 `guards / diagnose / scheduler.actions`，任务只写直白清晰的正常 `if-else` 主流程。
 5. **反模式回潮**：`sys.path` hack、双轨 `try/except ImportError`、内部函数滥用 `.get()` 掩盖必选字段、宽泛 `except Exception` 吞错、重复造底座轮子、提前抽象套娃或 `TODO`/`NotImplementedError` 占位。
 6. **硬编码本机环境**：盘符绝对路径、个人用户名、硬编码端口 `16416`、生产代码引用 `_research/_debug/_shots`。
 7. **死锁与非原子写**：直接调用无超时的 `job.wait()` 或无超时子进程；用普通 `write_text` 写核心状态 JSON。

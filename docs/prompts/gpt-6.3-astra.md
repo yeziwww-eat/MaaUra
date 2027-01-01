@@ -30,6 +30,11 @@
 ## 2. 高可维护与可插拔（零横向耦合）
 - 全仓统一 `from maaura.xxx import ...`，**绝对禁止 `sys.path.insert/append` 和双轨 `try/except ImportError`**。
 - 任务插件必须实现 `maaura.tasks._base.TaskPlugin`，独立落在 `src/maaura/tasks/<id>/`（硬上限 8 个 `.py` 文件）；**严禁 `tasks.<A>` 导入 `tasks.<B>`**，也**严禁在 `scheduler/`、`runtime/`、`webui/` 中硬编码具体玩法名**。
+- **严禁在任务插件内做过度防御性编程（任务纯净铁律）**：
+  - 任务代码只写直白清晰的正常主流程（简洁 `if-else`）与本任务必要的消费确认核验；
+  - **严禁**在 `tasks/<id>/` 里掺入：私有 Loading 死等循环、私写的通用/限时活动弹窗拦截补丁、重复的重试/回主页逻辑、靠孤立小词（「宝石」「抽奖」「立刻」等）草木皆兵的过度资源检查；
+  - 不在任务预期模板里的异常/活动/消耗界面**天然就是未知屏**，必须统一交给中央 `Navigator` / `vision/guards.py` / `vision/diagnose.py`（LRU 限时弹窗库 2 轮 → 温柔全屏 OCR 兜底）与中央调度器阶梯（`重试×2 → 暂缓×2 → 移出队列`）按需接管；
+  - 严禁用无依据的 `if x is None` / `.get(k, default)` / `try ... except Exception` 在任务内部写假防御掩盖真实问题。
 - 单 `.py` 文件严控在 **≤ 800 行**（建议 150~500 行），单函数 ≤ 60 行；拒绝 15 行微文件碎片化，拒绝提前抽象套娃，拒绝 `TODO` / `NotImplementedError` 占位。
 
 ## 3. ALAS 式彩色模板优先、高韧性导航与极速执行（去 OCR 认屏、多服友好）
@@ -45,6 +50,7 @@
 
 ### 共享兜底五禁
 - `tasks/*` 只经 `Navigator.ui_loop` / `Navigator.probe_unknown` 兜底，禁止直接导入 `classify_unknown_screen` 或私写 `fallback_dismiss`。
+- `tasks/*` 禁止私自导入或绕过 `vision/diagnose.py` 与 `vision/guards.py`，禁止在单任务内重复造 Loading/弹窗/重试防御轮子。
 - 插件禁止手拼 `RedlineViolationError(RedlineVerdict(...))`；普通业务词不得升级为 `BLOCKED_REDLINE`。
 - `unknown_stop` 不点击、不立即抛错，由外层等待预算收敛。
 - `vision/engine.py` 禁止业务弹窗 OCR 特例；误撞应修模板锚点。

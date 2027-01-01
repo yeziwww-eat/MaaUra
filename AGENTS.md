@@ -16,6 +16,14 @@
 
 ## 2. 架构与速度铁律（高可维护 + 极速执行）
 
+### 2.0 超级模块化与反过度防御宪法（永久适用，后续所有功能开发强制遵守）
+- **任务只写纯净正常主流程（直白 `if-else`，拒绝防御性膨胀）**：每个玩法插件（`src/maaura/tasks/<id>/`）只管自己清晰、直白的正常业务流转。**严禁在任务业务代码中掺入过度防御代码**：禁止私写 Loading 死等循环、禁止私写泛化的重试/回主页胶水、禁止私造小词黑名单/草木皆兵的资源检查、禁止把每个偶发活动弹窗硬塞进单任务内部逻辑。
+- **横切能力 100% 归中央独立模块按需接管**：
+  1. **Loading 守卫与精准资源守卫**（`vision/guards.py`）：由底层同帧同步统一执行；只拦截精准消费/抽卡/恢复确认，不靠孤立小词草木皆兵（不在任务模板里的未知界面天然交由诊断模块处理）。
+  2. **未知屏三阶段诊断模块**（`vision/diagnose.py` + `vision/fallback.py`）：正常流程不扫偶发弹窗库；遇未知屏才进诊断——先按 **Move-to-Front LRU 动态提权顺序**扫 2 轮限时/偶发安全弹窗模板库，仍未中才唤醒温柔全屏 OCR 语义兜底（5 重铁证放行安全活动/报酬单钮并存样，绝不触碰消费确认）。
+  3. **中央调度阶梯模块**（`scheduler/actions.py` + `scheduler/runner.py`）：所有排障、回主页、立即重试、暂缓排后、移出队列、暂停均作为独立调度小模块按清晰阶梯（`排障/回主页重试×2 → 暂缓队列×2 → 移出队列`）统一编排。
+  4. **三文件物理分离**：用户静态配置（`.runtime/config/scheduler.json`）、动态运行持久态（`.runtime/state/task_state.json`，含日/周/月自动清零计数）、开发者步骤追踪日志（`.runtime/logs/trace-*.log`）彻底分离，磁盘原子写为唯一真相源，WebUI 改配置必须写盘后回读同步。
+
 1. **垂直切片 + 零横向耦合**：
    - 每个玩法独立放在 `src/maaura/tasks/<id>/`（硬上限 **8 个 `.py` 文件**），在 `src/maaura/tasks/registry.py` 注册 1 行即可启用/删除。
    - **严禁** `tasks/<A>` 导入 `tasks/<B>`；**严禁** `scheduler/`、`runtime/`、`webui/` 硬编码具体玩法名或导入具体插件。
@@ -37,6 +45,7 @@
 ### 共享兜底五禁
 
 - `tasks/*` 只经 `Navigator.ui_loop` / `Navigator.probe_unknown` 兜底，禁止直接导入 `classify_unknown_screen` 或私写 `fallback_dismiss`。
+- `tasks/*` 禁止私自导入/绕过中央 `vision/diagnose.py` 与 `vision/guards.py`，禁止在任务内手写重复的 Loading 死等循环、私造小词防御或通用活动弹窗兜底。
 - 插件禁止手拼 `RedlineViolationError(RedlineVerdict(...))`；普通业务词不得升级为 `BLOCKED_REDLINE`。
 - `unknown_stop` 不点击、不立即抛错，由外层等待预算收敛。
 - `vision/engine.py` 禁止业务弹窗 OCR 特例；误撞应修模板锚点。

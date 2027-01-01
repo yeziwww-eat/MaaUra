@@ -4,34 +4,18 @@
 
 ---
 
-## M12-1：四层稳态底座升级（当前优先）
+## M13：超级模块化架构收编（当前优先）
 
-- **目标**：建立「彩色/多皮肤模板 + 多点找色 → 温和回退 → OCR+模板联合未知界面分类兜底 → 错任务排后让位与单点移出队列」四层底座，实现故障导向安全、长期稳定与弱依赖更新时效。
+- **目标**：将整套系统收口为「纯净任务主流程（直白 `if-else`，严禁过度防御）+ 中央横切守卫与诊断模块 + 中央阶梯调度小模块 + 配置/运行持久态/追踪日志三分离」的高可维护架构。
 - **边界**：
-  - 仅修改 `tasks/_base.py`、`vision/matcher.py`、`vision/navigator.py`、`scheduler/{models,policy,runner}.py` 及新建 `vision/fallback.py`；
-  - 严禁触碰消费确认与红线闸门逻辑；兜底模块严禁点击任何消费/不可逆确认项；
-  - 保持所有现有插件与单测向后兼容，核心层严禁硬编码具体玩法名。
+  - 静态用户配置保留 `.runtime/config/scheduler.json`（100% 兼容旧路径），动态运行持久态拆至 `.runtime/state/task_state.json`（原生支持日/周/月自动清零），旧单文件自动无损迁移；
+  - 新增独立中央模块：`vision/guards.py`（同帧同步 Loading 守卫 + 精准资源守卫）、`vision/diagnose.py`（Move-to-Front LRU 限时弹窗库 2 轮 → 5 重铁证温柔全屏 OCR 兜底）、`scheduler/actions.py`（`重试×2 → 暂缓×2 → 移出队列`）、`runtime/trace_log.py`（开发者步骤追踪日志）；
+  - 全部 9 个业务插件只做减法瘦身（剥离重复 Loading/弹窗/重试防御胶水），严禁破坏消费红线、180 张真机模板与既有契约；`cli/hygiene.py` 同步封堵插件私调 `diagnose/guards`。
 - **验收标准**：
-  1. `ScreenAnchor` 支持 `alternates`（多皮肤）、`color_tolerance`（结构+RGB 平均色双校）、`offset`（区域微移）；`matcher.py` 提供 `match_template_color` 与 `match_color_points`；
-  2. `vision/fallback.py` 将未知界面分类为 `REDLINE_SPEND / SERVICE_NOTICE / LOADING_OR_TRANSITION / SAFE_POPUP / RESKINNED_TARGET / UNKNOWN_UNSAFE`；命中红线/消费危险词或无法确认安全时零点击；命中安全清障或非消费换皮时存图至 `.runtime/tmp/fallback_hits/` 并续跑；
-  3. `vision/navigator.py` 提供 `ui_loop`：红线优先 → 安全弹窗 → 彩色/找色模板 → 定时补点 → 温和回退 → 多次撞未知调 `fallback` 分类决策 → 持续无进展返回可恢复超时；
-  4. `scheduler` 对单任务第 1–2 次可恢复失败先回主页清场并退避排到健康任务之后让位；累计连续失败满 3 次仅将该任务移出活跃队列（标为待更新/已隔离 + 存图 + 日志 + 通知），不影响其余健康任务；
-  5. `python -m maaura.cli.hygiene` 0 violations，新增与全量 `unittest` 全绿。
-
----
-
-## M12-2：全插件去 OCR 稳态化改造
-
-- **目标**：按优先级将存量插件的非消费导航与认屏迁移至 M12-1 彩色模板 + `ui_loop` + `fallback` 底座，OCR 仅保留读取动态数字与极少数动态名称。
-- **边界**：
-  - 分批推进：第一批 `nationwide_tour`、`train`；第二批 `legend_race`、`story`、`arena`、`daily_race`、`monthly_shop`、`home`；
-  - 无字图形模板归入 `assets/templates/shared/` 或 `common/`，带字模板归入 `assets/templates/<region>/`；
-  - 消费确认节点（TP/RP/票/金币扣款、转籍 OK）继续严守 Fail-Closed，不得接入模糊兜底；
-  - 单插件目录保持 ≤ 8 个 `.py` 文件、零跨插件导入。
-- **验收标准**：
-  1. 改造插件主循环移除固定标题/按钮的 OCR 精确字符串比对，非消费环节不再因单帧抖动直接 `NEEDS_REVIEW`；
-  2. 每个改造插件通过离线单测与 WebUI 实机无介入闭环，正常流程 `full_ocr = 0`；
-  3. `hygiene` 0 violations，全量 `unittest` 全绿。
+  1. 旧 `scheduler.json` 自动无损迁移至双文件，跨日/周一 05:00 跨周/1 日 05:00 跨月计数自动清零，WebUI 改配置严格写盘回读同步且导出/导入纯净无运行态污染；
+  2. `PopupDiagnoser` LRU 动态提权、2 轮模板后转 5 重铁证温柔全屏 OCR 活动/报酬兜底与 `ui_loop` 推进续期全绿；`LoadingGuard` 与 `ResourceGuard` 零破坏既有假帧单测；
+  3. 调度器阶梯动作、`trace-*.log` 模块调用轨迹与 9 插件减负瘦身全通；
+  4. `hygiene` 0 violations（OCR 棘轮 ≤ 56）、无私有 PNG 洁净 CI 100% 真绿、全量 `unittest`（含 Fuzz 与变异装甲）100% 纯绿。
 
 ---
 
@@ -41,7 +25,7 @@
 - **边界**：
   - 每个新玩法独占 `src/maaura/tasks/<id>/`（≤ 8 文件），零修改 `scheduler/`、`runtime/`、`webui/` 核心层；
   - 限时特卖严禁消耗宝石、严禁未白名单购买；新插件默认 `verified=False, enabled=False`；
-  - 所有新玩法直接按 M12 彩色模板 + `ui_loop` + `fallback` 规范实现。
+  - 所有新玩法直接按 M13 超级模块化与反过度防御规范实现（任务内只写直白正常 `if-else` 主流程，严禁掺入私有 Loading/通用弹窗/小词防御胶水）。
 - **验收标准**：
   1. 每个插件完成独立增删契约测试（注册 1 行启用、删 1 行 + 删目录全绿）；
   2. 每个插件经 WebUI 实机无介入闭环与资产对账后才可置 `verified=True`；
