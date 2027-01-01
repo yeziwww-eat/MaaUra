@@ -17,10 +17,10 @@ RESUME_TITLE_ROI = (288, 392, 144, 44)
 RESUME_RACE_ROI = (30, 466, 500, 50)
 RESUME_BTN_ROI = (377, 797, 282, 74)
 
-LEGEND_RACE_HUB = ScreenSpec('legend_race.hub', (_anchor('race_heading', 53, 168, 78, 37),))
+LEGEND_RACE_HUB = ScreenSpec('legend_race.hub', (_anchor('race_heading', 53, 168, 78, 37, 35.0),))
 DAILY_CARD = ScreenSpec('legend_race.daily_card', (
     ScreenAnchor('legend_race/race_daily_card.png', (117, 1015, 260, 86), .92, offset=(6, 6), color_tolerance=24),))
-LEGEND_CHALLENGE_HUB = ScreenSpec('legend_race.challenge_hub', (_anchor('hub_heading', 326, 770, 170, 28),))
+LEGEND_CHALLENGE_HUB = ScreenSpec('legend_race.challenge_hub', (_anchor('hub_heading', 326, 770, 170, 28, 35.0),))
 
 
 def _color(name, roi, tolerance=30):
@@ -52,7 +52,7 @@ OPPONENT_BACK = ScreenSpec('legend_race.opponent_back', (
     *OPPONENT_TITLE.anchors, _color('opponent_back', (40, 1060, 78, 40))))
 LEGEND_LIST = ScreenSpec('legend_race.list', (
     _anchor('legend_heading', 378, 143, 255, 66), _anchor('legend_sort', 419, 978, 128, 27)))
-LEGEND_ENTRY = ScreenSpec('legend_race.entry', (_anchor('entry_title', 296, 50, 128, 32),))
+LEGEND_ENTRY = ScreenSpec('legend_race.entry', (_anchor('entry_title', 296, 50, 128, 32, 35.0),))
 LEGEND_SELECT = ScreenSpec('legend_race.select', (
     _anchor('selection_instruction', 40, 90, 450, 28), _anchor('selection_decide', 238, 1062, 245, 37, 45)))
 LEGEND_RESULT = ScreenSpec('legend_race.result', (

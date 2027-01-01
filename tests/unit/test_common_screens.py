@@ -105,10 +105,14 @@ class CommonScreensTest(unittest.TestCase):
             x, y, w, h = anchor.roi
             self.assertTrue(0 <= x < x + w <= 720 and 0 <= y < y + h <= 1280)
             tile = rng.integers(0, 256, (16, 16), dtype=np.uint8)
+            tile = np.repeat(tile[:, :, None], 3, axis=2)
             matcher.register_template_array(anchor.template, tile)
-            frame = np.zeros((1280, 720), dtype=np.uint8)
+            frame = np.zeros((1280, 720, 3), dtype=np.uint8)
             frame[y:y+16, x:x+16] = tile
             layers.append(frame)
         for frame in [np.zeros_like(layers[0]), *layers]:
             self.assertIsNone(matcher.match_screen(frame, COMMON_HOME))
         self.assertEqual(matcher.match_screen(layers[0] + layers[1], COMMON_HOME).screen_id, 'common.home')
+        for i in range(2):
+            dim = (layers[i] * .63).astype(np.uint8)
+            self.assertIsNone(matcher.match_screen(dim + layers[1-i], COMMON_HOME))

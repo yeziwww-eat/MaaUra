@@ -108,6 +108,24 @@ class DailyRaceTest(unittest.TestCase):
         self.assertEqual(result.status, Status.RECOVERABLE)
         self.assertEqual(len(self.clicks), 5)
 
+    def test_batch_confirm_rejects_each_dim_anchor(self):
+        matcher = TemplateMatcher()
+        spec = s.DAILY_BATCH_CONFIRM
+        frame = np.zeros((1280, 720, 3), np.uint8)
+        rng = np.random.default_rng(12)
+        for anchor in spec.anchors:
+            x, y, w, h = anchor.roi
+            tile = rng.integers(80, 255, (h-10, w-10, 3), dtype=np.uint8)
+            matcher.register_template_array(anchor.template, tile)
+            frame[y+5:y+h-5, x+5:x+w-5] = tile
+        self.assertGreater(matcher.match_screen(frame, spec).score, .99)
+        for anchor in spec.anchors:
+            with self.subTest(template=anchor.template):
+                x, y, w, h = anchor.roi
+                dim = frame.copy()
+                dim[y:y+h, x:x+w] = frame[y:y+h, x:x+w] * .63
+                self.assertIsNone(matcher.match_screen(dim, spec))
+
     def test_dim_difficulty_is_layout_only(self):
         matcher = TemplateMatcher()
         spec = s.DAILY_DIFFICULTY

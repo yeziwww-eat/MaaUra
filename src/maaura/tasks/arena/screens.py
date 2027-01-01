@@ -1,10 +1,11 @@
-from maaura.tasks._base import ScreenAnchor, ScreenSpec
+from maaura.tasks._base import ColorPoint, ScreenAnchor, ScreenSpec
 from maaura.vision.common_screens import COMMON_HOME
 
 
 def _screen(name, image, roi, threshold=0.90, alternate=None):
     def anchor(stem):
-        tolerance = {'result_btn': 20, 'entry_race2': 30, 'reward': 45, 'done': 45,
+        tolerance = {'race_title': 35, 'select_title': 35, 'item_title': 35,
+                     'result_btn': 20, 'entry_race2': 30, 'reward': 45, 'done': 45,
                      'done2': 45, 'done_lose': 45, 'race_end': 45}.get(stem)
         return ScreenAnchor(f'arena/arena_{stem}.png', roi, threshold, offset=(6, 6), color_tolerance=tolerance)
     return ScreenSpec('arena.' + name, (anchor(image),), (anchor(alternate),) if alternate else ())
@@ -39,7 +40,10 @@ SUMMARY_CONTINUE = ScreenSpec('arena.summary_continue', (_color('summary_continu
 ARENA_DONE_LOSE = ScreenSpec('arena.done_lose', (
     _color('lose_banner', (255, 355, 195, 56)), _color('lose_retry', (123, 1186, 156, 44)),
     _color('lose_continue', (482, 1186, 76, 44))))
-ARENA_LOBBY = _screen('lobby', 'lobby_logo', (110, 312, 520, 100))
+# 红色段位字与蓝色模板均色相距 140，暗态仅 147；改验两种皮肤共有的白描边。
+ARENA_LOBBY = ScreenSpec('arena.lobby', (
+    ScreenAnchor('arena/arena_lobby_logo.png', (110, 312, 520, 100), .90, offset=(6, 6)),
+), color_points=(ColorPoint(245, 341, (250, 250, 250), 55),))
 ARENA_SELECT = _screen('select', 'select_title', (258, 184, 220, 62), 0.85)
 ARENA_ENTRY = _screen('entry', 'entry_race2', (10, 752, 220, 62))
 ARENA_ITEM_SELECT = _screen('item_select', 'item_title', (352, 858, 312, 96))

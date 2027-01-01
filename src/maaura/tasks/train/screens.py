@@ -13,8 +13,6 @@ def _spec(name, image, roi, threshold=0.90, offset=(6, 6)):
 
 TRAIN_MODE = _spec('mode', 'mode_title', (220, 35, 280, 75))
 TRAIN_PANEL = _spec('panel', 'train_panel', (360, 785, 310, 95))
-TRAIN_HISTORY = _spec('history', 'history_title', (70, 6, 560, 92))
-TRAIN_END = _spec('end_confirm', 'train_end', (0, 0, 240, 56))
 SKILL_PAGE = _spec('skill_page', 'skill_page', (0, 0, 190, 56))
 TRAIN_EVO = _spec('evo', 'train_evo', (235, 1082, 255, 56))
 TRAIN_AWAKEN = _spec('awaken', 'awaken_warn', (190, 1092, 350, 44))
@@ -26,6 +24,8 @@ def _color(image, roi):
     return ScreenAnchor(f'train/{image}.png', roi, .90, offset=(6, 6), color_tolerance=40.)
 
 
+TRAIN_HISTORY = ScreenSpec('train.history', (_color('history_title', (70, 6, 560, 92)),))
+TRAIN_END = ScreenSpec('train.end_confirm', (_color('train_end', (0, 0, 240, 56)),))
 CONTINUE = _color('continue_btn', (285, 1050, 150, 55))
 SCENARIO = ScreenSpec('train.scenario', (_color('scenario_title', (17, 160, 98, 33)), CONTINUE))
 INHERIT = ScreenSpec('train.inherit', (_color('inherit_title', (17, 160, 158, 33)), CONTINUE))
