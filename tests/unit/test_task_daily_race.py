@@ -219,9 +219,10 @@ class DailyRaceTest(unittest.TestCase):
         self.select.assert_called_once()
 
     def test_timeout_spend_boundary(self):
+        black = np.zeros((1280, 720, 3), dtype=np.uint8)
         for prefix, status, taps in [((), Status.RECOVERABLE, 0), (PATH[:1], Status.RECOVERABLE, 0),
                                      (PATH, Status.NEEDS_REVIEW, 1)]:
-            result = self.play((*prefix, *([None] * 22)), verified=True, enabled=True, dry_run=False)
+            result = self.play((*prefix, *([black] * 22)), verified=True, enabled=True, dry_run=False)
             self.assertEqual(result.status, status)
             self.assertEqual(self.clicks.count((516, 819)), taps)
 

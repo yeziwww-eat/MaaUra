@@ -20,16 +20,19 @@ ENTRY_CHARS = str.maketrans('參併馬', '参并马')
 FINAL_BUTTON = (460, 800, 112, 38)
 
 
-def _read(ctx, frame, roi):
-    text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True)
-    text = '' if text is None else text.strip()
-    verdict = check_spend_guard(text)
+def _guard(ctx, verdict, tag):
     if verdict.blocked:
         try:
-            ctx.engine.dump_failure_frames('redline_ticket', runtime_root=ctx.runtime_root)
+            ctx.engine.dump_failure_frames(tag, runtime_root=ctx.runtime_root)
         except OSError as exc:
             raise RedlineViolationError(verdict) from exc
         raise RedlineViolationError(verdict)
+
+
+def _read(ctx, frame, roi):
+    text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True)
+    text = '' if text is None else text.strip()
+    _guard(ctx, check_spend_guard(text), 'redline_ticket')
     return text
 
 
@@ -55,9 +58,8 @@ def _tickets(ctx, frame, settings, plugin):
 
 
 def _entry_button(ctx, nav, frame):
-    hit = ctx.engine.match(frame, (s.ENTRY_RACE_BUTTON, s.ENTRY_BUTTON_LAYOUT), redline_specs=nav.redline_specs)
+    hit = _match(ctx, nav, frame, (s.ENTRY_RACE_BUTTON, s.ENTRY_BUTTON_LAYOUT))
     if hit:
-        _guard_match(ctx, nav, hit)
         # 灰化按钮仍能读出参赛文字，不能让文字旁路绕过颜色否决。
         if hit.screen_id == s.ENTRY_BUTTON_LAYOUT.screen_id:
             return None
@@ -117,21 +119,25 @@ class _ReviewRequired(Exception):
     pass
 
 
-def _guard_match(ctx, nav, hit):
-    verdict = check_redline_screen(hit.screen_id)
-    if not verdict.blocked and (hit.is_redline or any(t.screen_id == hit.screen_id for t in nav.redline_specs)):
-        raise _ReviewRequired(f'未核实的危险模板：{hit.screen_id}')
-    if verdict.blocked:
-        try:
-            ctx.engine.dump_failure_frames('redline_daily', runtime_root=ctx.runtime_root)
-        except OSError as exc:
-            raise RedlineViolationError(verdict) from exc
-        raise RedlineViolationError(verdict)
+def _match(ctx, nav, frame, candidates):
+    hit = ctx.engine.match(frame, candidates, redline_specs=nav.redline_specs)
+    if hit:
+        _guard(ctx, check_redline_screen(hit.screen_id), 'redline_daily')
+        if hit.is_redline or any(t.screen_id == hit.screen_id for t in nav.redline_specs):
+            raise _ReviewRequired(f'未核实的危险模板：{hit.screen_id}')
+    return hit
+
+
+def _tap(ctx, nav, current, pos):
+    ctx.check_cancelled()
+    ctx.engine.tap(*pos, asserted_screen=current.screen_id, allow_danger_band=1090 <= pos[1] <= 1265)
+    nav.record_step()
 
 
 def _wait(ctx, nav, expected, current=None, pos=None):
+    difficulty = current is not None and current.screen_id == s.DAILY_DIFFICULTY.screen_id
     retry = current in (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB, s.DAILY_EVENTS, s.DAILY_SELECT) or (
-        current is not None and current.screen_id == s.DAILY_DIFFICULTY.screen_id and pos[1] < 929)
+        difficulty and pos[1] < 929)
     candidates = (*expected, current) if retry else expected
     check_layout = s.DIFFICULTY_LAYOUT not in expected and (
         s.DAILY_HUB in expected or any(t.screen_id == s.DAILY_DIFFICULTY.screen_id for t in candidates))
@@ -144,30 +150,26 @@ def _wait(ctx, nav, expected, current=None, pos=None):
         ctx.check_cancelled()
         frame = ctx.engine.capture(tag='daily_race')
         attempts += 1
-        hit = ctx.engine.match(frame, candidates, redline_specs=nav.redline_specs)
+        hit = _match(ctx, nav, frame, candidates)
         now = time.monotonic()
+        if hit and check_layout and hit.screen_id == s.DIFFICULTY_LAYOUT.screen_id:
+            _check_empty(ctx, frame, s.DIFFICULTY_TICKETS)
+            hit = None
         if hit:
-            _guard_match(ctx, nav, hit)
-            if check_layout and hit.screen_id == s.DIFFICULTY_LAYOUT.screen_id:
-                _check_empty(ctx, frame, s.DIFFICULTY_TICKETS)
-                hit = None
-            elif hit.screen_id == s.DAILY_HUB.screen_id and s.DIFFICULTY_LAYOUT not in expected:
+            if hit.screen_id == s.DAILY_HUB.screen_id and s.DIFFICULTY_LAYOUT not in expected:
                 _check_empty(ctx, frame, s.HUB_TICKETS)
-        if hit:
             if not current or hit.screen_id != current.screen_id:
                 return WaitOutcome(hit, frame, attempts, now-started)
             misses = 0
             if retry and now-started >= 3:
-                ctx.check_cancelled()
-                ctx.engine.tap(*pos, asserted_screen=current.screen_id, allow_danger_band=1090 <= pos[1] <= 1265)
-                nav.record_step()
+                _tap(ctx, nav, current, pos)
                 retry = False
         else:
             if not misses:
                 since = now
             misses += 1
             if frame is not None and nav.should_trigger_l3(misses, now-since):
-                if current and current.screen_id == s.DAILY_DIFFICULTY.screen_id:
+                if difficulty:
                     sale = _cancel_out_of_tickets(ctx, frame)
                     if sale:
                         raise _NoTickets
@@ -191,21 +193,26 @@ def _check_empty(ctx, frame, roi):
 
 
 def _advance(ctx, nav, current, pos, expected):
-    options = dict(asserted_screen=current.screen_id, runtime_root=ctx.runtime_root,
-                   allow_danger_band=1090 <= pos[1] <= 1265)
     # 弹窗是切页期间的旁路候选，不能影响回主页的加载预算。
-    timeout = 20 if current == s.DAILY_BATCH_CONFIRM or expected == (COMMON_HOME,) else 8
+    returning = expected == (COMMON_HOME,)
     expected = tuple(t for t in (*POPUPS, *expected) if t != current)
-    if s.DAILY_SUMMARY in expected or current == s.DAILY_SALE_POPUP:
-        return nav.tap_and_wait(pos, expected, timeout_s=timeout, **options)
-    if timeout == 20:
-        try:
-            return nav.tap_and_wait(pos, expected, timeout_s=timeout, **options)
-        except NavigationTimeoutError:
+    strict = s.DAILY_SUMMARY in expected or current == s.DAILY_SALE_POPUP
+    if not strict and not returning:
+        _tap(ctx, nav, current, pos)
+        return _wait(ctx, nav, expected, current, pos)
+    try:
+        return nav.tap_and_wait(pos, expected, asserted_screen=current.screen_id, runtime_root=ctx.runtime_root,
+                                timeout_s=20 if returning or current == s.DAILY_BATCH_CONFIRM else 8,
+                                allow_danger_band=1090 <= pos[1] <= 1265)
+    except NavigationTimeoutError as exc:
+        if not strict:
             return _wait(ctx, nav, expected)
-    ctx.engine.tap(*pos, asserted_screen=current.screen_id, allow_danger_band=options['allow_danger_band'])
-    nav.record_step()
-    return _wait(ctx, nav, expected, current, pos)
+        # 扣票后只留证，不补点、不消弹窗。
+        if exc.expected[-1] == s.DAILY_SUMMARY.screen_id:
+            frame = ctx.engine.capture(tag='daily_race_unknown')
+            _match(ctx, nav, frame, ())
+            nav.inspect_unknown_l3(frame, reason='daily_race_unknown', runtime_root=ctx.runtime_root)
+        raise
 
 
 def _difficulty_button(ctx, frame, difficulty):
@@ -218,7 +225,6 @@ def _navigate(ctx, nav, settings, plugin, payload):
     difficulty, transitions = _route(settings)
     targets = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB)
     settled = no_tickets = False
-    ctx.check_cancelled()
     hit = _wait(ctx, nav, (*POPUPS, *targets))
     for _ in range(20):
         current = next(t for t in (*POPUPS, *targets) if t.screen_id == hit.match.screen_id)
@@ -236,9 +242,8 @@ def _navigate(ctx, nav, settings, plugin, payload):
                 return Status.SUCCESS, '每日竞赛已结算并回主页'
             pos, targets = (355, 1215), (COMMON_HOME,)
         else:
-            if current == s.DAILY_BATCH_CONFIRM:
-                if stop := _tickets(ctx, hit.frame, settings, plugin):
-                    return stop
+            if current == s.DAILY_BATCH_CONFIRM and (stop := _tickets(ctx, hit.frame, settings, plugin)):
+                return stop
             settled = current == s.DAILY_SUMMARY
             pos, targets = transitions[current]
             if current == difficulty and settings['difficulty'] in ('hard', 'normal'):
@@ -308,22 +313,12 @@ def run_daily_race(ctx):
     started = nav.reset_perf()
     payload = dict(spend_attempted=False)
     try:
-        try:
-            status, reason = _navigate(ctx, nav, settings, plugin, payload)
-        except NavigationTimeoutError as exc:
-            status = Status.NEEDS_REVIEW if payload['spend_attempted'] else Status.RECOVERABLE
-            reason = str(exc)
-            if payload['spend_attempted'] and exc.expected[-1] == s.DAILY_SUMMARY.screen_id:
-                frame = ctx.engine.capture(tag='daily_race_unknown')
-                red = ctx.engine.match(frame, (), redline_specs=nav.redline_specs)
-                if red:
-                    _guard_match(ctx, nav, red)
-                nav.inspect_unknown_l3(frame, reason='daily_race_unknown', runtime_root=ctx.runtime_root)
+        status, reason = _navigate(ctx, nav, settings, plugin, payload)
     except _ReviewRequired as exc:
         status, reason = Status.NEEDS_REVIEW, str(exc)
     except _NoTickets:
         status, reason = Status.SKIPPED, '今日每日竞赛免费券已用完'
-    except s.ServiceNotice as exc:
+    except (NavigationTimeoutError, s.ServiceNotice) as exc:
         reason = str(exc)
         status = Status.NEEDS_REVIEW if payload['spend_attempted'] else Status.RECOVERABLE
         if reason == 'common.maintenance':

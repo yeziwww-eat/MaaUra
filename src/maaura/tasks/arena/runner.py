@@ -21,6 +21,7 @@ SEASON = ('維持', '维持', '晉級', '晋级', '降級', '降级', '結算', 
           '新賽季', '新赛季', '獲得報酬', '获得报酬', '領取完畢', '领取完毕', 'CLASS')
 ADVANCE = ('繼續', '继续', '關閉', '关闭', 'OK', '確定', '确定', 'NEXT')
 OPERATIONS = (*ADVANCE, '取消', '確認', '确认', '返回')
+SAFE_POPUPS = tuple(p for p, _ in COMMON_SAFE_POPUPS)
 
 
 class _UnverifiedCost(Exception):
@@ -65,10 +66,8 @@ def _popup(items, operations, *, entering):
         return None
     buttons = [(x+w//2, y+h//2, i.score) for i in items for x, y, w, h in [i.box]
                if i.text.strip().upper() in ADVANCE and 0 <= x+w//2 < 720 and 640 <= y+h//2 <= 1240]
-    if buttons:
-        if len(buttons) == 1 and buttons[0][2] >= .90 and any(word in text for word in SEASON):
-            return 'arena.season', buttons[0][:2]
-        return None
+    if len(buttons) == 1 and buttons[0][2] >= .90 and any(word in text for word in SEASON):
+        return 'arena.season', buttons[0][:2]
 
 
 def _tap(ctx, sid, pos):
@@ -112,11 +111,10 @@ def _local_page(engine, frame, expected):
         return len(items) == 1 and items[0].score >= .90 and items[0].text in (label, *alternatives)
 
     # 金字星光会干扰模板，先排除再次參賽双钮页，再核实标题与按钮文字。
-    if s.ARENA_REWARD in expected:
-        if (s.reward_bright(frame)
-                and anchor((200, 80, 320, 95), '勝利報酬', '胜利报酬')
-                and anchor((290, 1148, 140, 56), '繼續', '继续')):
-            return s.ARENA_REWARD
+    if (s.ARENA_REWARD in expected and s.reward_bright(frame)
+            and anchor((200, 80, 320, 95), '勝利報酬', '胜利报酬')
+            and anchor((290, 1148, 140, 56), '繼續', '继续')):
+        return s.ARENA_REWARD
 
     # 飘云会遮住标题背景，必须同时核实左上角场名；结果按钮避开左侧闪光奖台。
     if (s.ARENA_SELECT in expected and anchor((260, 185, 200, 50), '選擇對戰對手')
@@ -134,9 +132,8 @@ def _grace(expected):
     if s.ARENA_SUMMARY in expected or s.ARENA_WIN in expected:
         return 35  # 五场滚动和礼盒动画实测超过 20 秒，须等「繼續」淡入。
     # 实机切入大厅会先黑屏再 Connecting，过早调用一次性兜底会把加载帧判为迷路。
-    if expected == (s.ARENA_ITEM_SELECT,):
-        return 20
-    if any(p in expected for p in (s.ARENA_SELECT, s.ARENA_REWARD, s.ARENA_RACE_END, s.ARENA_WIN_DETAIL)):
+    if any(p in expected for p in (s.ARENA_ITEM_SELECT, s.ARENA_SELECT, s.ARENA_REWARD,
+                                   s.ARENA_RACE_END, s.ARENA_WIN_DETAIL)):
         return 20
     return 1.5
 
@@ -162,12 +159,11 @@ def _probe(ctx, frame, entering):
     return False
 
 
-def _navigate(ctx, expected, retry_select_pos):
-    entering = expected == (s.ARENA_LOBBY,)
-    source, point = ((s.COMMON_HOME, s.ROUTE[s.COMMON_HOME][0]) if expected == (s.ARENA_RACE,)
-                     else (s.ARENA_SELECT, retry_select_pos))
-    if entering:
-        source = s.ARENA_RACE
+def _navigate(ctx, source, point, skips=None):
+    expected = s.ROUTE[source][1]
+    if source not in (s.COMMON_HOME, s.ARENA_RACE, s.ARENA_SELECT):
+        return _wait(ctx, expected, skips)
+    entering = source == s.ARENA_RACE
     started = time.monotonic()
     retried = False
     popups = 0
@@ -176,10 +172,8 @@ def _navigate(ctx, expected, retry_select_pos):
         nonlocal retried
         if not retried and time.monotonic() - started >= 4:
             retried = True
-            if entering:
-                # 入口会滑动，只用同帧标题和唯一入口定位，绝不沿用旧坐标。
-                return _card_point(ctx, frame)
-            return point
+            # 入口会滑动，只用同帧标题和唯一入口定位，绝不沿用旧坐标。
+            return _card_point(ctx, frame) if entering else point
 
     def recover(frame):
         nonlocal retried, popups
@@ -216,14 +210,6 @@ def _known(ctx, hit, frame, expected, skips):
     return _settlement(ctx, page, frame, expected)
 
 
-def _retry_lobby(ctx, frame):
-    anchor = _match(ctx, frame, (s.ARENA_LOBBY,))
-    if anchor and anchor.screen_id == s.ARENA_LOBBY.screen_id:
-        _tap(ctx, anchor.screen_id, s.ROUTE[s.ARENA_LOBBY][0])
-        return True
-    return False
-
-
 def _race_scope(expected):
     # 再次參賽双钮页可能只有明细锚点，优先排除这两类终态。
     terminal = (*s.DONE, s.ARENA_WIN_DETAIL)
@@ -231,14 +217,16 @@ def _race_scope(expected):
             *(p for p in expected if p not in terminal))
 
 
-def _wait(ctx, expected, skips=None, *, retry_select_pos=None):
-    if expected in ((s.ARENA_RACE,), (s.ARENA_LOBBY,), (s.ARENA_ENTRY,)):
-        return _navigate(ctx, expected, retry_select_pos)
-    return _wait_stage(ctx, expected, skips)
+def _dismiss_safe(ctx, frame):
+    if not _match(ctx, frame, SAFE_POPUPS):
+        return False
+    return ctx.navigator.probe_unknown(
+        frame, asserted_prefix='arena', redline_specs=COMMON_REDLINE_SPECS,
+        cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root).action == 'dismissed'
 
 
-def _wait_stage(ctx, expected, skips):
-    retry_at = 4 if expected == (s.ARENA_SELECT, s.ARENA_ENTRY) else None
+def _wait(ctx, expected, skips=None):
+    retry_at = 4 if expected == s.ROUTE[s.ARENA_LOBBY][1] else None
     racing = skips is not None and s.ARENA_SUMMARY in expected
     candidates = _race_scope(expected) if racing else expected
     started, misses, popups = time.monotonic(), 0, 0
@@ -260,14 +248,10 @@ def _wait_stage(ctx, expected, skips):
                 return ready, frame, False
             time.sleep(interval)
             continue
-        if not strict and popups < popup_limit and _match(ctx, frame, tuple(p for p, _ in COMMON_SAFE_POPUPS)):
-            outcome = ctx.navigator.probe_unknown(
-                frame, asserted_prefix='arena', redline_specs=COMMON_REDLINE_SPECS,
-                cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
-            if outcome.action == 'dismissed':
-                popups += 1
-                started, misses = time.monotonic(), 0
-                continue
+        if not strict and popups < popup_limit and _dismiss_safe(ctx, frame):
+            popups += 1
+            started, misses = time.monotonic(), 0
+            continue
         elapsed = time.monotonic() - started
         if not misses:
             unknown_since = elapsed
@@ -282,9 +266,10 @@ def _wait_stage(ctx, expected, skips):
                 return page, frame, True
             local_at = elapsed + 1
         if retry_at is not None and elapsed >= retry_at:
-            if _retry_lobby(ctx, frame):
-                retry_at = None
-                misses = 0
+            anchor = _match(ctx, frame, (s.ARENA_LOBBY,))
+            if anchor and anchor.screen_id == s.ARENA_LOBBY.screen_id:
+                _tap(ctx, anchor.screen_id, s.ROUTE[s.ARENA_LOBBY][0])
+                retry_at, misses = None, 0
                 continue
             retry_at = elapsed + 1
         if probe:
@@ -312,7 +297,7 @@ def _entrance(ctx, frame):
     # 标题可能先于入口卡片到位，空识别只重采一帧，不重发导航。
     for attempt in range(2):
         if attempt:
-            _, frame, _ = _wait(ctx, (s.ARENA_RACE,))
+            _, frame, _ = _navigate(ctx, s.COMMON_HOME, s.ROUTE[s.COMMON_HOME][0])
         if point := _card_point(ctx, frame):
             return point
     raise TimeoutError('未唯一定位隊伍競技場入口')
@@ -371,7 +356,7 @@ def _run(ctx, cfg, nav, started):
                     return finish(Status.SUCCESS, '竞技场残局结算完成')
                 next_run = retry if available - completed <= reserve else next_game_day_reset(now_local())
                 return finish(Status.SUCCESS, '竞技场完成', next_run)
-            pos, expected = s.ROUTE[page]
+            pos = s.ROUTE[page][0]
             if page == s.ARENA_RACE:
                 pos = _entrance(ctx, frame)
             elif page == s.ARENA_SELECT:
@@ -394,7 +379,7 @@ def _run(ctx, cfg, nav, started):
                 skips = None
                 completed += 1
             _tap(ctx, page.screen_id, pos)
-            page, frame, local = _wait(ctx, expected, skips, retry_select_pos=pos if page == s.ARENA_SELECT else None)
+            page, frame, local = _navigate(ctx, page, pos, skips)
         raise TimeoutError('竞技场步骤超限')
     except (_ServiceNotice, TimeoutError, RedlineViolationError, _UnverifiedCost) as exc:
         return finish(_stop(ctx, exc, spend_attempted or spent > 0), str(exc))
