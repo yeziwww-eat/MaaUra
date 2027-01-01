@@ -1,8 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from maaura.vision.guards import LoadingGuard, ResourceGuard
+from maaura.vision.matcher import to_gray_f32
 
 
 class LoadingGuardTests(unittest.TestCase):
@@ -17,6 +19,22 @@ class LoadingGuardTests(unittest.TestCase):
                 self.assertTrue(state.reason)
                 self.assertIsInstance(state.luma_mean, float)
                 self.assertIsInstance(state.luma_std, float)
+
+    def test_bright_frame_only_converts_sample_to_gray(self):
+        frame = np.random.default_rng(7).integers(70, 220, (1280, 720, 3), dtype=np.uint8)
+        with patch('maaura.vision.guards.to_gray_f32', wraps=to_gray_f32) as gray, \
+                patch('maaura.vision.guards.is_black_frame') as black:
+            self.assertEqual(self.guard.classify_frame(frame).reason, 'ready')
+            black.assert_not_called()
+            gray.assert_called_once()
+            self.assertEqual(gray.call_args.args[0].shape, (160, 90, 3))
+
+    def test_black_frame_even_when_sample_grid_is_bright(self):
+        frame = np.zeros((160, 160, 3), np.uint8)
+        for value in (0, 255):
+            with self.subTest(value=value):
+                frame[::8, ::8] = value
+                self.assertEqual(self.guard.classify_frame(frame).reason, 'black_frame')
 
     def test_dark_stripes_are_loading_and_normal_bright_screen_is_ready(self):
         stripes = np.full((160, 160, 3), 72, np.uint8)

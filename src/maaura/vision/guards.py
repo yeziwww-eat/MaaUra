@@ -39,10 +39,11 @@ class LoadingGuard:
         self.low_variance_std = low_variance_std
 
     def classify_frame(self, frame: np.ndarray) -> LoadingState:
-        gray = to_gray_f32(frame)
-        sample = gray[::8, ::8]
+        frame = np.asarray(frame)
+        sub = frame[::8, ::8] if frame.ndim in (2, 3) else frame
+        sample = to_gray_f32(sub)
         mean, std = float(sample.mean()), float(sample.std())
-        if is_black_frame(frame):
+        if (mean <= 24.0 or self._could_be_black(frame)) and is_black_frame(frame):
             return LoadingState(True, 'black_frame', mean, std)
         if std < self.low_variance_std and (mean < 25 or mean > 235):
             return LoadingState(True, 'extreme_flat_transition', mean, std)
@@ -52,6 +53,17 @@ class LoadingGuard:
 
     def is_loading_frame(self, frame: np.ndarray) -> bool:
         return self.classify_frame(frame).is_loading
+
+    @staticmethod
+    def _could_be_black(frame: np.ndarray) -> bool:
+        # 亮点可能恰好覆盖采样网格。部分行亮度和超过全帧黑屏上限时，才能跳过复核。
+        if frame.dtype != np.uint8:
+            return True
+        limit = 12.1 * frame.shape[0] * frame.shape[1]
+        if frame.ndim == 2:
+            return frame[::5].sum() <= limit
+        # 绿色权重略向下取整，给浮点误差留余量。
+        return frame[::5, :, 1].sum() * 0.58 <= limit
 
     @staticmethod
     def _has_dark_stripes(sample: np.ndarray, mean: float, std: float) -> bool:
