@@ -27,7 +27,8 @@ FLIP.update({v: k for k, v in FLIP.items()})
 # 按表达式而非行号选点；链式比较的每个边界独立变异。
 SITES = {
     redline: ("screen_id ==", 'screen_id in ', 'word in text', '0 <= value',
-              'DANGER_Y_MIN <=', 'not screen or', 'allow_danger_band is not'),
+              'DANGER_Y_MIN <=', 'not screen or', 'allow_danger_band is not',
+              'not _hit(text, REWARD_MARKERS) or'),
     fallback: ('cy <', 'cy >=', '12 <= h', '24 <= w', '(0.85 if target', 'len(hits) ==',
                'len(hits) !=', 's == label', 'label not in', 'hit.is_redline or',
                "s == '转蛋' and", 'i.box[1] +', "'取消' in labels and", 'word in text',
@@ -155,7 +156,8 @@ class MutationArmor(unittest.TestCase):
         for text, kind in [('轉蛋', k.NONE), ('獲得 寶石×50', k.NONE), ('抽卡', k.GACHA_FORBIDDEN),
                            ('使用彩虹结晶', k.GEM_SPEND_FORBIDDEN), ('消耗寶石', k.GEM_SPEND_FORBIDDEN),
                            ('宝石', k.GEM_SPEND_FORBIDDEN), ('TP药水', k.REFILL_ASK_USER),
-                           ('恢复20RP', k.REFILL_ASK_USER)]:
+                           ('恢复20RP', k.REFILL_ASK_USER), ('下一個報酬 能量飲料30', k.NONE),
+                           ('能量飲料30', k.REFILL_ASK_USER), ('獲得 體力藥 確認', k.REFILL_ASK_USER)]:
             v = m.check_spend_guard(text)
             self.assertEqual((v.blocked, v.kind), (kind != k.NONE, kind))
         self.assertTrue(m.verdict_for_fallback('custom').blocked)

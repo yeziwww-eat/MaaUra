@@ -79,6 +79,19 @@ class RedlineFuzz(unittest.TestCase):
             self.assertIs(blocked, True, text)
             self.assertEqual((action, pos), ('abort_redline', None), text)
 
+    def test_refill_reward_preview(self):
+        for prize in ('能量飲料30', '體力藥'):
+            preview = f'活動Pt報酬 下一個報酬 還剩 4,000pt {prize}'
+            for verb in ('使用', '消耗', '恢復', '回復', '補充', '確定', '確認',
+                         '購買', '兌換', '支付', '付費', '花費'):
+                text = noisy(self.rng, preview)
+                blocked, action, _ = spend_result(text)
+                self.assertFalse(blocked, text)
+                self.assertNotEqual(action, 'abort_redline', text)
+                for phrase in (verb + preview, preview + verb):
+                    text = noisy(self.rng, phrase)
+                    self.assertEqual(spend_result(text), (True, 'abort_redline', None), text)
+
     def test_rewards_and_business(self):
         rng = self.rng
         business = ('LOSE 再次參賽', '殿堂一覧 轉籍', '商店 消耗', '商店 兌換 價格',

@@ -68,6 +68,17 @@ class BufferTests(unittest.TestCase):
 
 
 class RedlineTests(unittest.TestCase):
+    def test_event_reward_refill_preview(self):
+        preview = '獲得報酬 獲得活動Pt 目前進度 活動Pt報酬 下一個報酬 還剩 4,000pt 能量飲料30 活動故事'
+        self.assertFalse(check_spend_guard(preview).blocked)
+        self.assertFalse(check_spend_guard('任務獎勵 體力藥').blocked)
+        for text in ('能量飲料30', '使用能量飲料30', '確定 能量飲料30', '能量飲料30 確定',
+                     '獲得報酬 確定使用能量飲料30', '補充30TP', '能量飲料30 回復30TP',
+                     '獲得 體力藥 確認', '獲得報酬 回復TP', '獲得報酬 補充30RP', '獲得報償並使用能量飲料30'):
+            verdict = check_spend_guard(text)
+            self.assertTrue(verdict.blocked, text)
+            self.assertIs(verdict.kind, RedlineKind.REFILL_ASK_USER, text)
+
     def test_currency_modes_and_refill(self):
         self.assertTrue(check_spend_guard('寶石 1234').blocked)
         self.assertFalse(check_spend_guard('寶石 1234', strict_currency=False).blocked)

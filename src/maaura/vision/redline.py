@@ -20,6 +20,8 @@ CRYSTAL_WORDS = ('彩虹结晶',)
 CRYSTAL_CONSUME_VERBS = ('将使用', '消耗', '使用', '花费')
 GEM_SPEND_VERBS = ('将使用', '使用', '消耗', '抽取', '购买', '兑换', '花费', '支付', '付费')
 REWARD_MARKERS = ('获得', '奖励', '報酬', '报酬', '領取', '领取')
+_REFILL_ACTION_WORDS = ('使用', '消耗', '恢复', '回复', '补充', '确定', '确认',
+                        '购买', '兑换', '支付', '付费', '花费')
 ASK_REFILL_WORDS = ('使用道具', '道具回复', '回复道具', '使用物品', '消耗道具',
                     '补充tp', '补充rp', 'tp补充', 'rp补充', '补充体力', '体力补充',
                     '补充體力', '體力补充', '补充道具', '道具补充',
@@ -100,8 +102,12 @@ def check_spend_guard(text: str, *, strict_currency: bool = True) -> RedlineVerd
         return verdict
     if word := _hit(text, ASK_REFILL_WORDS):
         return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (word,), '恢复需询问用户')
-    if match := re.search(r'(?:恢复|回复|补充)\d+(?:tp|rp)|能量饮料|体力药', text):
+    if match := re.search(r'(?:恢复|回复|补充)\d+(?:tp|rp)', text):
         return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (match[0],), '恢复需询问用户')
+    # 剧情活动「下一個報酬：能量飲料30」仅展示奖品；同屏有操作词时仍可能是恢复弹窗。
+    if word := _hit(text, ('能量饮料', '体力药')):
+        if not _hit(text, REWARD_MARKERS) or _hit(text, _REFILL_ACTION_WORDS):
+            return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (word,), '恢复需询问用户')
     if strict_currency and (word := _hit(text, FORBID_CURRENCY_WORDS)) and not _hit(text, REWARD_MARKERS):
         return RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (word,), '疑似付费确认')
     return _SAFE
