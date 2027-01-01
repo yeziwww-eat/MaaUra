@@ -27,6 +27,12 @@ def _guard(ctx, text):
         raise RedlineViolationError(verdict)
 
 
+def _guarded_text(ctx, frame, roi, *, only_rec=True):
+    text = ctx.engine.ocr_roi_text(frame, roi, only_rec=only_rec)
+    _guard(ctx, text or '')
+    return text
+
+
 def _check_ticket_text(ctx, text):
     _guard(ctx, text)
     text = ''.join(text.split()).replace('／', '/')
@@ -35,14 +41,14 @@ def _check_ticket_text(ctx, text):
     return text
 
 
-def _is_blank(text: str) -> bool:
-    return not re.search(r'[\u4e00-\u9fff0-9A-Za-z]', text)
+def _top_ticket(ctx, frame):
+    return _check_ticket_text(ctx, ctx.engine.ocr_roi_text(frame, (604, 9, 82, 30), only_rec=True) or '')
 
 
 def _ticket(ctx, page, *, resumed=False, from_opponent=False, modal=False):
     if modal:
         # 2.30.5 选马页用赛道详情替代券数，只有对手页已核券才能沿用。
-        top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
+        top = _top_ticket(ctx, page.frame)
         label = _label(top).replace('詳', '详')
         if top == '1/1' or (from_opponent and label == '赛道详情'):
             return True
@@ -57,18 +63,16 @@ def _ticket(ctx, page, *, resumed=False, from_opponent=False, modal=False):
         return True
     # 模态框背后的顶栏已模糊，不能把它当作新的券数证据。
     if from_opponent and page.match.screen_id == LEGEND_ENTRY.screen_id:
-        if _is_blank(text):
+        if not re.search(r'[\u4e00-\u9fff0-9A-Za-z]', text):
             return False
-    else:
-        top = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(page.frame, (604, 9, 82, 30), only_rec=True) or '')
-        if top == '1/1':
-            return True
+    elif _top_ticket(ctx, page.frame) == '1/1':
+        return True
     raise _Skip('免费传奇券不足或无法核验' if text else '免费传奇券不可读')
 
 
-def _items(ctx, page, roi):
+def _items(ctx, frame, roi, *, only_rec=False):
     # 多行必须检测文字框，单行识别不提供可点击的行坐标。
-    items = ctx.engine.ocr_roi(page.frame, roi, only_rec=False)
+    items = ctx.engine.ocr_roi(frame, roi, only_rec=only_rec)
     _guard(ctx, ' '.join(i.text for i in items))
     return items
 
@@ -105,8 +109,7 @@ def _card_name(ctx, page, badge, items, labels, x):
         return min(names, key=lambda i: i.box[1]).text.strip()
     # 第三排白底赛名被列表 ROI 截断，艺术字低置信时仅补读本列。
     if y+145 > 965 and y+147 <= 1027:
-        line = ctx.engine.ocr_roi(page.frame, (x-44, y+115, 92, 32), only_rec=True)
-        _guard(ctx, ' '.join(i.text for i in line))
+        line = _items(ctx, page.frame, (x-44, y+115, 92, 32), only_rec=True)
         if not line:
             raise _Skip('同排多个传奇目标，无法核验本列赛名')
         if len(line) == 1 and line[0].score >= .9 and not re.search(noise, line[0].text, re.I):
@@ -116,7 +119,7 @@ def _card_name(ctx, page, badge, items, labels, x):
 
 
 def _grid_items(ctx, page, roi):
-    return [i for i in _items(ctx, page, roi) if i.score >= .9 and i.box[1]+i.box[3]//2 < 955]
+    return [i for i in _items(ctx, page.frame, roi) if i.score >= .9 and i.box[1]+i.box[3]//2 < 955]
 
 
 def _candidates(ctx, page, roi, sequence):
@@ -217,14 +220,12 @@ def _result(ctx, text, name, failed, payload):
 
 
 def _is_resume_dialog(ctx, frame):
-    title = ctx.engine.ocr_roi_text(frame, RESUME_TITLE_ROI, only_rec=True) or ''
-    _guard(ctx, title)
+    title = _guarded_text(ctx, frame, RESUME_TITLE_ROI) or ''
     if _label(title) != '继续竞赛':
         return None
     # 绿底白字检测仅得 0.8688；只允许唯一同文按钮在原框单行复核。
     for only_rec in (False, True):
-        buttons = ctx.engine.ocr_roi(frame, RESUME_BTN_ROI, only_rec=only_rec)
-        _guard(ctx, ' '.join(i.text for i in buttons))
+        buttons = _items(ctx, frame, RESUME_BTN_ROI, only_rec=only_rec)
         if len(buttons) != 1 or _label(buttons[0].text) != '继续':
             return None
         if buttons[0].score >= .9:
@@ -246,8 +247,7 @@ def _is_pre_lineup(ctx, frame):
                ((310, 1155, 100, 40), '繼續'))
     hits = []
     for roi, pattern in anchors:
-        items = ctx.engine.ocr_roi(frame, roi, only_rec=True)
-        _guard(ctx, ' '.join(i.text for i in items))
+        items = _items(ctx, frame, roi, only_rec=True)
         if len(items) != 1 or not items[0].score >= .95 or not re.fullmatch(pattern, items[0].text):
             return None
         hits.append(items[0])
@@ -271,14 +271,11 @@ def _lineup(ctx, frame):
 
 def _item_confirm(ctx, frame):
     def read(roi):
-        text = ctx.engine.ocr_roi_text(frame, roi, only_rec=True) or ''
-        _guard(ctx, text)
-        return text
+        return _guarded_text(ctx, frame, roi) or ''
 
     if read((250, 300, 220, 56)) != '選擇道具' or read((250, 415, 220, 48)) != '請選擇道具':
         return False
-    row = ctx.engine.ocr_roi_text(frame, (60, 822, 600, 134), only_rec=False) or ''
-    _guard(ctx, row)
+    row = _guarded_text(ctx, frame, (60, 822, 600, 134), only_rec=False) or ''
     for x in (248, 380):
         slot = frame[712:800, x:x+92, :3]
         if slot.shape != (88, 92, 3) or not (slot.mean(axis=(0, 1)).min() > 235 and slot.std() < 12):
@@ -308,8 +305,7 @@ def _paddock(ctx, frame, playback):
             return False
         if not _hub_match(ctx, frame, s.PAID_LINEUP):
             return False
-        title = ctx.engine.ocr_roi_text(frame, (210, 65, 370, 48), only_rec=True)
-        _guard(ctx, title or '')
+        title = _guarded_text(ctx, frame, (210, 65, 370, 48))
         if not title or _label(title) != _label(playback['paddock']):
             return False
         _click(ctx, (355, 1170), s.PAID_LINEUP.screen_id)
@@ -320,8 +316,7 @@ def _paddock(ctx, frame, playback):
         return False
     if not _hub_match(ctx, frame, s.PADDOCK):
         return False
-    items = ctx.engine.ocr_roi(frame, (170, 20, 380, 50), only_rec=True)
-    _guard(ctx, ' '.join(i.text for i in items))
+    items = _items(ctx, frame, (170, 20, 380, 50), only_rec=True)
     if len(items) != 1 or not items[0].score >= .95 or not re.fullmatch(r'[\u4e00-\u9fff（）() ]{2,30}HARD', items[0].text):
         return False
     if 'pre_lineup' in playback and _label(items[0].text) != _label(playback['pre_lineup']):
@@ -333,8 +328,7 @@ def _paddock(ctx, frame, playback):
 
 def _settlement(ctx, frame, stage, playback):
     if stage == 'race' and _hub_match(ctx, frame, s.TROPHY):
-        race = ctx.engine.ocr_roi_text(frame, (260, 610, 270, 45), only_rec=True) or ''
-        _guard(ctx, race)
+        race = _guarded_text(ctx, frame, (260, 610, 270, 45)) or ''
         if ''.join(race.split()).startswith('傳奇競賽VS'):
             _click(ctx, (360, 918), 'legend_race.trophy')
             return 'trophy'
@@ -351,16 +345,12 @@ def _settlement(ctx, frame, stage, playback):
         dual = buttons.screen_id == s.SUMMARY_BUTTONS.screen_id
         won = dual and _hub_match(ctx, frame, s.VICTORY)
         if not won:
-            title = ctx.engine.ocr_roi_text(frame, (135, 25, 510, 36), only_rec=True) or ''
-            _guard(ctx, title)
+            title = _guarded_text(ctx, frame, (135, 25, 510, 36)) or ''
             if not _LOSS.search(''.join(title.split())):
                 return None if stage == 'summary' else stage
-            if not dual:
-                # 单钮败北版没有名次表原图，不能将未知左钮当成空白放行。
-                other = ctx.engine.ocr_roi(frame, (80, 1140, 290, 70), only_rec=False)
-                _guard(ctx, ' '.join(i.text for i in other))
-                if other:
-                    return None if stage == 'summary' else stage
+            # 单钮败北版没有名次表原图，不能将未知左钮当成空白放行。
+            if not dual and _items(ctx, frame, (80, 1140, 290, 70)):
+                return None if stage == 'summary' else stage
         if stage == 'summary':
             return MatchResult('legend_race.summary', 1, (400, 1140, 230, 80), 1, False)
         stage = 'victory' if won else 'defeat'
@@ -397,15 +387,23 @@ def _opponent(ctx, frame):
     if not _hub_match(ctx, frame, s.OPPONENT_TITLE):
         return None
     roi = (30, 610, 660, 148)
-    text = ctx.engine.ocr_roi_text(frame, roi, only_rec=False) or ''
-    _guard(ctx, text)
+    text = _guarded_text(ctx, frame, roi, only_rec=False) or ''
     if not ('HARD' in text and '主要報酬' in text and re.search(r'(草地|沙地)\s*\d{4}m', text)):
         return None
     # 淡入时斜杠可能被读成 1，等下一帧重新核验，不推断券数。
-    ticket = _check_ticket_text(ctx, ctx.engine.ocr_roi_text(frame, (604, 9, 82, 30), only_rec=True) or '')
-    if ticket == '1/1':
+    if _top_ticket(ctx, frame) == '1/1':
         return MatchResult('legend_race.opponent', 1, roi, 1, False)
     return None
+
+
+def _start_race(ctx, frame, playback, allow_item_confirm):
+    if allow_item_confirm and 'item_confirmed' not in playback and _item_confirm(ctx, frame):
+        playback.update(item_confirmed=True, lineup=True, ticket_spent=True)
+        return True
+    if 'resumed_race' in playback and _paddock(ctx, frame, playback):
+        playback.setdefault('lineup', True)
+        return True
+    return False
 
 
 def _playback(ctx, frame, playback, last):
@@ -417,8 +415,7 @@ def _playback(ctx, frame, playback, last):
         return None, last
     # 限于演出底部，避免把尚未消失的存档「繼續」再次点击。
     roi = (180, 1090, 540, 155)
-    items = ctx.engine.ocr_roi(frame, roi, only_rec=False)
-    _guard(ctx, ' '.join(i.text for i in items))
+    items = _items(ctx, frame, roi)
     labels = tuple(map(_label, ('觀看結果', '观看结果', '快進', '快进', '继续')))
     if len(items) == 1 and items[0].score >= .9:
         label = _label(items[0].text)

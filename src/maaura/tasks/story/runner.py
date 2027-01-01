@@ -139,8 +139,7 @@ def _ex_reader(ctx, frame):
     return read
 
 
-def _ex_detail(ctx, frame):
-    read = _ex_reader(ctx, frame)
+def _ex_detail(read):
     rank = re.search(r'第\d+話開放條件[:：]?\s*(?:前(\d+)名|第(\d+)名(?:以[內内])?)', read(s.EX_REQUIREMENT))
     if not rank or not 1 <= int(rank[1] or rank[2]) <= 18:
         return None
@@ -178,7 +177,7 @@ def _ex(ctx, frame, phase, cfg, race, payload):
     if phase == 'play':
         if read(s.EX_TITLE) != '競賽詳情':
             return None, phase
-        detail = _ex_detail(ctx, frame)
+        detail = _ex_detail(read)
         if not detail:
             return None, 'unsafe_detail'
         if cfg['dry_run']:
@@ -230,9 +229,20 @@ def _ex(ctx, frame, phase, cfg, race, payload):
     if not (actual and required or re.search('LOSE|敗北|未達成', result)):
         return None, phase
     reason = '当前符合该赛道资质的最高评分马娘未能达标，请检查阵容'
-    payload.update(ex_race_failed=True, required_rank=required, actual_rank=actual,
-                   alert=dict(level='error', message='主线剧情竞赛：'+reason))
+    payload.update(ex_race_failed=True, alert=dict(level='error', message='主线剧情竞赛：'+reason))
     return Status.NEEDS_REVIEW, reason
+
+
+def _play_dialog(ctx, frame, phase, cfg, items, text):
+    if phase not in ('play', 'ready') or '故事播放确认' not in text:
+        return None, phase
+    if cfg['dry_run']:
+        return _button(items, ('取消',)), 'cancelled'
+    if phase == 'play' and cfg['mute_voice']:
+        if _has(ctx, frame, (425, 665, 105, 50), '無語音') or re.search('[無无][語语]音', text):
+            return (477, 690), 'ready'
+        return None, phase
+    return (518, 834), 'playing'
 
 
 def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload, retry=False):
@@ -256,9 +266,7 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload, retry=False)
     if phase == 'back':
         if sid == s.STORY_CATEGORIES.screen_id:
             return (508, 923), 'character'
-        if sid in (s.MAIN_CHAPTERS.screen_id, s.MAIN_PARTS.screen_id):
-            return None, 'back'
-        return None, 'waiting_back'
+        return None, 'back' if sid in (s.MAIN_CHAPTERS.screen_id, s.MAIN_PARTS.screen_id) else 'waiting_back'
     if phase in ('start', 'category', 'parts', 'chapters'):
         if sid == COMMON_HOME.screen_id:
             return _button(read((0, 1190, 720, 90)), ('故事', '劇情', '剧情'), home=True), 'category'
@@ -286,15 +294,7 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload, retry=False)
         if re.search('赛[馬马]娘故事', normalize_for_match(heading)):
             return _unread(frame, read(_LIST), ()), 'list'
     if sid == s.PLAY_DIALOG.screen_id:
-        if phase not in ('play', 'ready') or '故事播放确认' not in text:
-            return None, phase
-        if cfg['dry_run']:
-            return _button(items, ('取消',)), 'cancelled'
-        if phase == 'play' and cfg['mute_voice']:
-            if _has(ctx, frame, (425, 665, 105, 50), '無語音') or re.search('[無无][語语]音', text):
-                return (477, 690), 'ready'
-            return None, phase
-        return (518, 834), 'playing'
+        return _play_dialog(ctx, frame, phase, cfg, items, text)
     if not sid and not (phase == 'start' and cfg['dry_run']):
         if not character and (phase == 'play' or phase.startswith('ex_')):
             return _ex(ctx, frame, phase, cfg, race, payload)
@@ -307,8 +307,7 @@ def _action(ctx, frame, sid, phase, cfg, dispatched, race, payload, retry=False)
 
 def _match(ctx, frame, phase, scopes, source):
     if phase == 'ex_live':
-        hit = ctx.engine.match(frame, (COMMON_RACE_SKIP,), redline_specs=COMMON_REDLINE_SPECS)
-        if hit:
+        if hit := ctx.engine.match(frame, (COMMON_RACE_SKIP,), redline_specs=COMMON_REDLINE_SPECS):
             return hit
     expected = (s.CONNECTION_LOST, s.PLAY_DIALOG, *scopes.get(phase, ()))
     if source:
@@ -398,18 +397,15 @@ def _run(ctx, cfg, payload):
         hit = _match(ctx, frame, phase, scopes, guard.source)
         sid = hit.screen_id if hit else None
         if hit and hit.is_redline:
-            status, reason = Status.BLOCKED_REDLINE, sid
-            break
+            return Status.BLOCKED_REDLINE, sid, phase
         if sid == COMMON_RACE_SKIP.screen_id:
             _skip_live(ctx, frame, skips)
             continue
         if sid == s.CONNECTION_LOST.screen_id:
-            status, reason = Status.RECOVERABLE, '剧情通信断连'
-            break
+            return Status.RECOVERABLE, '剧情通信断连', phase
         pos, target = _poll(ctx, frame, sid, phase, cfg, dispatched, race, payload, guard, now)
         if isinstance(pos, Status):
-            status, reason = pos, target
-            break
+            return pos, target, phase
         if target == 'dismissed':
             deadline = max(deadline, monotonic() + 15)
         elif target == 'back':
@@ -419,8 +415,7 @@ def _run(ctx, cfg, payload):
         elif pos:
             _dispatch(ctx, sid, phase, pos, target, dispatched)
             if target == 'cancelled':
-                status, reason = Status.SKIPPED, 'dry_run 拦截：已核验免费未读话数，开播前停手'
-                break
+                return Status.SKIPPED, 'dry_run 拦截：已核验免费未读话数，开播前停手', phase
             # 首次练习赛没有观看结果按钮，3200 米全程播放超过三分钟。
             budget = {'play': 25, 'playing': 20, 'reward': 25, 'ex_live': 330, 'ex_start': 35}
             tapped = monotonic()
@@ -429,10 +424,8 @@ def _run(ctx, cfg, payload):
         elif target == 'ex_decide' and phase != target:
             phase, deadline = target, monotonic() + 15
         sleep(.08 if phase == 'ex_live' else .12)
-    else:
-        status = Status.RECOVERABLE
-        reason = '剧情切入横屏过场未切回竖屏' if landscape else f'等待剧情 {phase} 超时'
-    return status, reason, phase
+    reason = '剧情切入横屏过场未切回竖屏' if landscape else f'等待剧情 {phase} 超时'
+    return Status.RECOVERABLE, reason, phase
 
 
 def run_story(ctx):

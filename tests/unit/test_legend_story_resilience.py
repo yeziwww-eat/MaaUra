@@ -20,7 +20,9 @@ from maaura.vision.ocr import OcrItem
 class ResilienceTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.frame = np.full((1280, 720, 3), 250, np.uint8)
+        # 弹窗四周有遮罩，纯白占位图会被中央守卫当作加载帧。
+        self.frame = np.full((1280, 720, 3), 95, np.uint8)
+        self.frame[320:980, 24:696] = 250
         self.enterContext(patch('maaura.tasks.story.runner.monotonic', self.clock))
         self.enterContext(patch('maaura.tasks.story.runner.sleep', lambda _: None))
         timer = self.enterContext(patch('maaura.tasks.legend_race.runner.time'))
