@@ -11,6 +11,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from maaura.core.atomic_io import read_json_with_backup
 from maaura.core.paths import stats_db_path
 from maaura.webui.routes import WebApi
 from maaura.webui.server import WebUIServer
@@ -91,13 +92,8 @@ class WebStress(unittest.TestCase):
                 elif 4 <= i < 8 and j % 2 == 0:
                     conflict = self.request(path, dict(original, expected_settings=original), 409)
                     self.assertIn('配置', conflict['error'])
-                try:
-                    raw = self.api.store.path.read_bytes()
-                except PermissionError:
-                    if os.name != 'nt':
-                        raise
-                    raw = self.api.store.path.read_bytes()
-                disk = json.loads(raw)
+                disk, used_backup = read_json_with_backup(self.api.store.path)
+                self.assertFalse(used_backup)
                 self.assertIn(disk['tasks']['train']['daily_limit'], (7, 8))
 
         with ThreadPoolExecutor(16) as pool:
