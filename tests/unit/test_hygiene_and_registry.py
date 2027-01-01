@@ -122,6 +122,31 @@ class HygieneGateTests(unittest.TestCase):
              'classify_unknown_screen(frame)', 'fallback.classify_unknown_screen(frame)'),
         )
 
+    def test_blocks_direct_diagnose_and_guards_imports_and_calls(self) -> None:
+        self._check_plugin_gate(
+            'NO_DIRECT_DIAGNOSE_IN_PLUGIN',
+            ('from maaura.vision.diagnose import PopupDiagnoser',
+             'import maaura.vision.diagnose',
+             'from maaura.vision import diagnose', 'PopupDiagnoser()'),
+        )
+        self._check_plugin_gate(
+            'NO_DIRECT_GUARDS_IN_PLUGIN',
+            ('from maaura.vision.guards import LoadingGuard',
+             'import maaura.vision.guards', 'from maaura.vision import guards',
+             'LoadingGuard()', 'ResourceGuard()'),
+        )
+
+    def test_diagnose_and_guard_imports_are_allowed_outside_plugins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path in ('src/maaura/vision/navigator.py',
+                         'src/maaura/scheduler/actions.py',
+                         'src/maaura/runtime/context.py'):
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('from maaura.vision import diagnose, guards\n', encoding='utf-8')
+            self.assertEqual(check_workspace(root), [])
+
     def _check_plugin_gate(self, rule, samples) -> None:
         for plugin in (*plugin_ids(), 'alpha'):
             with tempfile.TemporaryDirectory() as tmp:

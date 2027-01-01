@@ -11,10 +11,13 @@
    - **Loading 守卫 + 精准资源守卫**（`vision/guards.py`）：同帧同步低开销挂接，不另起抢 ADB 的并发线程；Loading 透明等待恢复，资源守卫只拦精准消费/恢复确认，误入非确认页支持单次安全回退继续。
    - **未知屏诊断模块**（`vision/diagnose.py` + `vision/fallback.py`）：正常流程零开销跳过偶发弹窗库；遇未知屏先按 **Move-to-Front LRU 动态提权**扫 2 轮限时/偶发安全弹窗模板库（命中即提至队首），2 轮全未中再唤醒 5 重铁证温柔全屏 OCR 兜底（自动通过无害活动/报酬单钮并存样）。
 3. **中央调度小模块与阶梯编排**：排障、回主页、立即重试、暂缓排后、移出队列、暂停拆为独立调度动作模块（`scheduler/actions.py`），统一按 `排障/回主页重试×2 → 暂缓队列×2 → 移出队列` 编排，维护任何单任务不牵一发而动全身。
-4. **配置 / 运行持久态 / 追踪日志三分离**：
-   - 用户配置（`.runtime/config/scheduler.json`）：仅存开关与参数（磁盘唯一真相源 + 原子备份，WebUI 改配置后写盘并回读同步，导出/导入纯净无运行脏数据）；
-   - 运行持久态（`.runtime/state/task_state.json`）：存各任务排期、状态、告警及日/周/月自动清零计数；
-   - 开发者步骤追踪日志（`.runtime/logs/trace-*.log`）：记录调度动作与模块调用轨迹，面向开发者/进阶用户排障。
+4. **配置 / 运行持久态 / 追踪日志三分离**：用户静态配置只存开关与参数，动态状态与开发追踪不得混入配置。
+
+| 数据 | 路径 | 内容与生命周期 |
+| --- | --- | --- |
+| 用户配置 | `.runtime/config/scheduler.json` | 开关与参数；磁盘为唯一真相源，写盘后回读同步。 |
+| 运行持久态 | `.runtime/state/task_state.json` | 排期、状态、告警及日/周/月自动清零计数。 |
+| 追踪日志 | `.runtime/logs/trace-*.log` | 调度动作与模块调用轨迹，按 7 天轮转。 |
 
 ## 原生桌面壳与安全热更新
 
@@ -45,6 +48,8 @@ flowchart TD
 ## 插件边界
 
 每个玩法独占 `src/maaura/tasks/<id>/`，最多 8 个 Python 文件。实现 [TaskPlugin 协议](../src/maaura/tasks/_base.py)，在[注册表](../src/maaura/tasks/registry.py)接入。移除时撤销注册并移走对应目录。插件不得相互导入，调度器、运行时和 WebUI 不得按玩法名分支。
+
+L1 静态铁闸包括 `CROSS_PLUGIN_IMPORT`、`CORE_IMPORTS_PLUGIN`、`NO_DIRECT_FALLBACK_IN_PLUGIN`、`NO_DIRECT_DIAGNOSE_IN_PLUGIN`、`NO_DIRECT_GUARDS_IN_PLUGIN` 与 OCR 调用棘轮；插件必须经 `Navigator` 使用中央诊断和守卫能力。
 
 | 契约 | 职责 |
 | --- | --- |

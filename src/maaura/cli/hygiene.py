@@ -185,6 +185,43 @@ def _check_plugin(tree: ast.AST, rel: str) -> list[Violation]:
                 "NO_DIRECT_FALLBACK_IN_PLUGIN", rel, node.lineno,
                 "插件禁止直接兜底，请使用 Navigator.ui_loop 或 Navigator.probe_unknown",
             ))
+        if isinstance(node, ast.Import):
+            modules = [(node.lineno, alias.name) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            modules = [(node.lineno, node.module or "")]
+        else:
+            modules = []
+        for lineno, module in modules:
+            if module == "maaura.vision.diagnose" or (
+                isinstance(node, ast.ImportFrom) and node.module == "maaura.vision"
+                and any(alias.name == "diagnose" for alias in node.names)
+            ):
+                violations.append(Violation(
+                    "NO_DIRECT_DIAGNOSE_IN_PLUGIN", rel, lineno,
+                    "插件禁止直接导入 vision.diagnose，由 Navigator 中央诊断接管",
+                ))
+            if module == "maaura.vision.guards" or (
+                isinstance(node, ast.ImportFrom) and node.module == "maaura.vision"
+                and any(alias.name == "guards" for alias in node.names)
+            ):
+                violations.append(Violation(
+                    "NO_DIRECT_GUARDS_IN_PLUGIN", rel, lineno,
+                    "插件禁止直接导入 vision.guards，由 Navigator/Engine 中央守卫接管",
+                ))
+        if isinstance(node, ast.Call):
+            called = node.func.id if isinstance(node.func, ast.Name) else (
+                node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            )
+            if called == "PopupDiagnoser":
+                violations.append(Violation(
+                    "NO_DIRECT_DIAGNOSE_IN_PLUGIN", rel, node.lineno,
+                    "插件禁止直接调用 PopupDiagnoser，由 Navigator 中央诊断接管",
+                ))
+            if called in {"LoadingGuard", "ResourceGuard"}:
+                violations.append(Violation(
+                    "NO_DIRECT_GUARDS_IN_PLUGIN", rel, node.lineno,
+                    "插件禁止直接调用中央守卫，由 Navigator/Engine 接管",
+                ))
     return violations
 
 
