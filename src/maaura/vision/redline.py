@@ -12,18 +12,21 @@ DANGER_Y_MIN, DANGER_Y_MAX = 1090, 1265
 SCREEN_WIDTH, SCREEN_HEIGHT = 720, 1280
 
 # 绝不把单独「轉蛋」加入整屏红线，否则首页常驻底栏也会误拦。
-GEM_STRONG_WORDS = ('转蛋确认', '确认转蛋', '抽转蛋', '抽1次', '抽10次', '抽卡')
+GEM_STRONG_WORDS = ('转蛋确认', '确认转蛋', '抽转蛋', '抽1次', '抽10次', '抽卡',
+                    '进行转蛋', '10连转蛋', '十连转蛋', '确定抽取', '确认抽取')
 FORBID_CURRENCY_WORDS = ('宝石', '有偿')
 # 结晶仅拦消耗动词，不拦商店买入的结晶或结晶片商品。
 CRYSTAL_WORDS = ('彩虹结晶',)
 CRYSTAL_CONSUME_VERBS = ('将使用', '消耗', '使用', '花费')
-GEM_SPEND_VERBS = ('将使用', '使用', '消耗', '抽取', '购买', '兑换', '花费')
+GEM_SPEND_VERBS = ('将使用', '使用', '消耗', '抽取', '购买', '兑换', '花费', '支付', '付费')
 REWARD_MARKERS = ('获得', '奖励', '報酬', '报酬', '領取', '领取')
 ASK_REFILL_WORDS = ('使用道具', '道具回复', '回复道具', '使用物品', '消耗道具',
                     '补充tp', '补充rp', 'tp补充', 'rp补充', '补充体力', '体力补充',
                     '补充體力', '體力补充', '补充道具', '道具补充',
                     '恢复tp', '恢复rp', '回复tp', '回复rp', 'tp恢复', 'rp恢复', 'tp回复', 'rp回复',
-                    '恢复道具', '恢复药', '回复药', 'tp药水', 'rp药水')
+                    '恢复道具', '恢复药', '回复药', 'tp药水', 'rp药水', '活力药水')
+_VARIANTS = str.maketrans('藥飲體進連', '药饮体进连')
+_SEPARATORS = re.compile(r'[\s·・:：/／\-—_()（）\[\]【】!！?？,，.。]+')
 
 
 class RedlineKind(StrEnum):
@@ -70,8 +73,16 @@ def _hit(text: str, words: tuple[str, ...]) -> str | None:
     return next((word for word in words if word in text), None)
 
 
+def _compact(text: str) -> str:
+    # OCR 会把中点、冒号插进消费词；只在红线匹配时去除，保留数字与奖励乘号。
+    return _SEPARATORS.sub('', normalize_for_match(text).translate(_VARIANTS))
+
+
 def check_gem_screen(text: str) -> RedlineVerdict:
-    text = normalize_for_match(text)
+    return _check_gem(_compact(text))
+
+
+def _check_gem(text: str) -> RedlineVerdict:
     if word := _hit(text, GEM_STRONG_WORDS):
         return RedlineVerdict(True, RedlineKind.GACHA_FORBIDDEN, (word,), '禁止转蛋')
     for resources, verbs in ((FORBID_CURRENCY_WORDS, GEM_SPEND_VERBS),
@@ -83,13 +94,13 @@ def check_gem_screen(text: str) -> RedlineVerdict:
 
 
 def check_spend_guard(text: str, *, strict_currency: bool = True) -> RedlineVerdict:
-    verdict = check_gem_screen(text)
+    text = _compact(text)
+    verdict = _check_gem(text)
     if verdict.blocked:
         return verdict
-    text = normalize_for_match(text).translate(str.maketrans('藥飲體', '药饮体'))
     if word := _hit(text, ASK_REFILL_WORDS):
         return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (word,), '恢复需询问用户')
-    if match := re.search(r'(?:恢复|回复|补充)\s*\d+\s*(?:tp|rp)|能量饮料|体力药', text):
+    if match := re.search(r'(?:恢复|回复|补充)\d+(?:tp|rp)|能量饮料|体力药', text):
         return RedlineVerdict(True, RedlineKind.REFILL_ASK_USER, (match[0],), '恢复需询问用户')
     if strict_currency and (word := _hit(text, FORBID_CURRENCY_WORDS)) and not _hit(text, REWARD_MARKERS):
         return RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (word,), '疑似付费确认')

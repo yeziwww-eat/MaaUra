@@ -16,8 +16,8 @@ _DOWNLOAD = ('资料下载', '发现新资料', '下载资料', '需要下载')
 DATE_ACTIONS = ('ok', '确定', '确认', '返回标题', '关闭')
 _DATE = ('日期已变更', '日期已更新', '已切换至新的一天')
 _EXCLUDED = ('公告', '奖励', '补偿', '预告', '預告', '通知一览', '通知一覽')
-_VARIANTS = str.maketrans('維護緊進務標題應現發確認間請資載儲容寶購買費刪棄轉錯誤敗斷變畫還頁換',
-                          '维护紧进务标题应现发确认间请资载储容宝购买费删弃转错误败断变画还页换')
+_VARIANTS = str.maketrans('維護緊進務標題應現發確認間請資載儲容寶購買費刪棄轉錯誤敗斷變畫還頁換遊戲啟動連線',
+                          '维护紧进务标题应现发确认间请资载储容宝购买费删弃转错误败断变画还页换游戏启动连线')
 
 
 def _norm(text):
@@ -49,7 +49,7 @@ def is_date_changed_text(text: str) -> bool:
 def is_title_screen(items, text):
     if _has(_norm(text), ('确定', '确认', '取消', '前往商店', '更新应用程式', '公告', '维护', '日期',
                           '删除', '放弃', '消耗', '购买', '宝石', '道具', 'loading', 'connecting', '下载中',
-                          _norm('遊戲啟動中'), _norm('游戏启动中'))):
+                          '游戏启动中')):
         return False
     prompt = ''.join(normalize_for_match(i.text) for i in items if i.score >= .9)
     if _has(prompt, map(normalize_for_match, ('tap to start', '點選畫面', '点选画面', '點擊畫面', '点击画面', '遊戲開始', '游戏开始'))):

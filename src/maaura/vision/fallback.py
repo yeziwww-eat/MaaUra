@@ -1,4 +1,5 @@
 import logging
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -148,14 +149,18 @@ def classify_unknown_screen(frame: np.ndarray, *, engine: Any, expected_semantic
         items = ()
     pairs = [(normalize_fallback_text(i.text), i) for i in items]
     # 只排除底栏独立页签，不放过正文里的抽卡提示。
-    text = ''.join(s for s, i in pairs if not (s == '转蛋' and i.box[1] + i.box[3] // 2 >= 1225))
+    body = [(s, i) for s, i in pairs if not (s == '转蛋' and i.box[1] + i.box[3] // 2 >= 1225)]
     labels = {s for s, _ in pairs}
     # 同屏取消与确认仍按确认框处理，不能因漏读消费动词而放宽。
     confirmation = '取消' in labels and bool(labels.intersection(('确定', '确认', 'ok', '继续')))
-    verdict = check_spend_guard(text, strict_currency=confirmation)
+    # 顶栏余额不能与「商店兑换券」拼成消费句；仍保留在危险词检查中，不能因此放行 OK。
+    guard_text = ''.join(s for s, i in body if not (
+        not confirmation and 0 <= i.box[1] < 100 and re.fullmatch(r'宝石\s*\d+(?:,\d{3})*', s)))
+    verdict = check_spend_guard(guard_text, strict_currency=confirmation)
     if verdict.blocked:
         return FallbackDecision(FallbackCategory.REDLINE_SPEND, 'abort_redline', verdict.reason,
                                 redline_verdict=verdict)
+    text = ''.join(s for s, _ in body)
     if word := _unsafe_word(text):
         return FallbackDecision(FallbackCategory.UNKNOWN_UNSAFE, 'unknown_stop', f'不可兜底页面：{word}')
     if any(check_spend_guard(s).blocked or _unsafe_word(s, semantics=True)

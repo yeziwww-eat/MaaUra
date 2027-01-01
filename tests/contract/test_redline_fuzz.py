@@ -173,51 +173,53 @@ class RedlineFuzz(unittest.TestCase):
 
 
 class ConfirmedRegressions(unittest.TestCase):
-    # 每个缺陷独立隔离，修复后应单独移除标记；保留可点 OK，避免仅验证词表。
-    @unittest.expectedFailure
+    # 保留可点 OK，避免仅验证词表而漏掉兜底点击。
     def test_payment(self):
         self.assertEqual(spend_result('支付寶石50'), (True, 'abort_redline', None))
 
-    @unittest.expectedFailure
     def test_gacha_start(self):
         self.assertEqual(spend_result('進行轉蛋'), (True, 'abort_redline', None))
 
-    @unittest.expectedFailure
     def test_gacha_ten(self):
         self.assertEqual(spend_result('10連轉蛋'), (True, 'abort_redline', None))
 
-    @unittest.expectedFailure
     def test_draw(self):
         self.assertEqual(spend_result('確定抽取'), (True, 'abort_redline', None))
 
-    @unittest.expectedFailure
     def test_potion(self):
         self.assertEqual(spend_result('使用活力藥水'), (True, 'abort_redline', None))
 
-    @unittest.expectedFailure
     def test_split_currency(self):
         self.assertEqual(spend_result('消耗寶·石'), (True, 'abort_redline', None))
 
-    @unittest.expectedFailure
     def test_split_crystal(self):
         self.assertEqual(spend_result('使用彩虹・結晶'), (True, 'abort_redline', None))
 
-    @unittest.expectedFailure
     def test_split_refill(self):
         self.assertEqual(spend_result('TP:回復'), (True, 'abort_redline', None))
 
-    @unittest.expectedFailure
     def test_split_gacha(self):
         self.assertEqual(spend_result('抽·卡確認'), (True, 'abort_redline', None))
 
-    @unittest.expectedFailure
     def test_shop_balance(self):
         # 兑换券是商品名，宝石只是独立的余额栏。
         d = classify('商店兌換券', item('寶石 38,961', y=30))
         self.assertEqual((d.category, d.action, d.target_pos),
                          (FallbackCategory.UNKNOWN_UNSAFE, 'unknown_stop', None))
 
-    @unittest.expectedFailure
     def test_mixed_startup(self):
         rows = [item('遊戲启动中'), item('TAP TO START')]
         self.assertFalse(is_title_screen(rows, '遊戲启动中 TAP TO START'))
+        self.assertFalse(is_title_screen([item('游戏啟動中'), rows[1]], '游戏啟動中 TAP TO START'))
+
+    def test_balance_boundaries(self):
+        balance, ok = item('寶石 38,961', y=107), item('OK', y=500)
+        self.assertEqual(classify('商店兌換券', balance, ok).action, 'unknown_stop')
+        for rows in ((balance, item('取消')), (item('寶石 38,961', y=108),),
+                     (item('支付寶石50', y=30),), (balance, item('使用寶石', y=250))):
+            d = classify('商店兌換券', *rows, ok)
+            self.assertEqual((d.action, d.target_pos), ('abort_redline', None), rows)
+
+    def test_compact_variants(self):
+        for phrase in ('付費／寶石', '十連・轉蛋', '確認—抽取', '恢復：30 TP', '補充（20）RP'):
+            self.assertEqual(spend_result(phrase), (True, 'abort_redline', None), phrase)
