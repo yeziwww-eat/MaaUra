@@ -8,6 +8,7 @@ from maaura.core.clock import game_day_key, now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.core.device_lease import DeviceLease
 from maaura.runtime.context import TaskContext
+from maaura.runtime.trace_log import TraceLogger
 from maaura.runtime.recovery import HardRecoveryResult, TaskCancelledError
 from maaura.runtime.server_probe import ProbeState, ServerStatusProbe, safe_probe_server
 from maaura.scheduler.actions import (_close_idle, _daily_recovery, _default_maintenance_probe, _dumps, _maintenance_snapshot,
@@ -20,13 +21,16 @@ from maaura.scheduler.policy import (GLOBAL_STOPS, IMMEDIATE_RETRY_LIMIT, PAUSED
                                      pick_next_due_task, pre_reset_quiet_until, refusal)
 from maaura.scheduler.store import SchedulerStore
 from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus, get_recovery_mode
+from maaura.vision.navigator import Navigator
 from maaura.vision.redline import RedlineViolationError
 
 
 class SchedulerRunner:
     def __init__(self, store: SchedulerStore, context_factory, ledger, runs_store, *, on_event=None,
                  notifier=None, hard_recovery_fn=None, stats_store=None,
-                 server_probe: ServerStatusProbe | None = None, maintenance_probe_fn=None):
+                 server_probe: ServerStatusProbe | None = None, maintenance_probe_fn=None,
+                 trace_logger: TraceLogger | None = None):
+        self.trace_logger = trace_logger if trace_logger is not None else TraceLogger(runtime_root=store.runtime_root)
         self.server_probe = server_probe
         self._maintenance_probe = maintenance_probe_fn or _default_maintenance_probe
         self._wake = Event()
@@ -116,7 +120,12 @@ class SchedulerRunner:
             if ctx.event_sink is not None:
                 ctx.event_sink(event)
 
-        return replace(ctx, cancel_event=cancel, event_sink=forward, **kwargs)
+        logger = ctx.trace_logger if ctx.trace_logger is not None else self.trace_logger
+        if isinstance(ctx.navigator, Navigator):
+            ctx.navigator.trace_task_id = ctx.task_id
+            if ctx.navigator.trace_logger is None:
+                ctx.navigator.trace_logger = logger
+        return replace(ctx, cancel_event=cancel, event_sink=forward, trace_logger=logger, **kwargs)
 
     def _alert(self, cfg, task_id, level, message):
         alert = dict(id=uuid4().hex, task_id=task_id, level=level, message=message, created_at=now_local().isoformat())
@@ -353,10 +362,12 @@ class SchedulerRunner:
                 self._current, self._cancel = key, cancel
             state = cfg.task_states[key].for_day(start)
             ctx = deferred = None
+            started = monotonic()
             try:
                 cold = self._game_closed_idle
                 self._game_closed_idle, self._has_touched_game = False, True
                 before = _dumps(self.store.runtime_root)
+                self.trace_logger.record(task_id=key, module='scheduler', action='task_start', outcome='started')
                 self._emit('started', {'task_id': key, 'run_id': run_id})
                 self._log(key, f'开始执行：{plugin.label}')
                 ctx = self.context_factory(key, cfg.tasks[key], state)
@@ -386,10 +397,15 @@ class SchedulerRunner:
                 cfg.task_states[key].next_run = deferred.next_run
                 self._save(cfg)
                 self._log(key, deferred.reason, level='WARNING')
-                self._emit('finished', dict(task_id=key, run_id=run_id, status=deferred.status,
-                                            reason=deferred.reason, next_run=deferred.next_run.isoformat()))
-                return deferred
-            result, wake = self._finish(cfg, plugin, result, state, run_id, start, now or now_local(), before, ctx)
+                wake = deferred.next_run.isoformat()
+            else:
+                result, wake = self._finish(cfg, plugin, result, state, run_id, start, now or now_local(), before, ctx)
+            self.trace_logger.record(task_id=key, module='scheduler', action='task_finish', outcome=result.status,
+                                     elapsed_ms=round((monotonic() - started) * 1000))
+            if deferred is not None:
+                self._emit('finished', dict(task_id=key, run_id=run_id, status=result.status,
+                                            reason=result.reason, next_run=wake))
+                return result
         self._emit('finished', dict(task_id=key, run_id=run_id, status=result.status, reason=result.reason,
                                     next_run=wake), cfg.notify_enabled and result.status in (TaskStatus.SUCCESS, TaskStatus.WAITING))
         return result

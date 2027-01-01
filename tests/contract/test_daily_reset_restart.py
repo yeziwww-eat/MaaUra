@@ -49,16 +49,17 @@ class DailyResetContract(TestCase):
         return cfg
 
     def test_legacy_and_validation(self):
-        write_json_atomic(self.store.path, {'enabled': True})
-        cfg = self.store.load()
+        legacy = SchedulerStore([self.plugin], runtime_root=self.enterContext(TemporaryDirectory()))
+        write_json_atomic(legacy.path, {'enabled': True})
+        cfg = legacy.load()
         self.assertIs(cfg.daily_reset_restart, True)
         self.assertEqual(cfg.last_daily_restart_day, '')
         for field, value in [('daily_reset_restart', 1), ('last_daily_restart_day', None),
                              ('last_daily_restart_day', '20260201'), ('last_daily_restart_day', '2026-02-29')]:
             with self.subTest(value=value):
-                write_json_atomic(self.store.path, {field: value})
+                write_json_atomic(legacy.path, {field: value})
                 with self.assertRaisesRegex(ValueError, field):
-                    self.store.load()
+                    legacy.load()
                 setattr(self.cfg, field, value)
                 with self.assertRaisesRegex(ValueError, field):
                     self.store.save(self.cfg)

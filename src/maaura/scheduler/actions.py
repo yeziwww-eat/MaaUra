@@ -1,6 +1,9 @@
 import logging
 from dataclasses import replace
 from datetime import timedelta
+from functools import wraps
+from inspect import signature
+from time import monotonic
 from maaura.core.device_lease import DeviceLease
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.runtime.recovery import HardRecoveryResult, TaskCancelledError, perform_hard_recovery, probe_baseline
@@ -66,6 +69,28 @@ def _failure_dump(runtime_root, before, ctx, key):
     return None
 
 
+def _traced(action):
+    contract = signature(action)
+
+    @wraps(action)
+    def measured(runner, *args, **kwargs):
+        params = contract.bind(runner, *args, **kwargs).arguments
+        key = params['plugin'].id if 'plugin' in params else params.get('key') or runner.current_task_id
+        started, outcome = monotonic(), 'error'
+        try:
+            result = action(runner, *args, **kwargs)
+            if isinstance(result, HardRecoveryResult):
+                outcome = result.status or ('ok' if result.ok else 'failed')
+            else:
+                outcome = result.status if result is not None else 'ok'
+            return result
+        finally:
+            runner.trace_logger.record(task_id=key or 'scheduler', module='scheduler', action=action.__name__,
+                                       outcome=outcome, elapsed_ms=round((monotonic() - started) * 1000))
+    return measured
+
+
+@_traced
 def action_pause_scheduler(runner, cfg, key, result):
     if result.status not in GLOBAL_STOPS:
         raise ValueError(f'不可全局暂停：{result.status}')
@@ -87,6 +112,7 @@ def action_pause_scheduler(runner, cfg, key, result):
         runner._alert(cfg, key, 'error', f'{reason or "客户端强制更新"}；{hint}')
 
 
+@_traced
 def action_defer_task(runner, cfg, plugin, result):
     state = cfg.task_states[plugin.id]
     runner._save_result(cfg, plugin, result.payload)
@@ -95,6 +121,7 @@ def action_defer_task(runner, cfg, plugin, result):
                 f'下次 {state.next_run:%H:%M}', level='WARNING')
 
 
+@_traced
 def action_remove_from_queue(runner, cfg, plugin, result, before, ctx):
     key = plugin.id
     message = f'{plugin.label} 已暂停：{result.reason}'
@@ -106,6 +133,7 @@ def action_remove_from_queue(runner, cfg, plugin, result, before, ctx):
         runner._emit('alert', alert)
 
 
+@_traced
 def action_diagnose_recover(runner, engine, cancel, *, daily=False):
     if cancel.is_set():
         raise TaskCancelledError('已取消恢复')
@@ -115,6 +143,7 @@ def action_diagnose_recover(runner, engine, cancel, *, daily=False):
     return perform_hard_recovery(engine, runner.ledger, cancel_event=cancel, **options)
 
 
+@_traced
 def action_retry_now(runner, plugin, ctx, cancel, result, attempt):
     runner._log(plugin.id, f'{plugin.label} 异常（{result.reason}），正在重启游戏重试'
                 f'（第 {attempt}/{IMMEDIATE_RETRY_LIMIT} 次）', level='WARNING')
@@ -164,6 +193,7 @@ def _at_home(runner, engine):
     return False
 
 
+@_traced
 def action_return_home(runner, plugin, ctx, cfg, now, cancel):
     home_plugin = is_baseline(runner.store.plugins.values(), plugin)
     # 业务成功也可能停留在子页，同一任务续跑则保留现场。

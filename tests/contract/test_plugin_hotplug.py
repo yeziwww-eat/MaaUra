@@ -27,15 +27,19 @@ class PluginHotplugTests(unittest.TestCase):
             cfg.task_states['daily_gifts'].daily_runs = 2
             old.save(cfg)
             before = json.loads(old.path.read_text(encoding='utf-8'))
+            self.assertNotIn('task_states', before)
+            before_state = json.loads(old.state_path.read_text(encoding='utf-8'))
 
             remaining = tuple(p for p in list_plugins() if p.id != removed)
             self.assertEqual(len(remaining), 8)
             api = WebApi(runtime_root=root, plugins=remaining)
             api.store.load()
             after = json.loads(old.path.read_text(encoding='utf-8'))
-            for key in ('tasks', 'task_states'):
-                self.assertEqual(after[key], {p.id: before[key][p.id] for p in remaining})
-                self.assertEqual(after['_orphaned'][removed][key], before[key][removed])
+            self.assertNotIn('task_states', after)
+            after_state = json.loads(old.state_path.read_text(encoding='utf-8'))
+            for key, source, saved in [('tasks', before, after), ('task_states', before_state, after_state)]:
+                self.assertEqual(saved[key], {p.id: source[key][p.id] for p in remaining})
+                self.assertEqual(after['_orphaned'][removed][key], source[key][removed])
 
             server = WebUIServer(api, port=0).start()
             try:
@@ -46,6 +50,6 @@ class PluginHotplugTests(unittest.TestCase):
                 for plugin, expected in zip(state['plugins'], remaining, strict=True):
                     self.assertEqual(plugin['settings_schema'], expected.settings_schema())
                     self.assertEqual(plugin['settings'], before['tasks'][plugin['id']])
-                    self.assertEqual(plugin['state'], before['task_states'][plugin['id']])
+                    self.assertEqual(plugin['state'], before_state['task_states'][plugin['id']])
             finally:
                 server.stop()

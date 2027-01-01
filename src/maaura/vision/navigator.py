@@ -4,12 +4,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import numpy as np
 
 from maaura.tasks._base import PerfMetrics, ScreenSpec
-from maaura.vision.common_screens import COMMON_REDLINE_SPECS
+from maaura.vision.common_screens import COMMON_GACHA, COMMON_REDLINE_SPECS
+from maaura.vision.guards import LoadingGuard, ResourceGuard
 from maaura.vision.diagnose import DiagnoseOutcome, PopupDiagnoser
 from maaura.vision.fallback import FallbackDecision, classify_unknown_screen, normalize_fallback_text
 from maaura.vision.matcher import MatchResult, is_black_frame
@@ -18,6 +19,9 @@ from maaura.vision.redline import (
     DANGER_Y_MAX, DANGER_Y_MIN, RedlineKind, RedlineVerdict, RedlineViolationError, check_gem_screen,
     check_redline_screen, check_spend_guard, verdict_for_fallback,
 )
+
+if TYPE_CHECKING:
+    from maaura.runtime.trace_log import TraceLogger
 
 Root = str | Path | None
 Handler = Callable[[MatchResult, np.ndarray], tuple[int, int] | bool | None]
@@ -137,7 +141,18 @@ def _validate_loop(click_interval_s, fallback_after_s, fallback_after_frames, ma
 class Navigator:
     def __init__(self, engine: _Engine, *, redline_specs: Sequence[ScreenSpec] = (),
                  loading_specs: Sequence[ScreenSpec] = (), sleep_fn: Callable[[float], None] = time.sleep,
-                 monotonic_fn: Callable[[], float] = time.monotonic, diagnoser: PopupDiagnoser | None = None):
+                 monotonic_fn: Callable[[], float] = time.monotonic, diagnoser: PopupDiagnoser | None = None,
+                 loading_guard: LoadingGuard | None = None, resource_guard: ResourceGuard | None = None,
+                 trace_logger: 'TraceLogger | None' = None, gacha_back_pos: tuple[int, int] | None = None):
+        if gacha_back_pos is not None and not (
+                isinstance(gacha_back_pos, tuple) and len(gacha_back_pos) == 2
+                and all(type(v) is int for v in gacha_back_pos)
+                and 0 <= gacha_back_pos[0] < 720 and 0 <= gacha_back_pos[1] < DANGER_Y_MIN):
+            raise ValueError(f'gacha_back_pos={gacha_back_pos!r}，期望屏内且位于危险带上方')
+        self.gacha_back_pos = gacha_back_pos
+        self.loading_guard = loading_guard if loading_guard is not None else LoadingGuard()
+        self.resource_guard = resource_guard if resource_guard is not None else ResourceGuard()
+        self.trace_logger, self.trace_task_id = trace_logger, 'navigator'
         self.engine = engine
         self.diagnoser = diagnoser or PopupDiagnoser(sleep_fn=sleep_fn)
         self.redline_specs = tuple(redline_specs)
@@ -145,6 +160,11 @@ class Navigator:
         self._sleep = sleep_fn
         self._now = monotonic_fn
         self.steps = 0
+
+    def _trace(self, action, outcome, detail=''):
+        if self.trace_logger is not None:
+            self.trace_logger.record(task_id=self.trace_task_id, module='navigator', action=action,
+                                     outcome=outcome, detail=detail)
 
     def _guard(self, verdict: RedlineVerdict, source: str, root: Root) -> None:
         if verdict.blocked:
@@ -172,19 +192,20 @@ class Navigator:
             attempts += 1
             frame = self.engine.capture(tag='wait')
             match = None
+            interval = poll_ms
             if not _frames_identical(last_miss_frame, frame):
                 match = self.engine.match(frame, candidates, redline_specs=redline_specs)
                 last_miss_frame = frame if match is None else None
-            interval = poll_ms
+                # 黑帧沿用短轮询和精确帧差，避免错过刚出现的红线。
+                if match is None and self.loading_guard.is_loading_frame(frame) and not is_black_frame(frame):
+                    interval, last_miss_frame = loading_poll_ms, None
             if match is not None:
                 sid = match.screen_id
-                verdict = check_redline_screen(sid)
-                if match.is_redline and not verdict.blocked:
-                    verdict = RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (sid,), f'红线屏 {sid}')
-                self._guard(verdict, sid, runtime_root)
-                if sid in targets:
+                if self._guard_hit(match, redline_specs, runtime_root, frame):
+                    interval = loading_poll_ms
+                elif sid in targets:
                     return WaitOutcome(match, frame, attempts, self._now() - started)
-                if sid in loading:
+                elif sid in loading:
                     interval = loading_poll_ms
             remaining = deadline - self._now()
             if remaining > 0:
@@ -235,23 +256,43 @@ class Navigator:
             return True
         return False
 
-    def _guard_hit(self, hit, redlines, root):
+    def _guard_hit(self, hit, redlines, root, frame, state=None) -> bool:
         sid = hit.screen_id
+        if sid == COMMON_GACHA.screen_id and self.gacha_back_pos is not None:
+            # 横幅可能在确认框后方；仅显式授权回退时才做同帧二次复核。
+            items = self.engine.fullscreen_ocr_fallback(frame, reason='gacha_back_check')
+            text = ''.join(item.text for item in items).strip()
+            if not text or any(word in normalize_fallback_text(text) for word in ('确认', '确定', '取消')):
+                self._guard(check_redline_screen(sid), sid, root)
+            decision = self.resource_guard.guard_frame(frame, matcher_hit=hit, ocr_text=text,
+                                                       back_pos=self.gacha_back_pos)
+            if decision.action == 'back_out_once' and decision.back_pos == self.gacha_back_pos:
+                if state is None:
+                    self.engine.tap(*decision.back_pos, asserted_screen=sid, allow_danger_band=False)
+                    self.record_step()
+                elif not self._loop_tap(state, sid, decision.back_pos, False):
+                    return True
+                self._trace('resource_guard', 'back_out_once', sid)
+                return True
         verdict = check_redline_screen(sid)
         if not verdict.blocked and (hit.is_redline or any(s.screen_id == sid for s in redlines)):
             verdict = RedlineVerdict(True, RedlineKind.GEM_SPEND_FORBIDDEN, (sid,), f'红线屏 {sid}')
         self._guard(verdict, sid, root)
+        return False
 
     def _known(self, state, hit, targets, popups, callbacks, redlines):
-        self._guard_hit(hit, redlines, state.root)
         sid = hit.screen_id
         state.unknown_frames = 0
         state.popup_rounds = 0
+        if self._guard_hit(hit, redlines, state.root, state.frame, state):
+            return False
         if sid in targets:
             return True
         if not state.ready(sid, self._now()):
             return False
         if sid in popups:
+            if sid in self.diagnoser.order():
+                self._trace('popup_lru', 'matched', sid)
             self.diagnoser.promote(sid)
             x, y, w, h = hit.matched_roi
             action = popups[sid] or (x + w // 2, y + h // 2)
@@ -285,6 +326,7 @@ class Navigator:
             state.next_scan = now + self.diagnoser.round_interval_s
             popup = self.diagnoser.match_lru(state.frame, engine=self.engine, redline_specs=redlines)
             if popup is not None:
+                self._trace('popup_lru', popup.action, popup.screen_id)
                 state.popup_rounds = state.unknown_frames = 0
                 if popup.action == 'abort_redline':
                     self._fallback_guard(popup, state.root)
@@ -308,6 +350,8 @@ class Navigator:
             return None
         decision = classify_unknown_screen(state.frame, engine=self.engine, expected_semantics=semantics,
                                            extra_templates=extras, redline_specs=redlines, runtime_root=state.root)
+        if decision.action not in ('wait', 'unknown_stop'):
+            self._trace('ocr_fallback', decision.action)
         if decision.action == 'abort_redline':
             self._fallback_guard(decision, state.root)
         if decision.action in ('tap_target', 'tap_dismiss') and decision.target_pos is not None:
@@ -355,6 +399,8 @@ class Navigator:
             extra_templates=extra_templates, redline_specs=redline_specs, runtime_root=runtime_root,
             save_sample=save_sample, on_items=inspect_items if extra_guard or forbid_words or forbid_cancel_with_confirm else None,
         )
+        if decision.action not in ('wait', 'unknown_stop'):
+            self._trace(decision.source, decision.action, decision.screen_id or '')
         if decision.action == 'abort_redline':
             self._fallback_guard(decision, runtime_root)
         if decision.action == 'service_notice':
@@ -390,8 +436,10 @@ class Navigator:
                 expected_semantics: Sequence[str] = (), extra_fallback_templates: Sequence[ScreenSpec] = (),
                 click_interval_s: float = 2.0, fallback_after_frames: int = 3, fallback_after_s: float = 3.0,
                 stuck_timeout_s: float = 60.0, poll_ms: int = 150, cancel_event: Any = None,
-                runtime_root: Root = None) -> UiLoopOutcome:
-        _validate(expected, stuck_timeout_s, poll_ms, poll_ms, 0)
+                runtime_root: Root = None, loading_poll_ms: int | None = None) -> UiLoopOutcome:
+        if loading_poll_ms is None:
+            loading_poll_ms = max(400, poll_ms)
+        _validate(expected, stuck_timeout_s, poll_ms, loading_poll_ms, 0)
         _validate_loop(click_interval_s, fallback_after_s, fallback_after_frames, max_gentle_attempts)
         targets = {s.screen_id for s in expected}
         # 单帧恢复回调必须收到原帧；预期屏未命中后在同一批次短路匹配弹窗。
@@ -409,6 +457,7 @@ class Navigator:
         hard_deadline = start + max(stuck_timeout_s * 3.0, stuck_timeout_s + 20.0)
         state = _LoopState(start + stuck_timeout_s, click_interval_s, cancel_event, runtime_root,
                            hard_deadline, min(stuck_timeout_s, 12.0))
+        loading = False
 
         def finish(status, match=None, **kwargs):
             return UiLoopOutcome(status, match, state.frame, state.steps, self._now()-start,
@@ -422,10 +471,16 @@ class Navigator:
             delay = poll_ms / 1000
             if frame.ndim != 3 or frame.shape[0] < frame.shape[1]:
                 state.popup_rounds = state.unknown_frames = 0
-            elif not _frames_identical(previous_miss, frame) and (
+            elif not (same := _frames_identical(previous_miss, frame)) and (
                     hit := self.engine.match(frame, candidates, redline_specs=redlines)) is not None:
                 if self._known(state, hit, targets, popups, callbacks, redlines):
                     return finish('matched', hit)
+            elif (loading := loading if same else self.loading_guard.is_loading_frame(frame)):
+                state.popup_rounds = state.unknown_frames = 0
+                delay = loading_poll_ms / 1000
+                state.last_miss_frame = frame
+                if not same:
+                    self._trace('loading_guard', 'wait')
             else:
                 steps_before = state.steps
                 decision = self._unknown(state, gentle_recover, max_gentle_attempts, fallback_after_frames,

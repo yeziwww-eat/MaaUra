@@ -1,3 +1,4 @@
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
@@ -6,6 +7,7 @@ from typing import Any, Callable
 from maaura.core.clock import now_local
 from maaura.runtime.ledger import ResourceLedger
 from maaura.runtime.recovery import TaskCancelledError
+from maaura.runtime.trace_log import TraceLogger
 from maaura.tasks._base import TaskResult, TaskStatus
 
 
@@ -21,6 +23,16 @@ class TaskContext:
     log_sink: Callable[[str], None] | None = None
     allow_unverified: bool = False
     event_sink: Callable[[dict[str, Any]], None] | None = None
+    trace_logger: TraceLogger | None = None
+
+    def trace(self, module: str, action: str, outcome: str, *, elapsed_ms: int = 0, detail: str = '') -> None:
+        if self.trace_logger is not None:
+            try:
+                self.trace_logger.record(task_id=self.task_id, module=module, action=action, outcome=outcome,
+                                         elapsed_ms=elapsed_ms, detail=detail)
+            except Exception:
+                # 非关键日志旁路不能改变业务结果，也不能转发可能含敏感信息的异常文本。
+                logging.warning('任务追踪写入失败')
 
     @property
     def package_name(self) -> str:
