@@ -145,6 +145,8 @@ class Year(OfflineCase):
                 self.assertEqual(runner.tick_once(at).status, S.NEEDS_REVIEW)
             self.assertIsNone(runner.tick_once(at))
             self.assertEqual(cfg.task_states['bad'].consecutive_failures, 3)
+            self.assertTrue(store.load().enabled)
+            self.assertEqual(store.load().task_states['bad'].last_status, S.NEEDS_REVIEW)
         self.assertEqual(len(runs), 730 + 3 + len(outages))
 
 
@@ -251,7 +253,7 @@ class Chaos(OfflineCase):
             engine.cancel = lambda: self.assertTrue(runner.cancel_current())
             result = runner.run_task_now(p.id)
             self.assertGreater(engine.calls, 0, result)
-            if result.status in (S.FAILED, S.NEEDS_REVIEW) and not result.perf:
+            if result.status in (S.FAILED, S.RECOVERABLE, S.NEEDS_REVIEW) and not result.perf:
                 self.assertTrue(result.reason in ('offline-capture', 'offline', '任务已取消') or
                                 (fault == 'landscape' and 'frame.shape=(720, 1280' in result.reason), result)
             if fault == 'refill':

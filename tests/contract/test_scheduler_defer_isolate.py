@@ -157,3 +157,4 @@ class DeferContract(TestCase):
             self.assertFalse(self.store.load().enabled)
             self.assertIsNone(self.runner.tick_once(self.at))
             self.good.run.assert_not_called()
+            self.recover.assert_not_called()

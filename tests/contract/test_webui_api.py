@@ -265,10 +265,10 @@ class Contract(unittest.TestCase):
         self.request(reset, dict(extra=True), 400)
         for body in ({}, {'alert_id': '  '}, {'alert_id': True}, {'alert_id': 'a', 'extra': 1}):
             self.request(dismiss, body, 400)
-        for status in (TaskStatus.FAILED, TaskStatus.NEEDS_REVIEW, TaskStatus.BLOCKED_REDLINE):
+        for status in (TaskStatus.FAILED, TaskStatus.RECOVERABLE, TaskStatus.NEEDS_REVIEW, TaskStatus.BLOCKED_REDLINE):
             cfg = self.api.store.load()
             state = cfg.task_states['dummy']
-            state.last_status, state.consecutive_failures = status, 3
+            state.last_status, state.consecutive_failures = status, 2 if status == TaskStatus.RECOVERABLE else 3
             self.api.store.save(cfg)
             first, second = [self.api.runner.push_alert('dummy', 'warning', msg) for msg in ('a', 'b')]
             self.assertEqual(self.request(dismiss, dict(alert_id=first['id'])), dict(dismissed=first['id']))

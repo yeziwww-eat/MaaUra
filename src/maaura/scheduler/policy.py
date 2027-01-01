@@ -46,7 +46,10 @@ def clear_maintenance(config: SchedulerConfig) -> None:
     config.wake_at = config.maintenance_next_probe = config.maintenance_since = None
 
 
-HARD_RECOVERY_MAX_PER_TASK = 3
+IMMEDIATE_RETRY_LIMIT = 2
+DEFER_RETRY_LIMIT = 2
+HARD_RECOVERY_MAX_PER_TASK = DEFER_RETRY_LIMIT + 1
+GLOBAL_STOPS = (TaskStatus.BLOCKED_REDLINE, TaskStatus.APP_UPDATE_REQUIRED)
 RETRYABLE = (TaskStatus.RECOVERABLE, TaskStatus.FAILED)
 REMOVED_PREFIX = '已移出队列待更新：'
 
@@ -117,3 +120,37 @@ def compute_next_state(state: TaskRuntimeState, result: TaskResult, now: datetim
     return replace(state, last_run=now, last_status=result.status, last_reason=result.reason,
                    daily_runs=state.daily_runs + 1, consecutive_failures=failures,
                    next_run=wake, payload=result.payload)
+
+
+def clear_task_errors(cfg, key):
+    state = cfg.task_states[key]
+    state.consecutive_failures = 0
+    if state.last_status in (*PAUSED, *RETRYABLE):
+        state.last_status = state.next_run = None
+        state.last_reason = ''
+    cfg.alerts = [a for a in cfg.alerts if a['task_id'] != key]
+
+
+def format_summary(plugin, result, end, wake):
+    text = {TaskStatus.SUCCESS: '完成', TaskStatus.WAITING: '进入等待', TaskStatus.SKIPPED: '已跳过'}
+    message = f'{plugin.label} {text[result.status]}'
+    if result.reason and result.status != TaskStatus.SUCCESS:
+        message += f'（{result.reason}）'
+    details = [f'消耗 {n} {unit}' for n, unit in ((result.spent_tp, 'TP'), (result.spent_rp, 'RP')) if n > 0]
+    if isinstance(result.payload, dict):
+        for key, label in [('score', '评分 '), ('fans', '粉丝 +'), ('exp', '经验 +'), ('gold', '金币 +'), ('gems', '宝石 +')]:
+            value = result.payload.get(key)
+            if type(value) is int and value > 0:
+                details.append(f'{label}{value:,}')
+    if details:
+        message += '，' + ' · '.join(details)
+    if wake:
+        message += '，下次 ' + wake.strftime('%H:%M' if wake.date() == end.date() else '%m-%d %H:%M')
+    return message
+
+
+def idle_wake(cfg, at, wake):
+    if cfg.enabled and cfg.daily_reset_restart:
+        quiet = next_game_day_reset(at) - timedelta(seconds=PRE_RESET_QUIET_S)
+        return min(wake, quiet) if wake else quiet
+    return wake

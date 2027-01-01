@@ -154,6 +154,10 @@ class SchedulerContract(TestCase):
         reset = at + timedelta(minutes=1)
         state = compute_next_state(self.cfg.task_states['dummy'], TaskResult(S.FAILED), at)
         self.assertEqual((state.consecutive_failures, state.next_run), (1, at + timedelta(minutes=5)))
+        retry = compute_next_state(state, TaskResult(S.RECOVERABLE), state.next_run)
+        self.assertEqual((retry.consecutive_failures, retry.next_run), (2, at + timedelta(minutes=10)))
+        removed = compute_next_state(retry, TaskResult(S.RECOVERABLE), retry.next_run)
+        self.assertEqual((removed.last_status, removed.consecutive_failures, removed.next_run), (S.NEEDS_REVIEW, 3, None))
         self.assertEqual(state.for_day(reset).daily_runs, 0)
         for status, wake in [(S.SUCCESS, reset), (S.WAITING, at), (S.BLOCKED_REDLINE, None), (S.NEEDS_REVIEW, None)]:
             result = TaskResult(status, next_run=None if status == S.SUCCESS else at)

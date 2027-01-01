@@ -1,4 +1,3 @@
-import json
 from datetime import datetime, timedelta, timezone
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -308,25 +307,26 @@ class RecoveryContract(TestCase):
     def test_deferred_reentry_after_healthy(self):
         self.safe.tier = TaskTier.STANDARD
         self.recover.side_effect = self.recover_now
-        self.p.run.side_effect = [TaskResult(S.RECOVERABLE), TaskResult(S.SUCCESS)]
+        self.p.run.side_effect = [TaskResult(S.RECOVERABLE)] * 3 + [TaskResult(S.SUCCESS)]
         self.assertEqual(self.runner.tick_once().status, S.RECOVERABLE)
-        self.recover.assert_not_called()
+        self.assertEqual((self.p.run.call_count, self.recover.call_count), (3, 2))
         self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
         self.safe.run.assert_called_once()
         self.assertIsNone(self.runner.tick_once(self.now + timedelta(seconds=299)))
         self.engine.match.side_effect = [None, COMMON_HOME, COMMON_HOME]
         self.assertEqual(self.runner.tick_once(self.now + timedelta(seconds=300)).status, S.SUCCESS)
-        self.recover.assert_called_once()
-        self.engine.stop_app.assert_called_once()
-        self.engine.start_app.assert_called_once()
+        self.assertEqual(self.recover.call_count, 3)
+        self.assertEqual(self.engine.stop_app.call_count, 3)
+        self.assertEqual(self.engine.start_app.call_count, 3)
         self.assertEqual((self.ledger.load().tp, self.ledger.load().rp), (30, 0))
         self.assertEqual(self.store.load().task_states[self.p.id].consecutive_failures, 0)
 
     def test_independent_limit(self):
         self.p.run.side_effect = JobTimeoutError('timeout')
         self.recover.return_value = HardRecoveryResult(False, 'timeout')
-        self.assertEqual(self.runner.run_task_now(self.p.id).status, S.NEEDS_REVIEW)
-        self.assertEqual(self.recover.call_count, 3)
+        self.assertEqual(self.runner.run_task_now(self.p.id).status, S.RECOVERABLE)
+        self.assertEqual(self.recover.call_count, 2)
+        self.p.run.assert_called_once()
         self.assertTrue(self.store.load().enabled)
         self.assertEqual(self.runner.tick_once().status, S.SUCCESS)
 
@@ -338,7 +338,7 @@ class RecoveryContract(TestCase):
         self.store.save(cfg)
         dump = runtime_paths(self.store.runtime_root).tmp / 'dumps' / 'fresh'
         def fail(ctx):
-            if self.p.run.call_count == 3:
+            if self.p.run.call_count == 9:
                 dump.mkdir(parents=True)
             return TaskResult(S.RECOVERABLE, '网络异常')
         self.p.run.side_effect = fail
@@ -361,8 +361,9 @@ class RecoveryContract(TestCase):
         self.assertEqual(self.runner.tick_once(self.now + timedelta(minutes=10)).status, S.NEEDS_REVIEW)
         cfg = SchedulerStore([self.p, self.safe], runtime_root=self.store.runtime_root).load()
         self.assertTrue(cfg.enabled)
-        self.assertEqual((self.p.run.call_count, self.recover.call_count, cfg.alerts[0]['level']), (3, 1, 'error'))
-        self.assertEqual([e['level'] for e in logs], ['INFO', 'WARNING', 'INFO', 'INFO', 'INFO', 'WARNING', 'INFO', 'ERROR'])
+        self.assertEqual((self.p.run.call_count, self.recover.call_count, cfg.alerts[0]['level']), (9, 6, 'error'))
+        retries = ['INFO', 'WARNING', 'WARNING']
+        self.assertEqual([e['level'] for e in logs], retries + ['WARNING', 'INFO', 'INFO'] + retries + ['WARNING'] + retries + ['ERROR'])
         self.assertIn('网络异常', logs[-1]['message'])
         self.assertIn(str(dump), logs[-1]['message'])
         self.runner.notifier.assert_called_once_with('error', cfg.alerts[0])
@@ -384,10 +385,10 @@ class RecoveryContract(TestCase):
         self.runner.on_event = Mock()
         for _ in range(2):
             self.runner.run_task_now(self.p.id)
-            saved = json.loads(self.store.path.read_text(encoding='utf-8'))
-            self.assertEqual(saved['tasks'][self.p.id], {'enabled': True, 'mode': 'safe'})
-            self.assertEqual(len(saved['alerts']), 1)
-        event = saved['alerts'][0]
+            saved = self.store.load()
+            self.assertEqual(saved.tasks[self.p.id], {'enabled': True, 'mode': 'safe'})
+            self.assertEqual(len(saved.alerts), 1)
+        event = saved.alerts[0]
         self.assertEqual((event['task_id'], event['level'], event['message']), (self.p.id, 'warning', alert['message']))
         warnings = [c.args for c in self.runner.on_event.call_args_list if c.args[0] == 'warning']
         self.assertEqual(len(warnings), 2)
