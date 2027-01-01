@@ -5,7 +5,9 @@
 培育采用数据驱动方式，覆盖全部 11+ 个剧本；`latest` 自动选择最新剧本。桌面版支持安全热更新检查。
 在仓库根目录运行 [scripts/build_portable.ps1](scripts/build_portable.ps1) 可构建脱敏绿色便携包，自动排除 `.runtime/`、版权模板和模型。
 
-主要实测环境是**繁中服、720×1280 竖屏**。区服配置支持 `tw`（默认）、`cn`、`jp`，不代表所有区服的模板和任务均已验收。各玩法的实机与挂机验证进度见[状态看板](docs/status.md)。
+**9/9 插件已实机验收**，主要环境为繁中服、720×1280 竖屏。区服配置支持 `tw`（默认）、`cn`、`jp`，不代表三服均已验收。详见[状态看板](docs/status.md)。
+
+M12 四层稳态用于非消费导航：彩色模板结构与 RGB 双校 → 联合分类兜底 → 温和回退与重启重入 → 错任务排后，连败 3 次单点隔离。消费确认不走模糊兜底。
 
 **安全边界**：禁止消耗宝石、抽卡资源和彩虹结晶。遇到恢复道具弹窗停手，交用户决定。自动消耗 TP、RP、金币或免费票必须通过插件验收、显式启用和资源校验；读不到不放行。
 
@@ -30,11 +32,14 @@ python -m maaura.desktop --check
 python -m maaura.desktop
 ```
 
-离线验证只需准备依赖并设置 `PYTHONPATH`，无需启动桌面或模拟器：
+无私有素材时按[贡献指南](CONTRIBUTING.md)运行 CI 离线集。全量发现测试另需本地模板与现场帧。常用排障命令（回放路径替换为自己的截图）：
 
 ```powershell
 python -m maaura.cli.hygiene
-python -m unittest discover -s tests -t . -v
+python -m maaura.cli.check_assets
+python -m maaura.cli.audit_templates
+python -m maaura.cli.replay .runtime/tmp/frame.png --no-ocr
+python -m maaura.cli.diagnostics export
 ```
 
 ## 文档导航
@@ -43,7 +48,7 @@ python -m unittest discover -s tests -t . -v
 - [架构与协议](docs/architecture.md)：插件接入、视觉漏斗、调度状态机。
 - [游戏知识卡](docs/game-knowledge.md) · [工程约束](AGENTS.md) · [开发规范](docs/standards.md) · [路线图](docs/roadmap.md)
 
-本机配置、凭据、运行记录和故障截图保存在 `.runtime/`，不入仓。反馈问题前请脱敏。
+迁移前在 WebUI 导出调度偏好与任务配置，导入前先备份目标配置，详见[排障手册](docs/runbook.md)。本机配置、凭据、运行记录和故障截图保存在 `.runtime/`，不入仓。反馈问题前请脱敏。
 
 ## 许可
 
