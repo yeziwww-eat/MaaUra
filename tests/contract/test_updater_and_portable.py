@@ -2,6 +2,7 @@
 import ctypes
 import hashlib
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -148,6 +149,7 @@ class UpdateContract(unittest.TestCase):
         result = subprocess.run([shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script),
                                  '-OutputDir', str(output)], cwd=self.base, timeout=90, encoding='utf-8',
                                 errors='replace', capture_output=True, text=True,
+                                env={**os.environ, 'PSModulePath': ''},
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         if result.returncode:
             self.fail(f'{shell} exit={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}')
@@ -171,7 +173,11 @@ class UpdateContract(unittest.TestCase):
         self.build('powershell', script, Path(short.value) / 'missing/portable dist')
         output = parent / 'missing/portable dist'
         self.assertTrue((output / 'MaaUra-v1.2.3-portable/docs/empty').is_dir())
-        with zipfile.ZipFile(output / 'MaaUra-v1.2.3-portable.zip') as archive:
+        package = output / 'MaaUra-v1.2.3-portable.zip'
+        digest, filename = package.with_suffix('.zip.sha256').read_text(encoding='ascii').split()
+        self.assertEqual(filename, package.name)
+        self.assertEqual(verify_sha256(package, digest), digest)
+        with zipfile.ZipFile(package) as archive:
             self.assertIn('MaaUra-v1.2.3-portable/scripts/build_portable.ps1', archive.namelist())
             self.assertFalse(any(name.endswith(('.exe', '.pyc')) for name in archive.namelist()))
 
