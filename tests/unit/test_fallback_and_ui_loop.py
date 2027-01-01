@@ -11,7 +11,7 @@ from maaura.tasks._base import ScreenSpec
 from maaura.vision import FrameRingBuffer, MatchResult, Navigator, OcrItem, RedlineViolationError
 from maaura.vision.fallback import FallbackCategory as Category, classify_unknown_screen
 from maaura.vision.maintenance import is_title_screen
-from maaura.vision.common_screens import COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK_TALL
+from maaura.vision.common_screens import COMMON_CLAIM_DONE_TALL, COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK_TALL
 from maaura.vision.matcher import TemplateMatcher
 from tests.unit.test_common_screens import story_frame
 from maaura.vision.redline import RedlineKind, check_spend_guard
@@ -314,6 +314,23 @@ class FallbackTests(unittest.TestCase):
         handler.assert_called_once()
         self.ocr.assert_not_called()
         self.engine.ocr_roi.assert_not_called()
+
+    def test_claim_done_probe_and_loop_without_ocr(self):
+        spec = COMMON_CLAIM_DONE_TALL
+        frame = story_frame(spec)
+        matcher = TemplateMatcher()
+        self.engine.match.side_effect = lambda f, candidates, **kw: (
+            hit(DONE) if f is self.frame else matcher.match_candidates(f, candidates, **kw))
+        probe = self.nav.probe_unknown(frame, asserted_prefix='test', runtime_root=self.root)
+        self.assertEqual((probe.action, probe.matched_label), ('dismissed', spec.screen_id))
+        self.engine.tap.assert_called_once_with(360, 1182, asserted_screen=spec.screen_id, allow_danger_band=True)
+        self.engine.tap.reset_mock()
+        self.engine.capture.side_effect = [frame, self.frame]
+        result = self.loop(fallback_after_frames=1, fallback_after_s=0)
+        self.assertEqual((result.status, result.steps, result.fallback_hits), ('matched', 1, 0))
+        self.engine.tap.assert_called_once_with(360, 1182, asserted_screen=spec.screen_id, allow_danger_band=True)
+        self.engine.ocr_roi.assert_not_called()
+        self.ocr.assert_not_called()
 
     def test_popup_and_retry(self):
         self.engine.match.side_effect = [hit(POP), *[hit(STEP)]*5, hit(DONE)]

@@ -7,15 +7,17 @@ from PIL import Image
 
 from maaura.vision.common_screens import (
     COMMON_GACHA, COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_CONFIRM, COMMON_REFILL_PANEL,
-    COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK, COMMON_STORY_UNLOCK_TALL,
+    COMMON_CLAIM_DONE_TALL, COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK, COMMON_STORY_UNLOCK_TALL,
 )
 from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.redline import RedlineKind, check_redline_screen
 
 
 def story_frame(spec=COMMON_STORY_UNLOCK_TALL, *, replay=True):
-    path = Path(__file__).resolve().parents[2] / '.runtime/tmp/dumps/20270101_032058_149974_arena_stop/000565.png'
-    if replay and spec == COMMON_STORY_UNLOCK_TALL and path.is_file():
+    dumps = Path(__file__).resolve().parents[2] / '.runtime/tmp/dumps'
+    path = (dumps / '20270102_011846_861803_tour_stop/000206.png' if spec == COMMON_CLAIM_DONE_TALL
+            else dumps / '20270101_032058_149974_arena_stop/000565.png')
+    if replay and spec in (COMMON_STORY_UNLOCK_TALL, COMMON_CLAIM_DONE_TALL) and path.is_file():
         with Image.open(path) as image:
             return np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
     frame = np.full((1280, 720, 3), 160, np.uint8)
@@ -28,10 +30,11 @@ def story_frame(spec=COMMON_STORY_UNLOCK_TALL, *, replay=True):
 
 
 class CommonScreensTest(unittest.TestCase):
-    def test_story_requires_two_bright_anchors(self):
+    def test_safe_popups_require_two_bright_anchors(self):
         matcher = TemplateMatcher()
         self.assertEqual(COMMON_SAFE_POPUPS, ((COMMON_STORY_UNLOCK_TALL, (360, 1182)),
-                                              (COMMON_STORY_UNLOCK, (360, 834))))
+                                              (COMMON_STORY_UNLOCK, (360, 834)),
+                                              (COMMON_CLAIM_DONE_TALL, (360, 1182))))
         for spec, point in COMMON_SAFE_POPUPS:
             frame = story_frame(spec, replay=False)
             self.assertGreaterEqual(matcher.match_screen(frame, spec).score, .96)
@@ -45,6 +48,16 @@ class CommonScreensTest(unittest.TestCase):
                     masked[y:y+h, x:x+w] = frame[y:y+h, x:x+w] * factor
                     self.assertIsNone(matcher.match_screen(masked, spec))
             self.assertEqual(point, (x+w//2, y+h//2))
+
+    def test_claim_done_replay(self):
+        matcher = TemplateMatcher()
+        spec = COMMON_CLAIM_DONE_TALL
+        frame = story_frame(spec)
+        self.assertEqual(spec.screen_id, 'common.claim_done_tall')
+        self.assertGreaterEqual(matcher.match_screen(frame, spec).score, .96)
+        self.assertIsNone(matcher.match_screen((frame * .63).astype(np.uint8), spec))
+        self.assertIsNone(matcher.match_screen(story_frame(), spec))
+        self.assertIsNone(matcher.match_screen(frame, COMMON_STORY_UNLOCK_TALL))
 
     def test_refill_rejects_similar_gray_buttons(self):
         anchor, = COMMON_REFILL_CONFIRM.anchors

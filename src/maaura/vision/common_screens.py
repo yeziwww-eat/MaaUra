@@ -59,10 +59,17 @@ def _story_unlock(suffix: str, title_y: int, close_y: int) -> ScreenSpec:
 
 COMMON_STORY_UNLOCK_TALL = _story_unlock('_tall', 48, 1165)
 COMMON_STORY_UNLOCK = _story_unlock('', 396, 817)
+COMMON_CLAIM_DONE_TALL = ScreenSpec('common.claim_done_tall', anchors=(
+    ScreenAnchor('common/claim_done_title_tall.png', (294, 48, 132, 36),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+    ScreenAnchor('common/claim_done_close_tall.png', (321, 1165, 78, 34),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+))
 # 多锚返回最弱匹配，可能是标题；危险带关闭钮必须明确指定中心。
 COMMON_SAFE_POPUPS: tuple[tuple[ScreenSpec, tuple[int, int] | None], ...] = (
     (COMMON_STORY_UNLOCK_TALL, (360, 1182)),
     (COMMON_STORY_UNLOCK, (360, 834)),
+    (COMMON_CLAIM_DONE_TALL, (360, 1182)),
 )
 
 

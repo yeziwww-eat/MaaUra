@@ -54,7 +54,7 @@ class NavigatorTests(unittest.TestCase):
             self.assertEqual((result.action, result.matched_label, result.sample_path), ('dismissed', spec.screen_id, None))
             self.engine.tap.assert_called_once_with(*point, asserted_screen=spec.screen_id, allow_danger_band=point[1] == 1182)
             self.engine.tap.reset_mock()
-        self.assertEqual(self.nav.steps, 2)
+        self.assertEqual(self.nav.steps, len(COMMON_SAFE_POPUPS))
         self.engine.fullscreen_ocr_fallback.assert_not_called()
         self.engine.ocr_roi.assert_not_called()
 
