@@ -1,6 +1,8 @@
 """便携包与安装器共享同一份离线分发契约。"""
+import ctypes
 import hashlib
 import json
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -135,12 +137,41 @@ class UpdateContract(unittest.TestCase):
         self.assertFalse((self.root / 'src/added.py').exists())
         self.check_protected()
 
+    def build(self, shell, script, output):
+        result = subprocess.run([shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script),
+                                 '-OutputDir', str(output)], cwd=self.base, timeout=90, encoding='utf-8',
+                                errors='replace', capture_output=True, text=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode:
+            self.fail(f'{shell} exit={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}')
+
+    def test_windows_powershell_short_path(self):
+        fixture = self.base / 'minimal checkout'
+        for folder in ('src/__pycache__', 'assets/examples', 'docs/empty', 'scripts'):
+            (fixture / folder).mkdir(parents=True)
+        for name in ('README.md', 'LICENSE', 'THIRD_PARTY.md', 'requirements.txt', 'src/__pycache__/a.pyc'):
+            (fixture / name).touch()
+        (fixture / 'pyproject.toml').write_text('version = "1.2.3"', encoding='utf-8-sig')
+        script = fixture / 'scripts/build_portable.ps1'
+        shutil.copyfile(Path(__file__).resolve().parents[2] / 'scripts/build_portable.ps1', script)
+        parent = self.base / 'long parent directory'
+        parent.mkdir()
+        # 禁用 8.3 的卷会原样返回长路径，仍执行 5.1 空目录与缺省 exe 回归。
+        short = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(parent), short, len(short))
+        self.assertTrue(0 < length < len(short))
+        self.assertTrue(parent.samefile(short.value))
+        self.build('powershell', script, Path(short.value) / 'missing/portable dist')
+        output = parent / 'missing/portable dist'
+        self.assertTrue((output / 'MaaUra-v1.2.3-portable/docs/empty').is_dir())
+        with zipfile.ZipFile(output / 'MaaUra-v1.2.3-portable.zip') as archive:
+            self.assertIn('MaaUra-v1.2.3-portable/scripts/build_portable.ps1', archive.namelist())
+            self.assertFalse(any(name.endswith(('.exe', '.pyc')) for name in archive.namelist()))
+
     def test_portable_roundtrip(self):
         script = Path(__file__).resolve().parents[2] / 'scripts/build_portable.ps1'
         output = self.base / 'portable dist'
-        subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script),
-                        '-OutputDir', str(output)], cwd=self.base, timeout=90, encoding='utf-8',
-                       creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+        self.build(shutil.which('pwsh') or shutil.which('powershell') or 'powershell', script, output)
         package, = output.glob('MaaUra-v*-portable.zip')
         self.assertTrue(package.with_suffix('').is_dir())
         digest, filename = package.with_suffix('.zip.sha256').read_text(encoding='ascii').split()

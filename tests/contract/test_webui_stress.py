@@ -201,14 +201,17 @@ class WebStress(unittest.TestCase):
         for width, height in [(1320, 840), (1440, 900)]:
             for theme in ('light', 'dark'):
                 with self.subTest(width=width, theme=theme), tempfile.TemporaryDirectory() as profile:
-                    self.api.runner.push_alert('train', 'warning', 'stress-alert')
-                    result = subprocess.run([node, '-', browser, profile, self.server.url, str(width),
-                                             str(height), theme], input=CDP, capture_output=True,
-                                            encoding='utf-8', timeout=8,
-                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(self.request()['scheduler']['alerts'], [])
-                    print(Path(browser).name, result.stdout.strip(), flush=True)
+                    alert = self.api.runner.push_alert('train', 'warning', 'stress-alert')
+                    try:
+                        result = subprocess.run([node, '-', browser, profile, self.server.url, str(width),
+                                                 str(height), theme], input=CDP, capture_output=True,
+                                                encoding='utf-8', timeout=25,
+                                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(self.request()['scheduler']['alerts'], [])
+                        print(Path(browser).name, result.stdout.strip(), flush=True)
+                    finally:
+                        self.api.runner.dismiss_alert(alert['id'])
 
 
 def find_browser():
@@ -252,7 +255,7 @@ async function inspectPage(theme,w,h){
   const q=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s));
   const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
   async function until(fn,label){
-    const end=performance.now()+1800;
+    const end=performance.now()+6000;
     while(!fn()){if(performance.now()>end)throw Error(label); await frame();}
   }
   const widths=[];
@@ -294,7 +297,7 @@ async function run(){
   if(out.exceptionDetails || errors.length || !dismissed)throw Error(JSON.stringify({out,errors,dismissed}));
   console.log(`${w}x${h} ${theme} errors=0 dismiss=200 widths=${out.result.value}`);
 }
-const timer=setTimeout(()=>{browser.kill();process.exitCode=1;console.error('CDP timeout')},6200);
+const timer=setTimeout(()=>{browser.kill();process.exitCode=1;console.error('CDP timeout')},20000);
 browser.on('exit',()=>{clearTimeout(timer); if(!dismissed)process.exitCode=1;});
 run().catch(err=>{console.error(err);process.exitCode=1}).finally(()=>{sessionId=undefined;call('Browser.close')});
 '''

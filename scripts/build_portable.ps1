@@ -4,6 +4,7 @@ param(
     [switch]$IncludeExe = $true
 )
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $root = Split-Path -Parent $PSScriptRoot
 if (!$OutputDir) { $OutputDir = Join-Path $root '.runtime\tmp\dist' }
 if (!$Version) {
@@ -14,7 +15,7 @@ if (!$Version) {
 if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)?\z') {
     throw "Invalid version: $Version"
 }
-$OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
+$OutputDir = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir))
 $name = "MaaUra-v$Version-portable"
 $stage = Join-Path $OutputDir $name
 $zip = "$stage.zip"
@@ -33,15 +34,17 @@ function Copy-CleanItem($item, $dest) {
     if ($item.Name -match $blocked) { throw "Forbidden input: $item" }
     if ($item.PSIsContainer) {
         [void][IO.Directory]::CreateDirectory($dest)
-        foreach ($child in (Get-ChildItem -LiteralPath $item.FullName -Force)) {
+        foreach ($child in @(Get-ChildItem -LiteralPath $item.FullName -Force)) {
+            if ($null -eq $child) { continue }
             Copy-CleanItem $child (Join-Path $dest $child.Name)
         }
     } else {
         [IO.File]::Copy($item.FullName, $dest)
     }
 }
-$stage = [IO.Directory]::CreateDirectory($stage).FullName
-$stage = (Get-Item -LiteralPath $stage).FullName
+[void][IO.Directory]::CreateDirectory($OutputDir)
+[void][IO.Directory]::CreateDirectory($stage)
+$stage = (Get-Item -LiteralPath $stage -Force).FullName
 $inputs = $trees + @('README.md','LICENSE','THIRD_PARTY.md','requirements.txt','pyproject.toml')
 if ($IncludeExe -and (Test-Path -LiteralPath (Join-Path $root 'MaaUra.exe') -PathType Leaf)) {
     $inputs += 'MaaUra.exe'
@@ -49,13 +52,13 @@ if ($IncludeExe -and (Test-Path -LiteralPath (Join-Path $root 'MaaUra.exe') -Pat
 foreach ($relative in $inputs) {
     Copy-CleanItem (Get-Item -LiteralPath (Join-Path $root $relative) -Force) (Join-Path $stage $relative)
 }
-$items = Get-ChildItem -LiteralPath $stage -Recurse -Force
+$items = @(Get-ChildItem -LiteralPath $stage -Recurse -Force)
 foreach ($item in $items) {
     if ($item.Name -match $blocked -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Forbidden staging entry: $item"
     }
 }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
 try {
     foreach ($item in $items) {
