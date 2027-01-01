@@ -11,6 +11,7 @@ from maaura.webui.sse import encode, format_sse
 
 DEFAULT_PORT = 8765
 STATIC = Path(__file__).with_name('static').resolve()
+_LOOPBACK = ('127.0.0.1', '::1')
 
 @dataclass(frozen=True)
 class BinaryResponse:
@@ -49,7 +50,18 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             hub.unsubscribe(client)
 
+    def trusted_host(self):
+        # 回环绑定才校验 Host：阻断 DNS rebinding 把本地只读接口暴露给恶意网页；
+        # 显式绑定非回环地址属于运营者主动对局域网开放，不在此拦截。
+        addr, port = self.server.server_address[:2]
+        if addr not in _LOOPBACK:
+            return True
+        host = self.headers.get('Host', '')
+        return host in {f'{addr}:{port}', f'localhost:{port}', f'[::1]:{port}', addr, 'localhost'}
+
     def do_GET(self):
+        if not self.trusted_host():
+            return self.respond(403, encode(dict(error='Host 来源非法')))
         try:
             url = urlsplit(self.path)
             path, body = unquote(url.path), None

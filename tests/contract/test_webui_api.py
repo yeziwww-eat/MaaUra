@@ -1,3 +1,4 @@
+import http.client
 import json
 import os
 import unittest
@@ -208,6 +209,31 @@ class Contract(unittest.TestCase):
         for path in ('/../server.py', '/static/../server.py', '/%2e%2e/server.py'):
             self.request(path, code=404)
 
+    def test_host_allowlist(self):
+        # 回环绑定时必须校验 Host，阻断 DNS rebinding 借道浏览器读取本地接口。
+        port = self.server.http.server_address[1]
+
+        def get(method, path, host, body=None):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+            headers = {'Content-Type': 'application/json'}
+            if host is not None:
+                headers['Host'] = host
+            conn.request(method, path, body=body, headers=headers)
+            response = conn.getresponse()
+            payload = response.read()
+            conn.close()
+            return response.status, payload
+
+        for host in (f'127.0.0.1:{port}', f'localhost:{port}'):
+            self.assertEqual(get('GET', '/api/state', host)[0], 200)
+        for host in ('evil.example.com', '127.0.0.1.evil.example.com', f'127.0.0.1:{port + 1}', ''):
+            with self.subTest(host=host):
+                status, payload = get('GET', '/api/state', host)
+                self.assertEqual(status, 403)
+                self.assertIn('Host', payload.decode())
+        status, _ = get('POST', '/api/scheduler', 'evil.example.com', b'{"enabled": true}')
+        self.assertEqual((status, self.api.store.load().enabled), (403, False))
+
     def test_pid(self):
         pid = webui_pid_path(self.api.store.runtime_root)
         pid.parent.mkdir(exist_ok=True, parents=True)
@@ -276,6 +302,16 @@ class Contract(unittest.TestCase):
         self.plugin.risk_level = RiskLevel.FORBIDDEN
         self.request(path, sync, 403)
         self.assertEqual(self.request('/api/runs?task_id=dummy&limit=1')[0]['status'], 'success')
+
+    def test_stale_lease_pid_reuse(self):
+        # 重启后陈旧租约的 PID 可能属于任意活进程；必须凭 acquired_at 识别复用后放行。
+        if os.name != 'nt':
+            self.skipTest('PID 复用判定依赖 Windows 进程创建时间')
+        lock = device_lock_path(self.api.store.runtime_root)
+        lock.parent.mkdir(exist_ok=True, parents=True)
+        lease = dict(owner='ghost', pid=os.getpid(), acquired_at='2000-01-01T00:00:00+08:00', task_id=None)
+        lock.write_text(json.dumps(lease), encoding='utf-8')
+        self.assertEqual(self.request('/api/tasks/dummy/run', {'async': False})['status'], 'success')
 
     def test_reset_and_alerts(self):
         reset, dismiss = '/api/tasks/dummy/reset', '/api/alerts/dismiss'

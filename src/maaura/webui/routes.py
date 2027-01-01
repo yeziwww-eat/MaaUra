@@ -419,7 +419,9 @@ class WebApi:
         if reason := refusal(self.store.plugins[key], allow):
             raise PermissionError(reason)
         lease = read_lease_info(runtime_root=self.store.runtime_root)
-        if lease and is_pid_alive(lease.pid):
+        # 携带 acquired_at 才能识别 PID 复用：重启后陈旧租约的 PID 可能属于任意活进程，
+        # 否则手动运行会被"设备占用"永久拒绝，直到调度器下一次抢锁回收。
+        if lease and is_pid_alive(lease.pid, acquired_at=lease.acquired_at):
             raise DeviceLeaseError(f'设备占用：{lease}')
         if not body.get('async', True):
             return 200, self.runner.run_task_now(key, allow_unverified=allow)
