@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
-from functools import lru_cache
+from functools import cache, lru_cache
 from typing import TypeVar
 from unicodedata import normalize
 
@@ -76,7 +76,7 @@ def normalize_region(region: str) -> str:
     return get_region(region).id
 
 
-def _group(data: dict, name: str, cls: type[Group]) -> Group:
+def _group(data: dict, name: str, cls: type[Group]) -> Group:  # noqa: UP047 —— PEP 695 迁移另立任务，勿在加固 PR 改语法
     raw = data.get(name)
     expected = {field.name.removesuffix('_') for field in fields(cls)}
     if not isinstance(raw, dict) or raw.keys() != expected:
@@ -93,7 +93,7 @@ def _group(data: dict, name: str, cls: type[Group]) -> Group:
     return cls(**result)
 
 
-@lru_cache(maxsize=None)
+@cache
 def _load(region: str) -> RegionLexicon:
     path = assets_dir() / get_region(region).locale_file
     data = json.loads(path.read_text(encoding='utf-8'))

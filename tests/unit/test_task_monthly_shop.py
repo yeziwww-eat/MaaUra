@@ -4,11 +4,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, call, patch
+
 import numpy as np
+
 from maaura.core.clock import next_game_month_reset, now_local
 from maaura.runtime.context import TaskContext
-from maaura.tasks._base import RecoveryMode, TaskStatus as S, TaskTier
-from maaura.tasks.monthly_shop import MonthlyShopPlugin, screens as s
+from maaura.tasks._base import RecoveryMode, TaskTier
+from maaura.tasks._base import TaskStatus as S
+from maaura.tasks.monthly_shop import MonthlyShopPlugin
+from maaura.tasks.monthly_shop import screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import TemplateMatcher

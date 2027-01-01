@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from threading import Event
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
 from unittest.mock import Mock
 
@@ -9,7 +9,8 @@ import numpy as np
 
 from maaura.core.device import JobTimeoutError
 from maaura.scheduler import SchedulerRunner, SchedulerStore, compute_next_state, pick_next_due_task
-from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus as S, TaskTier
+from maaura.tasks._base import RecoveryMode, TaskResult, TaskTier
+from maaura.tasks._base import TaskStatus as S
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.frame_buffer import FrameRingBuffer
 from tests.contract.test_scheduler_contract import DummyPlugin

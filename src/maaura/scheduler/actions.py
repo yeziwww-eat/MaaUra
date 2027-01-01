@@ -4,18 +4,43 @@ from datetime import timedelta
 from functools import wraps
 from inspect import signature
 from time import monotonic
-from maaura.core.device_lease import DeviceLease
+
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
-from maaura.runtime.recovery import HardRecoveryResult, TaskCancelledError, perform_hard_recovery, probe_baseline
+from maaura.core.device_lease import DeviceLease
 from maaura.core.paths import runtime_paths
+from maaura.runtime.recovery import (
+    HardRecoveryResult,
+    TaskCancelledError,
+    perform_hard_recovery,
+    probe_baseline,
+)
 from maaura.scheduler.models import TaskRuntimeState
-from maaura.scheduler.policy import (DEFER_RETRY_LIMIT, GLOBAL_STOPS, HARD_RECOVERY_MAX_PER_TASK,
-                                     IMMEDIATE_RETRY_LIMIT, clear_maintenance, refusal)
-from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_HOME, COMMON_MAINTENANCE, COMMON_REDLINE_SPECS
+from maaura.scheduler.policy import (
+    DEFER_RETRY_LIMIT,
+    GLOBAL_STOPS,
+    HARD_RECOVERY_MAX_PER_TASK,
+    IMMEDIATE_RETRY_LIMIT,
+    clear_maintenance,
+    refusal,
+)
+from maaura.tasks._base import (
+    RecoveryMode,
+    RiskLevel,
+    TaskResult,
+    TaskStatus,
+    TaskTier,
+    get_plugin_tier,
+    get_recovery_mode,
+    is_home_baseline,
+)
+from maaura.vision.common_screens import (
+    COMMON_APP_UPDATE,
+    COMMON_HOME,
+    COMMON_MAINTENANCE,
+    COMMON_REDLINE_SPECS,
+)
 from maaura.vision.frame_buffer import FrameRingBuffer
 from maaura.vision.maintenance import detect_maintenance_or_update
-from maaura.tasks._base import (RecoveryMode, RiskLevel, TaskResult, TaskStatus, TaskTier,
-                                get_plugin_tier, get_recovery_mode, is_home_baseline)
 from maaura.vision.redline import RedlineViolationError, check_redline_screen
 
 

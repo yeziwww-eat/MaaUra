@@ -3,10 +3,16 @@ import time
 from datetime import timedelta
 
 from maaura.core.clock import RP_MAX, RP_RECOVERY_SECONDS, next_game_day_reset, now_local
-from maaura.tasks._base import TaskResult, TaskStatus as Status
+from maaura.tasks._base import TaskResult
+from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.arena import screens as s
 from maaura.tasks.arena.plugin import ArenaPlugin
-from maaura.vision.common_screens import COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS, race_skip_bright
+from maaura.vision.common_screens import (
+    COMMON_RACE_SKIP,
+    COMMON_REDLINE_SPECS,
+    COMMON_SAFE_POPUPS,
+    race_skip_bright,
+)
 from maaura.vision.matcher import is_black_frame
 from maaura.vision.redline import RedlineViolationError, check_redline_screen, check_spend_guard
 

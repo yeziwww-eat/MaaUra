@@ -6,14 +6,25 @@ from maaura.core.clock import next_game_day_reset, now_local
 from maaura.runtime.context import TaskContext
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.daily_gifts.screens import (
-    GIFT_CLAIM_ALL, GIFT_CLOSE, GIFT_ICON, GIFT_RESULT_CLOSE, MISSION_BACK,
-    MISSION_CLAIM_ALL, MISSION_ICON, MISSION_TABS, is_mission_tab_selected,
+    GIFT_CLAIM_ALL,
+    GIFT_CLOSE,
+    GIFT_ICON,
+    GIFT_RESULT_CLOSE,
+    MISSION_BACK,
+    MISSION_CLAIM_ALL,
+    MISSION_ICON,
+    MISSION_TABS,
+    is_mission_tab_selected,
 )
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import frame_diff_score
 from maaura.vision.navigator import NavigationTimeoutError
 from maaura.vision.redline import (
-    DANGER_Y_MAX, DANGER_Y_MIN, GEM_SPEND_VERBS, RedlineViolationError, check_redline_screen,
+    DANGER_Y_MAX,
+    DANGER_Y_MIN,
+    GEM_SPEND_VERBS,
+    RedlineViolationError,
+    check_redline_screen,
 )
 
 

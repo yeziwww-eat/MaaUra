@@ -11,8 +11,14 @@ from pathlib import Path
 from maaura import __version__
 from maaura.core.atomic_io import read_json_with_backup
 from maaura.core.clock import now_local
-from maaura.core.paths import project_root, runs_path, runtime_paths, scheduler_config_path, task_state_path, templates_dir
-
+from maaura.core.paths import (
+    project_root,
+    runs_path,
+    runtime_paths,
+    scheduler_config_path,
+    task_state_path,
+    templates_dir,
+)
 
 _PRIVATE = re.compile(r'secret|token|key|webhook_url|password|user(?:_?name)?|authorization|cookie', re.I)
 _URL = re.compile(r'https?:(?:\\?/){2}[^\s"<>]*', re.I)

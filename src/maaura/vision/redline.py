@@ -1,9 +1,10 @@
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import wraps
-from typing import Any, Callable
+from typing import Any
 
 from maaura.core.text_norm import normalize_for_match
 from maaura.tasks._base import TaskStatus

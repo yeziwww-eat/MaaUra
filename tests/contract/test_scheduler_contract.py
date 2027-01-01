@@ -3,10 +3,12 @@ from datetime import datetime, timedelta
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock
+
 from maaura.core.atomic_io import write_json_atomic
 from maaura.core.device_lease import read_lease_info
 from maaura.scheduler import SchedulerRunner, SchedulerStore, compute_next_state, pick_next_due_task
-from maaura.tasks._base import RiskLevel, ScheduleDecision, TaskResult, TaskStatus as S
+from maaura.tasks._base import RiskLevel, ScheduleDecision, TaskResult
+from maaura.tasks._base import TaskStatus as S
 from maaura.vision.redline import RedlineKind, RedlineVerdict, RedlineViolationError
 
 

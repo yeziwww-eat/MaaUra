@@ -182,7 +182,7 @@ def select_best_runner(ctx: TaskContext, *, condition: TrackCondition | None = N
     for key, pos in compute_checkbox_toggles(ui.frame, condition):
         before = is_checkbox_checked(ui.frame, pos)
         tap(pos, 'race.filter')
-        if not wait(lambda: ui.panel() and is_checkbox_checked(ui.frame, pos) != before):
+        if not wait(lambda pos=pos, before=before: ui.panel() and is_checkbox_checked(ui.frame, pos) != before):
             return failed(f'未确认{key}切换')
     if compute_checkbox_toggles(ui.frame, condition):
         return failed('筛选条件不匹配')

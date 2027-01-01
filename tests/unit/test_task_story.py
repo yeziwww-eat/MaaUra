@@ -6,8 +6,10 @@ import numpy as np
 from maaura.core.clock import next_game_day_reset, now_local
 from maaura.runtime.context import TaskContext
 from maaura.runtime.race_selector import SelectionOutcome, SelectorStatus
-from maaura.tasks._base import TaskPlugin, TaskStatus as Status
-from maaura.tasks.story import StoryPlugin, screens as s
+from maaura.tasks._base import TaskPlugin
+from maaura.tasks._base import TaskStatus as Status
+from maaura.tasks.story import StoryPlugin
+from maaura.tasks.story import screens as s
 from maaura.vision.common_screens import COMMON_GACHA, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import TemplateMatcher

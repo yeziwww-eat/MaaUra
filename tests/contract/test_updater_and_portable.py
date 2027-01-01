@@ -1,6 +1,7 @@
 """便携包与安装器共享同一份离线分发契约。"""
 import hashlib
 import json
+import os
 import stat
 import subprocess
 import tempfile
@@ -11,8 +12,13 @@ from unittest.mock import Mock
 from urllib.error import HTTPError
 
 from maaura.runtime import (
-    UpdateIntegrityError, UpdateSecurityError, apply_update_zip, check_for_update,
-    is_newer_version, parse_version, verify_sha256,
+    UpdateIntegrityError,
+    UpdateSecurityError,
+    apply_update_zip,
+    check_for_update,
+    is_newer_version,
+    parse_version,
+    verify_sha256,
 )
 from maaura.runtime.updater import compute_sha256
 
@@ -140,7 +146,7 @@ class UpdateContract(unittest.TestCase):
         output = self.base / 'portable dist'
         subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script),
                         '-OutputDir', str(output)], cwd=self.base, timeout=90, encoding='utf-8',
-                       creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0, check=True)
         package, = output.glob('MaaUra-v*-portable.zip')
         self.assertTrue(package.with_suffix('').is_dir())
         digest, filename = package.with_suffix('.zip.sha256').read_text(encoding='ascii').split()

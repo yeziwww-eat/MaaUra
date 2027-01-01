@@ -14,18 +14,31 @@ from maaura.core.atomic_io import write_json_atomic
 from maaura.core.clock import now_local
 from maaura.core.device import wait_job_bounded
 from maaura.core.paths import resource_dir
-from maaura.runtime import (ProbeState, RecoveryOutcome, ServerProbeResult, ServerStatusProbe,
-                            TaskContext, perform_hard_recovery, safe_probe_server)
+from maaura.runtime import (
+    ProbeState,
+    RecoveryOutcome,
+    ServerProbeResult,
+    ServerStatusProbe,
+    TaskContext,
+    perform_hard_recovery,
+    safe_probe_server,
+)
 from maaura.scheduler import SchedulerRunner, SchedulerStore, pick_next_due_task
 from maaura.scheduler.notify import classify_notification
 from maaura.scheduler.policy import next_maintenance_backoff
-from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus as S
+from maaura.tasks._base import RecoveryMode, TaskResult
+from maaura.tasks._base import TaskStatus as S
 from maaura.tasks.home import HomePlugin
 from maaura.tasks.home.runner import run_home
 from maaura.vision.common_screens import COMMON_APP_UPDATE, COMMON_HOME, COMMON_MAINTENANCE
 from maaura.vision.engine import PerfCounter
-from maaura.vision.maintenance import (DIALOG_BODY_ROI, DIALOG_BTN_ROI, DIALOG_TITLE_ROI,
-                                       classify_service_notice, detect_maintenance_or_update)
+from maaura.vision.maintenance import (
+    DIALOG_BODY_ROI,
+    DIALOG_BTN_ROI,
+    DIALOG_TITLE_ROI,
+    classify_service_notice,
+    detect_maintenance_or_update,
+)
 from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem, OcrRunner
 from tests.contract.test_scheduler_contract import DummyPlugin
@@ -208,12 +221,12 @@ class ServiceNoticeContract(TestCase):
             engine = Mock(perf=PerfCounter())
             engine.match.return_value = None
             labels = {DIALOG_TITLE_ROI: title, DIALOG_BODY_ROI: body, DIALOG_BTN_ROI: '確認'}
-            engine.ocr_roi.side_effect = lambda frame, roi, **kw: [OcrItem(labels[roi], .90, roi)]
+            engine.ocr_roi.side_effect = lambda frame, roi, labels=labels, **kw: [OcrItem(labels[roi], .90, roi)]
             outcome = perform_hard_recovery(engine, Mock(), restart_pause_s=0)
             self.assertEqual((outcome.ok, outcome.status), (False, status))
             waits = []
             ctx = TaskContext('home', HomePlugin().default_settings(), engine, Navigator(engine), Mock())
-            result = run_home(ctx, sleep_fn=waits.append, monotonic_fn=lambda: sum(waits))
+            result = run_home(ctx, sleep_fn=waits.append, monotonic_fn=lambda waits=waits: sum(waits))
             self.assertEqual(result.status, status)
             engine.fullscreen_ocr_fallback.assert_not_called()
             engine.tap.assert_not_called()
@@ -276,13 +289,13 @@ class ServiceNoticeContract(TestCase):
         for items, word in cases:
             with self.subTest(items=items, word=word):
                 engine, waits = Mock(), []
-                engine.capture.side_effect = lambda: engine.tap.called
+                engine.capture.side_effect = lambda engine=engine: engine.tap.called
                 engine.match.side_effect = lambda frame, *a, **kw: COMMON_HOME if frame else None
                 engine.read_tp.return_value = engine.read_rp.return_value = None
                 engine.ocr_roi.return_value = []
                 engine.fullscreen_ocr_fallback.return_value = items + (
                     [OcrItem(word, .99, (350, 820, 60, 28))] if word else [])
-                clock = dict(sleep_fn=waits.append, monotonic_fn=lambda: sum(waits), home_timeout_s=2)
+                clock = dict(sleep_fn=waits.append, monotonic_fn=lambda waits=waits: sum(waits), home_timeout_s=2)
                 if items is reward and word in ('消耗', '購買'):
                     with self.assertRaises(RedlineViolationError):
                         perform_hard_recovery(engine, Mock(), **clock)

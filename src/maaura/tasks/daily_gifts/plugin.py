@@ -1,4 +1,11 @@
-from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskPlugin, TaskTier
+from maaura.tasks._base import (
+    RecoveryMode,
+    RiskLevel,
+    ScheduleDecision,
+    TaskCategory,
+    TaskPlugin,
+    TaskTier,
+)
 from maaura.tasks.daily_gifts.runner import run_daily_gifts
 from maaura.tasks.daily_gifts.screens import MISSION_TABS, SCREENS
 

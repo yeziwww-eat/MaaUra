@@ -1,7 +1,6 @@
 import re
 import unicodedata
 
-
 _SIMPLIFIED = str.maketrans(
     '寶償購買兌換費將轉確認補復結幣競賽繼續歷獲開獎勵個點數達閉關選擇動訓練時餘間還',
     '宝偿购买兑换费将转确认补复结币竞赛继续历获开奖励个点数达闭关选择动训练时余间还',

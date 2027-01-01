@@ -3,11 +3,17 @@ from time import monotonic, sleep
 
 from maaura.core.clock import next_game_day_reset, now_local
 from maaura.core.text_norm import normalize_for_match
-from maaura.tasks._base import TaskResult, TaskStatus as Status
+from maaura.runtime.race_selector import SelectorStatus, parse_track_condition, select_best_runner
+from maaura.tasks._base import TaskResult
+from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.story import screens as s
 from maaura.tasks.story.plugin import StoryPlugin
-from maaura.vision.common_screens import COMMON_HOME, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, race_skip_bright
-from maaura.runtime.race_selector import SelectorStatus, parse_track_condition, select_best_runner
+from maaura.vision.common_screens import (
+    COMMON_HOME,
+    COMMON_RACE_SKIP,
+    COMMON_REDLINE_SPECS,
+    race_skip_bright,
+)
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
 _DIALOG = (24, 360, 672, 600)

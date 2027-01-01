@@ -1,9 +1,7 @@
 """CI 和反馈入口必须能在未安装项目依赖的检出中验证。"""
 import json
-from pathlib import Path
-import re
 import unittest
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CI = '.github/workflows/ci.yml'

@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import DEFAULT, patch
-from maaura.core import device_config as cfg, paths
+
+from maaura.core import device_config as cfg
+from maaura.core import paths
 from maaura.core.device_lease import DeviceLease, DeviceLeaseError, is_pid_alive, read_lease_info
 
 RAW = dict(schema_version=1, adb_executable='adb.exe', instance_index=2, adb_address='localhost:17555')

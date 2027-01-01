@@ -6,9 +6,14 @@ from maaura.core.text_norm import normalize_for_match
 from maaura.tasks.legend_race import screens as s
 from maaura.tasks.legend_race.plugin import CHARACTERS
 from maaura.tasks.legend_race.screens import (
-    RESUME_BTN_ROI, RESUME_TITLE_ROI, hub_match as _hub_match,
-    DATE_CHANGED, LEGEND_ENTRY, LEGEND_LIST, NavigationStop,
+    DATE_CHANGED,
+    LEGEND_ENTRY,
+    LEGEND_LIST,
+    RESUME_BTN_ROI,
+    RESUME_TITLE_ROI,
+    NavigationStop,
 )
+from maaura.tasks.legend_race.screens import hub_match as _hub_match
 from maaura.vision.matcher import MatchResult
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
 

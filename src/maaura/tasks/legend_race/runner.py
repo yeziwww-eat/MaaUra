@@ -4,19 +4,54 @@ from dataclasses import replace
 import numpy as np
 
 from maaura.core.clock import next_game_day_reset, now_local
-from maaura.runtime.race_selector import RACE_INFO_ROI, SORT_ROI, SelectorStatus, parse_track_condition, select_best_runner
+from maaura.runtime.race_selector import (
+    RACE_INFO_ROI,
+    SORT_ROI,
+    SelectorStatus,
+    parse_track_condition,
+    select_best_runner,
+)
 from maaura.tasks._base import TaskResult, TaskStatus
 from maaura.tasks.legend_race import screens as s
 from maaura.tasks.legend_race.plugin import LegendRacePlugin
 from maaura.tasks.legend_race.screens import (
-    DAILY_CARD, RESUME_RACE_ROI, hub_match as _hub_match,
-    DATE_CHANGED, LEGEND_CHALLENGE_HUB, LEGEND_ENTRY, LEGEND_LIST, LEGEND_RACE_HUB, LEGEND_RESULT, LEGEND_SELECT,
+    DAILY_CARD,
+    DATE_CHANGED,
+    LEGEND_CHALLENGE_HUB,
+    LEGEND_ENTRY,
+    LEGEND_LIST,
+    LEGEND_RACE_HUB,
+    LEGEND_RESULT,
+    LEGEND_SELECT,
+    RESUME_RACE_ROI,
 )
+from maaura.tasks.legend_race.screens import hub_match as _hub_match
 from maaura.tasks.legend_race.stages import (
-    _PreLineup, _Skip, _check_ticket_text, _click, _guard, _guarded_text, _is_pre_lineup, _is_resume_dialog,
-    _items, _label, _locate, _opponent, _playback, _result, _settlement, _start_race, _target, _ticket,
+    _check_ticket_text,
+    _click,
+    _guard,
+    _guarded_text,
+    _is_pre_lineup,
+    _is_resume_dialog,
+    _items,
+    _label,
+    _locate,
+    _opponent,
+    _playback,
+    _PreLineup,
+    _result,
+    _settlement,
+    _Skip,
+    _start_race,
+    _target,
+    _ticket,
 )
-from maaura.vision.common_screens import COMMON_HOME, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, race_skip_bright
+from maaura.vision.common_screens import (
+    COMMON_HOME,
+    COMMON_RACE_SKIP,
+    COMMON_REDLINE_SPECS,
+    race_skip_bright,
+)
 from maaura.vision.navigator import NavigationTimeoutError, WaitOutcome
 from maaura.vision.redline import RedlineViolationError
 

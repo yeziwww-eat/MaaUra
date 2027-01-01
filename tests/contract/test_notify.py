@@ -7,9 +7,15 @@ from unittest import TestCase
 from unittest.mock import Mock
 from urllib.parse import parse_qs
 
-from maaura.scheduler import NotificationDispatcher, NotifyConfigStore, SchedulerRunner, SchedulerStore
+from maaura.scheduler import (
+    NotificationDispatcher,
+    NotifyConfigStore,
+    SchedulerRunner,
+    SchedulerStore,
+)
 from maaura.scheduler.notify import build_webhook_payload, classify_notification
-from maaura.tasks._base import TaskResult, TaskStatus as S
+from maaura.tasks._base import TaskResult
+from maaura.tasks._base import TaskStatus as S
 from tests.contract.test_scheduler_contract import DummyPlugin
 
 

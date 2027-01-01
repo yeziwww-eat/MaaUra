@@ -6,7 +6,14 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from maaura.core import clock, get_region, list_regions, paths, resolve_ocr_model_dir, resolve_template_path
+from maaura.core import (
+    clock,
+    get_region,
+    list_regions,
+    paths,
+    resolve_ocr_model_dir,
+    resolve_template_path,
+)
 from maaura.core.device_config import load_device_config, parse_device_config, resolve_adb_address
 from maaura.vision.matcher import TemplateMatcher
 

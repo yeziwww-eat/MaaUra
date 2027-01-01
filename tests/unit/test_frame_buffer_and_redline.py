@@ -10,8 +10,14 @@ from PIL import Image
 from maaura.tasks._base import TaskStatus
 from maaura.vision.frame_buffer import FrameRingBuffer
 from maaura.vision.redline import (
-    DangerZoneClickError, RedlineKind, RedlineViolationError, assert_safe_click,
-    check_gem_screen, check_redline_screen, check_spend_guard, fail_closed_analyze,
+    DangerZoneClickError,
+    RedlineKind,
+    RedlineViolationError,
+    assert_safe_click,
+    check_gem_screen,
+    check_redline_screen,
+    check_spend_guard,
+    fail_closed_analyze,
 )
 
 

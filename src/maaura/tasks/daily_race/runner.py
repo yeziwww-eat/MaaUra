@@ -4,15 +4,19 @@ from dataclasses import replace
 
 from maaura.core.clock import next_game_day_reset, now_local
 from maaura.core.text_norm import normalize_for_match
+from maaura.runtime.race_selector import SelectorStatus, select_best_runner
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.daily_race import screens as s
-from maaura.runtime.race_selector import SelectorStatus, select_best_runner
 from maaura.tasks.daily_race.plugin import DailyRacePlugin, downgrade_difficulty
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import is_black_frame
 from maaura.vision.navigator import NavigationTimeoutError, Navigator, WaitOutcome
-from maaura.vision.redline import (RedlineViolationError,
-                                   check_gem_screen, check_redline_screen, check_spend_guard)
+from maaura.vision.redline import (
+    RedlineViolationError,
+    check_gem_screen,
+    check_redline_screen,
+    check_spend_guard,
+)
 
 POPUPS = (s.DATE_CHANGED, s.DAILY_SALE_POPUP)
 ENTRY_BUTTON = (410, 1145, 220, 72)

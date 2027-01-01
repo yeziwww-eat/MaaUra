@@ -1,13 +1,13 @@
 """离线审计注册屏的同帧共现、暗态穿透和结构分余量。"""
 
 import argparse
+import os
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from functools import partial
 from hashlib import sha256
 from itertools import combinations, zip_longest
-import os
 from pathlib import Path
 from time import perf_counter
 
@@ -19,7 +19,10 @@ from maaura.core.paths import runtime_paths, templates_dir
 from maaura.core.region import resolve_template_path
 from maaura.tasks._base import ScreenSpec
 from maaura.vision.common_screens import (
-    COMMON_HOME, COMMON_RACE_SKIP, COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS,
+    COMMON_HOME,
+    COMMON_RACE_SKIP,
+    COMMON_REDLINE_SPECS,
+    COMMON_SAFE_POPUPS,
 )
 from maaura.vision.matcher import TemplateMatcher, to_gray_f32
 

@@ -8,13 +8,14 @@ import numpy as np
 
 from maaura.runtime.context import TaskContext
 from maaura.runtime.race_selector import SelectionOutcome, SelectorStatus
-from maaura.vision.ocr import OcrItem
-from maaura.tasks.daily_race.plugin import DIFFICULTIES, downgrade_difficulty
 from maaura.tasks._base import TaskStatus as Status
-from maaura.tasks.daily_race import DailyRacePlugin, screens as s
+from maaura.tasks.daily_race import DailyRacePlugin
+from maaura.tasks.daily_race import screens as s
+from maaura.tasks.daily_race.plugin import DIFFICULTIES, downgrade_difficulty
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.navigator import Navigator
+from maaura.vision.ocr import OcrItem
 
 PATH = (COMMON_HOME, s.RACE_HUB, s.DAILY_HUB, s.DAILY_EVENTS, s.DAILY_DIFFICULTY,
         s.DAILY_ENTRY, s.DAILY_SELECT, s.DAILY_SELECT, s.DAILY_BATCH_CONFIRM)
@@ -231,7 +232,7 @@ class DailyRaceTest(unittest.TestCase):
         frame = np.zeros((1280, 720, 3), dtype=np.uint8)
         frame[800:860, 80:320] = color
         rois = ((210, 385, 300, 60), (210, 585, 300, 45), (110, 800, 180, 65))
-        dialog = {roi: (OcrItem(text, score, roi),) * copies for roi, text in zip(rois, (title, body, cancel))}
+        dialog = {roi: (OcrItem(text, score, roi),) * copies for roi, text in zip(rois, (title, body, cancel), strict=True)}
         prefix = PATH if spent else PATH[:5]
         return self.play((*prefix, *([frame] * 22)), dialog=dialog, verified=True, enabled=True, dry_run=False)
 
@@ -370,7 +371,7 @@ class DailyRaceTest(unittest.TestCase):
 
     def test_degrade(self):
         self.assertEqual(DIFFICULTIES, ('extreme', 'very_hard', 'hard', 'normal'))
-        for d, lower in zip(DIFFICULTIES, (*DIFFICULTIES[1:], None)):
+        for d, lower in zip(DIFFICULTIES, (*DIFFICULTIES[1:], None), strict=True):
             self.assertEqual(downgrade_difficulty(d), lower)
             result = self.play((*PATH, s.DAILY_SUMMARY, COMMON_HOME), manual=True, enabled=True,
                                dry_run=False, difficulty=d, result='第2名')

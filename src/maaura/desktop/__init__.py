@@ -10,10 +10,11 @@ from maaura.desktop.single_instance import SingleInstanceGuard
 
 def run_check() -> dict:
     ensure_netfx_runtime()
-    import clr
-    import webview
-    from webview.platforms import edgechromium, winforms
+    # 自检即验证这些导入可用，故意不使用；缺任一依赖 run_check 必须失败。
+    import clr  # noqa: F401
+    import webview  # noqa: F401
     from Microsoft.Web.WebView2.Core import CoreWebView2Environment
+    from webview.platforms import edgechromium, winforms  # noqa: F401
 
     ready = bool(CoreWebView2Environment.GetAvailableBrowserVersionString())
     if not ready:

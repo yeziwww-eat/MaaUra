@@ -5,7 +5,6 @@ from maaura.core.text_norm import normalize_for_match as norm
 from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCategory, TaskTier
 from maaura.tasks.monthly_shop.screens import SHOPS, SPECS
 
-
 ITEMS = ('培育賽馬娘轉蛋券', '支援卡片轉蛋券', '彩虹結晶片', '金結晶片', '女神像')
 ITEM_ALIASES = {norm('彩虹結晶碎片'): '彩虹結晶片', norm('黃金結晶碎片'): '金結晶片'}
 

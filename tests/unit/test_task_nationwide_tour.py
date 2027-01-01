@@ -7,11 +7,13 @@ import numpy as np
 from PIL import Image
 
 from maaura.runtime.context import TaskContext
-from maaura.tasks._base import RecoveryMode, TaskStatus as S, TaskTier
-from maaura.tasks.nationwide_tour import NationwideTourPlugin as Plugin, screens as s
+from maaura.tasks._base import RecoveryMode, TaskTier
+from maaura.tasks._base import TaskStatus as S
+from maaura.tasks.nationwide_tour import NationwideTourPlugin as Plugin
+from maaura.tasks.nationwide_tour import screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.engine import PerfCounter
+from maaura.vision.matcher import MatchResult, TemplateMatcher
 from maaura.vision.navigator import Navigator, ProbeOutcome
 from maaura.vision.ocr import OcrItem
 
@@ -146,7 +148,7 @@ class TourTests(TestCase):
         self.assertEqual(result.perf.roi_ocr_calls, 3)
         self.assertEqual(engine.match.call_count, 6)
         calls = engine.matcher.match_screen.call_args_list
-        self.assertEqual([c.args[1] for c in calls], [spec for pair in zip(s.DONE, s.EMPTY) for spec in pair])
+        self.assertEqual([c.args[1] for c in calls], [spec for pair in zip(s.DONE, s.EMPTY, strict=True) for spec in pair])
         self.assertTrue(all(len(c.args) == 2 and not c.kwargs for c in calls))
         self.assertEqual([c.args for c in engine.tap.call_args_list], [(192, 1170)])
 
@@ -462,7 +464,7 @@ class TourTests(TestCase):
             for _, slot, timer in s.SLOTS[n:len(indices)]:
                 hub[slot], hub[timer] = '請選擇巡演', ''
             mapping = {s.HEADER: s.MAP}
-            for i, (card, venue) in enumerate(zip(s.CARDS, s.VENUES)):
+            for i, (card, venue) in enumerate(zip(s.CARDS, s.VENUES, strict=True)):
                 x, y, _, _ = card
                 mapping[y+5, x+130] = (165 if i in grey or i in indices[:n] else 255,)*3
                 mapping[card] = venue + '賽場'
@@ -496,7 +498,7 @@ class TourTests(TestCase):
 
     def test_specific_occupied(self):
         mapping = {s.HEADER: s.MAP}
-        for i, (card, venue) in enumerate(zip(s.CARDS, s.VENUES)):
+        for i, (card, venue) in enumerate(zip(s.CARDS, s.VENUES, strict=True)):
             x, y, _, _ = card
             mapping[y+5, x+130] = (165 if i < 2 else 255,)*3
             mapping[card] = venue + '賽場'

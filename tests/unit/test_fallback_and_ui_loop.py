@@ -9,13 +9,17 @@ from PIL import Image
 
 from maaura.tasks._base import ScreenSpec
 from maaura.vision import FrameRingBuffer, MatchResult, Navigator, OcrItem, RedlineViolationError
-from maaura.vision.fallback import FallbackCategory as Category, classify_unknown_screen
+from maaura.vision.common_screens import (
+    COMMON_CLAIM_DONE_TALL,
+    COMMON_SAFE_POPUPS,
+    COMMON_STORY_UNLOCK_TALL,
+)
+from maaura.vision.fallback import FallbackCategory as Category
+from maaura.vision.fallback import classify_unknown_screen
 from maaura.vision.maintenance import is_title_screen
-from maaura.vision.common_screens import COMMON_CLAIM_DONE_TALL, COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK_TALL
 from maaura.vision.matcher import TemplateMatcher
-from tests.unit.test_common_screens import story_frame
 from maaura.vision.redline import RedlineKind, check_spend_guard
-
+from tests.unit.test_common_screens import story_frame
 
 DONE = ScreenSpec('test.done', ())
 POP = ScreenSpec('test.popup', ())

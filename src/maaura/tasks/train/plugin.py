@@ -2,7 +2,6 @@ from maaura.tasks._base import RecoveryMode, RiskLevel, ScheduleDecision, TaskCa
 from maaura.tasks.train.scenarios import VALID_SCENARIO_IDS, scenario_options
 from maaura.tasks.train.screens import SCREENS
 
-
 OPENING = {
     'auto_policy': ('自主训练方针', {'keep': '保持当前', 'balance': '平衡', 'stamina': '持久力', 'sprint': '短距离'}),
     'inherit_mode': ('继承选择', {'keep': '保持当前', 'auto': '自动选择（不租借）',

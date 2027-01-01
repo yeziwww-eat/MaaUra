@@ -1,7 +1,8 @@
 import unittest
 from datetime import date, datetime, timedelta, timezone
 
-from maaura.core import clock, text_norm as ocr
+from maaura.core import clock
+from maaura.core import text_norm as ocr
 
 
 class TextNormTests(unittest.TestCase):

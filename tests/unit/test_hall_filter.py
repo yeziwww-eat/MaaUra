@@ -13,7 +13,6 @@ from maaura.vision.navigator import Navigator
 from maaura.vision.ocr import OcrItem
 from tests.unit.test_task_train import Replay, item
 
-
 GROUPS = {
     'surface': ('場地資質', ['草地', '沙地']),
     'distance': ('距離資質', ['短距離', '一哩', '中距離', '長距離']),

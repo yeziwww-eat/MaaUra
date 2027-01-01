@@ -18,7 +18,12 @@ from maaura.vision.maintenance import classify_service_notice, is_date_changed_t
 from maaura.vision.matcher import is_black_frame
 from maaura.vision.ocr import OcrItem
 from maaura.vision.redline import (
-    DANGER_Y_MAX, DANGER_Y_MIN, RedlineVerdict, check_redline_screen, check_spend_guard, verdict_for_fallback,
+    DANGER_Y_MAX,
+    DANGER_Y_MIN,
+    RedlineVerdict,
+    check_redline_screen,
+    check_spend_guard,
+    verdict_for_fallback,
 )
 
 

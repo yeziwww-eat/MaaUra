@@ -10,7 +10,6 @@ from maaura.core.clock import now_local
 from maaura.core.paths import runtime_paths
 from maaura.runtime.diag_bundle import sanitize_text
 
-
 _TRACE = re.compile(r'trace-([0-9]{4}-[0-9]{2}-[0-9]{2})\.log')
 _DRIVE = re.compile(r'[a-zA-Z]:[\\/]+[^"\r\n]*')
 

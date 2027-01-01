@@ -1,4 +1,5 @@
 import numpy as np
+
 from maaura.tasks._base import ScreenAnchor, ScreenSpec
 from maaura.vision.matcher import color_ratio_in_roi, match_template_zncc, to_gray_f32
 

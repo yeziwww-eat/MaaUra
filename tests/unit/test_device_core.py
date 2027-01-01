@@ -6,8 +6,13 @@ import numpy as np
 from maa.define import MaaAdbScreencapMethodEnum as Method
 
 from maaura.core import (
-    DeviceConfig, DeviceConnectionError, JobTimeoutError, capture_frame_bounded,
-    check_frame_health, connect_controller, wait_job_bounded,
+    DeviceConfig,
+    DeviceConnectionError,
+    JobTimeoutError,
+    capture_frame_bounded,
+    check_frame_health,
+    connect_controller,
+    wait_job_bounded,
 )
 from maaura.core.device import screencap_method_plan
 

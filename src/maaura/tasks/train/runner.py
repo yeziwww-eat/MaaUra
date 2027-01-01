@@ -5,14 +5,22 @@ from time import monotonic, sleep
 
 from maaura.core.clock import now_local
 from maaura.core.text_norm import normalize_for_match, parse_int
-from maaura.tasks._base import TaskResult, TaskStatus as Status
-from maaura.tasks.train import TrainPlugin, scenarios as setup, screens as s
-from maaura.tasks.train.guards import (is_hall_of_fame_limit_dialog, is_rental_auto_select_dialog,
-                                      opening_pages, parse_panel_remaining, parse_tp_cost_line)
+from maaura.tasks._base import TaskResult
+from maaura.tasks._base import TaskStatus as Status
+from maaura.tasks.train import TrainPlugin
+from maaura.tasks.train import scenarios as setup
+from maaura.tasks.train import screens as s
+from maaura.tasks.train.guards import (
+    is_hall_of_fame_limit_dialog,
+    is_rental_auto_select_dialog,
+    opening_pages,
+    parse_panel_remaining,
+    parse_tp_cost_line,
+)
+from maaura.tasks.train.hall_retire import handle_limit
 from maaura.tasks.train.skill_buy import buy_skills, resolve_evolutions
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.matcher import frame_diff_score
-from maaura.tasks.train.hall_retire import handle_limit
 from maaura.vision.redline import RedlineViolationError
 
 

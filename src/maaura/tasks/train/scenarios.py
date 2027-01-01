@@ -3,8 +3,10 @@ from time import monotonic, sleep
 from typing import Literal
 
 from maaura.core.text_norm import normalize_for_match, parse_ratio
-from maaura.tasks._base import TaskResult, TaskStatus as Status
-from maaura.tasks.train import guards as g, screens as s
+from maaura.tasks._base import TaskResult
+from maaura.tasks._base import TaskStatus as Status
+from maaura.tasks.train import guards as g
+from maaura.tasks.train import screens as s
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.matcher import color_ratio_in_roi, frame_diff_score
 

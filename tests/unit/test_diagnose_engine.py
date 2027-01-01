@@ -10,7 +10,6 @@ from maaura.vision import MatchResult, Navigator, OcrItem
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS
 from maaura.vision.diagnose import PopupDiagnoser
 
-
 DONE = ScreenSpec('test.done', ())
 POP = ScreenSpec('test.popup', ())
 

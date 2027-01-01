@@ -3,7 +3,6 @@ from datetime import date, datetime, timedelta, timezone
 
 from maaura.core.region import RegionProfile, get_region
 
-
 GAME_DAY_RESET_HOUR = 5
 TP_RECOVERY_SECONDS = 600
 TP_MAX = 100

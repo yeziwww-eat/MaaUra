@@ -201,7 +201,7 @@ class VisionTests(unittest.TestCase):
             (self.engine.read_tp, (42, 100), '42/10', (52, 162), (132, 256)),
             (self.engine.read_rp, (2, 5), '還剩0:14:56275', (38, 74), (128, 420)),
         ):
-            good = '%d/%d' % ratio
+            good = f'{ratio[0]}/{ratio[1]}'
             for texts, expected in [([good], ratio), ([bad, good], ratio), ([bad, bad], None)]:
                 with self.subTest(texts=texts):
                     self.post.reset_mock()

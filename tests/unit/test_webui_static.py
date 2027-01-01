@@ -4,7 +4,6 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
-
 STATIC = Path(__file__).resolve().parents[2] / 'src/maaura/webui/static'
 
 

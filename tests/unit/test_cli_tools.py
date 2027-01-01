@@ -1,12 +1,12 @@
 """合成截图隔离 CLI 的命中、否决、缺图及坏图路径。"""
 
-from contextlib import redirect_stdout
 import io
 import json
+import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import unittest
 from unittest.mock import patch
 
 import numpy as np

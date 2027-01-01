@@ -72,7 +72,8 @@ def is_newer_version(current: str, latest: str) -> bool:
 def _fetch(url, timeout):
     if not url.startswith('https://'):
         raise ValueError(f'更新地址必须使用 HTTPS: {url!r}')
-    with urlopen(Request(url, headers={'User-Agent': 'MaaUra-Updater'}), timeout=timeout) as response:
+    # 上方已强制 https://（含大小写敏感前缀），此处 urlopen 只面向已校验的更新源。
+    with urlopen(Request(url, headers={'User-Agent': 'MaaUra-Updater'}), timeout=timeout) as response:  # nosec B310
         if response.status != 200:
             raise UpdateError(f'HTTP {response.status}')
         return response.read(2 ** 20).decode('utf-8')

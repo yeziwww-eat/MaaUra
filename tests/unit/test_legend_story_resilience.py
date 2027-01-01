@@ -8,8 +8,10 @@ from PIL import Image
 
 from maaura.runtime.context import TaskContext
 from maaura.tasks._base import TaskStatus as Status
-from maaura.tasks.legend_race import LegendRacePlugin, screens as legend
-from maaura.tasks.story import StoryPlugin, screens as story
+from maaura.tasks.legend_race import LegendRacePlugin
+from maaura.tasks.legend_race import screens as legend
+from maaura.tasks.story import StoryPlugin
+from maaura.tasks.story import screens as story
 from maaura.vision.common_screens import COMMON_HOME
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import MatchResult, TemplateMatcher, to_gray_f32
@@ -119,6 +121,7 @@ class ResilienceTests(unittest.TestCase):
 
     def test_legend_daily_hub_finished_and_available(self):
         from datetime import datetime
+
         from PIL import Image
 
         def load(name):

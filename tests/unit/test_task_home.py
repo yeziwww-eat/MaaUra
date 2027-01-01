@@ -13,8 +13,18 @@ from maaura.runtime.recovery import AwakeGuard as LegacyGuard
 from maaura.tasks._base import TaskPlugin, TaskStatus
 from maaura.tasks.home import HomePlugin
 from maaura.tasks.home.runner import run_home
-from maaura.tasks.home.screens import (BACK, BACK_GREEN, DAILY_CHALLENGE_HUB, ENHANCE_TAB, HOME_TAB,
-                                       HOME_TAB_UNSELECTED_ANCHOR, RACE_TAB, SCREENS, STORY_TAB, TOUR_RESULT_CONTINUE)
+from maaura.tasks.home.screens import (
+    BACK,
+    BACK_GREEN,
+    DAILY_CHALLENGE_HUB,
+    ENHANCE_TAB,
+    HOME_TAB,
+    HOME_TAB_UNSELECTED_ANCHOR,
+    RACE_TAB,
+    SCREENS,
+    STORY_TAB,
+    TOUR_RESULT_CONTINUE,
+)
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
 from maaura.vision.engine import PerfCounter
 from maaura.vision.matcher import MatchResult, TemplateMatcher
@@ -181,12 +191,12 @@ class HomeTests(unittest.TestCase):
             with self.subTest(word=word):
                 engine, waits = Mock(), []
                 engine.capture.return_value = np.full((1280, 720, 3), 150, np.uint8)
-                engine.match.side_effect = lambda *a, **kw: COMMON_HOME if engine.tap.called else None
+                engine.match.side_effect = lambda *a, engine=engine, **kw: COMMON_HOME if engine.tap.called else None
                 engine.ocr_roi.return_value = ()
                 engine.read_tp.return_value = engine.read_rp.return_value = None
                 engine.fullscreen_ocr_fallback.return_value = [OcrItem(t, .99, (300, 800, 120, 60))
                                                                for t in (word, '繼續')]
-                def recover():
+                def recover(engine=engine, waits=waits):
                     return perform_hard_recovery(engine, Mock(), runtime_root=self.root, home_timeout_s=3,
                                                  sleep_fn=waits.append, monotonic_fn=lambda: sum(waits))
 

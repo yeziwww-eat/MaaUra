@@ -4,21 +4,44 @@ from dataclasses import replace
 from threading import Event, Lock, Thread, current_thread
 from time import monotonic
 from uuid import uuid4
+
 from maaura.core.clock import game_day_key, now_local
 from maaura.core.device import DeviceConnectionError, JobTimeoutError
 from maaura.core.device_lease import DeviceLease
 from maaura.runtime.context import TaskContext
-from maaura.runtime.trace_log import TraceLogger
 from maaura.runtime.recovery import HardRecoveryResult, TaskCancelledError
 from maaura.runtime.server_probe import ProbeState, ServerStatusProbe, safe_probe_server
-from maaura.scheduler.actions import (_close_idle, _daily_recovery, _default_maintenance_probe, _dumps, _maintenance_snapshot,
-                                      action_defer_task, action_pause_scheduler, action_remove_from_queue,
-                                      action_retry_now, action_return_home, is_baseline)
+from maaura.runtime.trace_log import TraceLogger
+from maaura.scheduler.actions import (
+    _close_idle,
+    _daily_recovery,
+    _default_maintenance_probe,
+    _dumps,
+    _maintenance_snapshot,
+    action_defer_task,
+    action_pause_scheduler,
+    action_remove_from_queue,
+    action_retry_now,
+    action_return_home,
+    is_baseline,
+)
 from maaura.scheduler.models import TaskRuntimeState
-from maaura.scheduler.policy import (GLOBAL_STOPS, IMMEDIATE_RETRY_LIMIT, PAUSED, RETRYABLE, clear_maintenance,
-                                     clear_task_errors, compute_next_state, enter_or_advance_maintenance,
-                                     format_summary, idle_wake, needs_daily_reset_restart,
-                                     pick_next_due_task, pre_reset_quiet_until, refusal)
+from maaura.scheduler.policy import (
+    GLOBAL_STOPS,
+    IMMEDIATE_RETRY_LIMIT,
+    PAUSED,
+    RETRYABLE,
+    clear_maintenance,
+    clear_task_errors,
+    compute_next_state,
+    enter_or_advance_maintenance,
+    format_summary,
+    idle_wake,
+    needs_daily_reset_restart,
+    pick_next_due_task,
+    pre_reset_quiet_until,
+    refusal,
+)
 from maaura.scheduler.store import SchedulerStore
 from maaura.tasks._base import RecoveryMode, TaskResult, TaskStatus, get_recovery_mode
 from maaura.vision.navigator import Navigator

@@ -5,7 +5,10 @@ from threading import Event, Lock, Thread
 from maaura.core.device_lease import DeviceLease, DeviceLeaseError, read_lease_info
 from maaura.core.paths import desktop_icon_path, runtime_paths
 from maaura.desktop.dialogs import (
-    ensure_app_icon, ensure_netfx_runtime, evaluate_close_request, show_exit_confirm_dialog,
+    ensure_app_icon,
+    ensure_netfx_runtime,
+    evaluate_close_request,
+    show_exit_confirm_dialog,
 )
 from maaura.desktop.single_instance import SingleInstanceGuard
 from maaura.desktop.tray import TrayController

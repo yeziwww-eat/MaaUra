@@ -1,9 +1,9 @@
 """核心视觉热路径：先锁定工作量，再用宽松墙钟预算拦截数量级退化。"""
 
-from time import perf_counter
-from types import SimpleNamespace
 import tracemalloc
 import unittest
+from time import perf_counter
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -15,7 +15,6 @@ from maaura.vision.frame_buffer import FrameRingBuffer
 from maaura.vision.guards import LoadingGuard
 from maaura.vision.navigator import NavigationTimeoutError, Navigator
 from maaura.vision.redline import RedlineKind, check_spend_guard
-
 
 SHAPE = (1280, 720, 3)
 
@@ -143,7 +142,7 @@ class PerfBudgets(unittest.TestCase):
         for api in ('wait_for_screen', 'ui_loop'):
             with self.subTest(api=api):
                 engine = StaticEngine()
-                nav = Navigator(engine, sleep_fn=engine.sleep, monotonic_fn=lambda: engine.now)
+                nav = Navigator(engine, sleep_fn=engine.sleep, monotonic_fn=lambda engine=engine: engine.now)
                 # 125 ms 可用二进制精确表示，20 轮恰好超时且不触发默认 L3。
                 start = perf_counter()
                 if api == 'wait_for_screen':
