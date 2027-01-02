@@ -145,9 +145,11 @@ def _probe(ctx, frame, entering):
         _tap(ctx, *popup)
         return True
     # 周结算的第二个按钮可能在危险带内，不能只按分类器选中的安全带按钮判断。
+    forbid_labels = buttons if len(buttons) > 1 else ()
+    # VS 动画期间左下角「返回」属于报名页，不是弹窗。
     outcome = ctx.navigator.probe_unknown(
         frame, items=items, asserted_prefix='arena', allow_danger_band=False,
-        forbid_labels=buttons if len(buttons) > 1 else (),
+        forbid_labels=tuple(dict.fromkeys((*forbid_labels, '返回'))),
         redline_specs=COMMON_REDLINE_SPECS, forbid_cancel_with_confirm=True,
         forbid_words=('再次', '参赛', '參賽', '购买', '購', '消耗', '使用', '道具'),
         cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
@@ -294,11 +296,15 @@ def _card_point(ctx, frame):
 
 
 def _entrance(ctx, frame):
-    # 标题可能先于入口卡片到位，空识别只重采一帧，不重发导航。
-    for attempt in range(2):
-        if attempt:
-            _, frame, _ = _navigate(ctx, s.COMMON_HOME, s.ROUTE[s.COMMON_HOME][0])
-        if point := _card_point(ctx, frame):
+    # 标题可能先于入口卡片到位，只重采并同帧复核，不重发导航。
+    deadline = time.monotonic() + 1.5
+    if point := _card_point(ctx, frame):
+        return point
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(.25, remaining))
+        ctx.check_cancelled()
+        frame = ctx.engine.capture(tag='arena')
+        if _match(ctx, frame, (s.ARENA_RACE,)) and (point := _card_point(ctx, frame)):
             return point
     raise TimeoutError('未唯一定位隊伍競技場入口')
 

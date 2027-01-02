@@ -167,6 +167,14 @@ class ArenaTests(TestCase):
         self.assertEqual(self.taps.count((505, 905)), 1)
         self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
 
+    def test_vs_transition_never_taps_back(self):
+        items = [OcrItem('返回', .99, (35, 1059, 80, 40)),
+                 OcrItem('第1競賽 長距離', .99, (20, 320, 250, 40)),
+                 OcrItem('RP 1/5', .99, (480, 140, 110, 40))]
+        result = self.delayed(START + ROUND[:1] + ['popup'] * 3 + ROUND[1:], [items], step=2)
+        self.assertEqual((result.status, result.spent_rp), (Status.SUCCESS, 1))
+        self.assertNotIn((75, 1079), self.taps)
+
     def test_weekly_rewards(self):
         first = [OcrItem('CLASS 維持', .99, (150, 200, 220, 40)), OcrItem('獲得報酬', .99, (180, 450, 200, 40)),
                  OcrItem('繼續', .90, (310, 1160, 100, 40))]
@@ -403,10 +411,27 @@ class ArenaTests(TestCase):
         self.assertIn((505, 905), self.taps)
 
     def test_race_title_precedes_card(self):
-        result = self.play([START[0], 'title_only'] + START[1:] + ROUND[:3], dry_run=True)
+        self.ctx.settings.update(dry_run=True)
+        result = self.delayed([START[0]] + ['title_only'] * 4 + START[1:] + ROUND[:3], [], step=.25)
         self.assertEqual(result.status, Status.SKIPPED)
         self.assertEqual(self.taps[:2], [(545, 1215), (211, 852)])
         self.engine.ocr_roi.assert_not_called()
+
+    def test_shifted_card_replay(self):
+        folder = 'dumps/20270102_092836_068940_arena_stop/'
+        frame = self.sample(folder + '000117.png')
+        matcher = TemplateMatcher()
+        hit = matcher.match_screen(frame, arena.ARENA_CARD)
+        self.assertGreaterEqual(hit.score, .99)
+        self.assertEqual(hit.matched_roi, (120, 902, 166, 40))
+        self.assertIsNone(matcher.match_screen((frame * .63).astype(np.uint8), arena.ARENA_CARD))
+        result = self.play([START[0], self.sample(folder + '000116.png'), frame, START[2], *ROUND[:3]], dry_run=True)
+        self.assertEqual(result.status, Status.SKIPPED)
+        self.assertEqual(self.taps[:2], [(545, 1215), (203, 852)])
+
+    def test_lobby_is_not_card(self):
+        lobby = self.sample('dumps/20270102_133019_652088_arena_stop/000753.png')
+        self.assertIsNone(TemplateMatcher().match_screen(lobby, arena.ARENA_CARD))
 
     def sample(self, path):
         source = Path('.runtime/tmp') / path

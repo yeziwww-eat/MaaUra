@@ -35,7 +35,7 @@ def _color(name, roi):
 
 ARENA_RACE = ScreenSpec('arena.race', (_color('race_heading', (50, 165, 82, 42)),),
                         _screen('race', 'race_title', (5, 158, 200, 74)).anchors)
-ARENA_CARD = ScreenSpec('arena.card', (_color('race_arena_card', (128, 902, 166, 40)),))
+ARENA_CARD = ScreenSpec('arena.card', (_color('race_arena_card', (112, 896, 198, 52)),))
 SUMMARY_CONTINUE = ScreenSpec('arena.summary_continue', (_color('summary_continue_btn', (306, 1090, 108, 43)),))
 ARENA_DONE_LOSE = ScreenSpec('arena.done_lose', (
     _color('lose_banner', (255, 355, 195, 56)), _color('lose_retry', (123, 1186, 156, 44)),
