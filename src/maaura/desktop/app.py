@@ -1,4 +1,5 @@
 import os
+import sys
 from contextlib import ExitStack
 from threading import Event, Lock, Thread
 
@@ -9,6 +10,22 @@ from maaura.desktop.dialogs import (
 )
 from maaura.desktop.single_instance import SingleInstanceGuard
 from maaura.desktop.tray import TrayController
+
+
+def _winforms_form(window):
+    uid = getattr(window, 'uid', None)
+    backend = sys.modules.get('webview.platforms.winforms')
+    if type(uid) is str and backend is not None:
+        form = backend.BrowserView.instances.get(uid)
+        if form is not None:
+            return form
+    # 不为其他后端初始化 CLR，也不能把 Mock 动态生成的 BeginInvoke 当作原生方法。
+    forms = sys.modules.get('System.Windows.Forms')
+    if forms is not None:
+        native = getattr(window, 'native', None)
+        if issubclass(type(native), forms.Form) and callable(native.BeginInvoke):
+            return native
+    return None
 
 
 class DesktopApp:
@@ -46,8 +63,23 @@ class DesktopApp:
     def request_exit_immediately(self):
         self._allow_close = True
         try:
-            if self.window is not None:
+            if self.window is None:
+                return
+            form = _winforms_form(self.window)
+            if form is None:
                 self.window.destroy()
+                return
+            from System import Action
+
+            def _close():
+                if not form.IsDisposed:
+                    form.Close()
+                    browser = getattr(form, 'browser', None)
+                    semaphore = getattr(browser, 'js_result_semaphore', None)
+                    if semaphore is not None:
+                        semaphore.release()
+
+            form.BeginInvoke(Action(_close))
         finally:
             self.shutdown()
 
@@ -60,14 +92,39 @@ class DesktopApp:
     def show_window(self):
         if self.window is None or self._closed:
             return
-        self.window.restore()
-        self.window.show()
-        previous = self.window.on_top
-        self.window.on_top = True
-        self.window.on_top = previous
+        form = _winforms_form(self.window)
+        if form is None:
+            self.window.restore()
+            self.window.show()
+            return
+        from System import Action
+        from System.Windows.Forms import FormWindowState
+
+        # pythonnet 属性写入持有 GIL，跨线程设置 TopMost 会与 UI 的 Python 回调互锁。
+        def _present():
+            if form.IsDisposed:
+                return
+            if form.WindowState == FormWindowState.Minimized:
+                form.WindowState = FormWindowState.Normal
+            form.Show()
+            previous = form.TopMost
+            form.TopMost = True
+            form.TopMost = previous
+            form.Activate()
+
+        form.BeginInvoke(Action(_present))
 
     def hide_window(self):
-        self.window.hide()
+        if self.window is None or self._closed:
+            return
+        form = _winforms_form(self.window)
+        if form is None:
+            self.window.hide()
+        elif form.InvokeRequired:
+            from System import Action
+            form.BeginInvoke(Action(form.Hide))
+        else:
+            form.Hide()
 
     def _start_backend(self):
         if self.api is None:

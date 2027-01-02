@@ -2,10 +2,14 @@ import ctypes
 import json
 import os
 import socket
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
+from time import monotonic
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from PIL import Image
@@ -19,6 +23,86 @@ from maaura.desktop.dialogs import EXIT_CONFIRM_TEXT, ensure_app_icon, evaluate_
 from maaura.desktop.single_instance import SingleInstanceGuard
 from maaura.desktop.tray import TrayController
 from maaura.webui import WebApi
+
+
+def _run_sta(window, ready, tick, shown):
+    from System.Windows.Forms import Application, Form, Timer
+
+    form = window.native = Form()
+    form.Opacity = 0
+    form.ShowInTaskbar = False
+    form.Show()
+    form.Hide()
+
+    def visible(sender, event):
+        if sender.Visible:
+            shown.append(monotonic())
+
+    form.VisibleChanged += visible
+    form.FormClosed += lambda *_: Application.ExitThread()
+    timer = Timer()
+    timer.Interval = 20
+    timer.Tick += lambda *_: tick.set()
+    timer.Start()
+    ready.set()
+    try:
+        Application.Run()
+    finally:
+        timer.Dispose()
+        form.Dispose()
+
+
+def exercise_winforms():
+    from maaura.desktop.dialogs import ensure_netfx_runtime
+    ensure_netfx_runtime()
+    import clr
+    clr.AddReference('System.Windows.Forms')
+    from System.Threading import ApartmentState, Thread as StaThread, ThreadStart
+
+    check = unittest.TestCase()
+    window = SimpleNamespace(uid='test')
+    ready, stop = Event(), Event()
+    tick, shown, beats = Event(), [], []
+    sta = StaThread(ThreadStart(lambda: _run_sta(window, ready, tick, shown)))
+    sta.SetApartmentState(ApartmentState.STA)
+    sta.IsBackground = True
+    sta.Start()
+    check.assertTrue(ready.wait(timeout=5))
+    app = DesktopApp(window=window, guard=Mock())
+
+    def heartbeat():
+        while not stop.wait(timeout=0.005):
+            beats.append(monotonic())
+
+    def wake():
+        for _ in range(50):
+            app.hide_window()
+            app.show_window()
+            # WM_TIMER 比投递消息优先级低，逐次交错才能保证两种回调都参与压测。
+            tick.clear()
+            if not tick.wait(timeout=1):
+                return
+
+    pulse = Thread(target=heartbeat, daemon=True)
+    worker = Thread(target=wake, daemon=True)
+    start = monotonic()
+    pulse.start()
+    worker.start()
+    worker.join(timeout=5)
+    check.assertFalse(worker.is_alive())
+    app.request_exit_immediately()
+    check.assertTrue(sta.Join(3000))
+    stop.set()
+    pulse.join(timeout=1)
+    check.assertFalse(pulse.is_alive())
+    check.assertEqual(len(shown), 50)
+    check.assertLess(shown[-1] - start, 5)
+    check.assertTrue(tick.is_set())
+    samples = [start, *beats, monotonic()]
+    check.assertGreater(len(beats), 1)
+    gap = max(b - a for a, b in zip(samples, samples[1:]))
+    check.assertLess(gap, 0.5)
+    print(f'STA shows={len(shown)} elapsed={shown[-1]-start:.3f}s beats={len(beats)} max_gap={gap:.3f}s')
 
 
 class DesktopContract(unittest.TestCase):
@@ -106,6 +190,31 @@ class DesktopContract(unittest.TestCase):
         self.assertTrue(self.app.handle_window_closing())
         self.ask.assert_not_called()
         self.server.stop.assert_called_once_with()
+
+    def test_show_window_never_mutates_on_top_cross_thread(self):
+        class Window:
+            restore = Mock()
+            show = Mock()
+
+            @property
+            def on_top(self):
+                raise AssertionError('禁止跨线程访问 on_top')
+
+        self.app.window = Window()
+        self.app.show_window()
+        self.app.window.restore.assert_called_once_with()
+        self.app.window.show.assert_called_once_with()
+
+    @unittest.skipUnless(os.name == 'nt', '仅 Windows 支持 WinForms')
+    def test_winforms_begin_invoke_no_gil_deadlock(self):
+        # GIL 互锁会令同进程的超时断言也无法执行。
+        result = subprocess.run(
+            [sys.executable, '-X', 'utf8', '-c',
+             'from tests.contract.test_desktop_shell import exercise_winforms; exercise_winforms()'],
+            timeout=20, capture_output=True, encoding='utf-8', creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if '-v' in sys.argv:
+            print(result.stdout.strip(), file=sys.stderr)
 
     def test_menu_and_clicks(self):
         tray = TrayController(desktop_icon_path(self.root),
