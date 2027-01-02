@@ -8,7 +8,7 @@ from maaura.core.text_norm import normalize_for_match, normalize_text, parse_rem
 from maaura.tasks._base import TaskStatus as Status
 from maaura.tasks.nationwide_tour import NationwideTourPlugin, screens as s
 from maaura.vision.common_screens import COMMON_HOME, COMMON_REDLINE_SPECS
-from maaura.vision.matcher import TemplateMatcher, match_color_points
+from maaura.vision.matcher import TemplateMatcher, frame_diff_score, match_color_points
 from maaura.vision.redline import RedlineViolationError, check_spend_guard
 
 
@@ -250,6 +250,8 @@ class Tour:
     def rewards(self, *, resume=False):
         probe = Probe(REWARD_ANIMATION_PROBE_S)
         previous = None
+        previous_frame = None
+        continue_taps = 0
         while time.monotonic() < probe.deadline:
             if not resume:
                 self.page = self.capture(timeout=probe.deadline-time.monotonic()) or self.read(s.HEADER)
@@ -257,10 +259,17 @@ class Tour:
             action = self.reward_action()
             if self.page == s.CONFIRM:
                 raise Stop('结算误入巡演确认页')
-            if action and action != previous:
+            # 活动 Pt 页沿用道具页的「繼續」，只比较卡片区，避开顶部彩带。
+            is_continue = action == ('繼續', s.CLOSE)
+            if action and (action != previous or (
+                    is_continue and previous_frame is not None and continue_taps < 4
+                    and previous_frame.shape == self.frame.shape == (1280, 720, 3)
+                    and frame_diff_score(previous_frame, self.frame, roi=(40, 440, 640, 640)) >= .04)):
                 self.page, roi = action
                 self.tap(roi)
                 previous = action
+                previous_frame = self.frame
+                continue_taps = continue_taps + 1 if is_continue else 0
                 probe.reset(advanced=True)
                 continue
             if not action and previous and self.page == s.HUB:

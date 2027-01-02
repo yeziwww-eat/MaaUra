@@ -150,7 +150,7 @@ class TourTests(TestCase):
         self.assertTrue(all(len(c.args) == 2 and not c.kwargs for c in calls))
         self.assertEqual([c.args for c in engine.tap.call_args_list], [(192, 1170)])
 
-    def test_result_continue_without_ocr(self):
+    def continue_frames(self):
         matcher = TemplateMatcher()
         synthetic = {}
         rng = np.random.default_rng(265)
@@ -161,12 +161,22 @@ class TourTests(TestCase):
                         w, h = anchor.roi[2:]
                         synthetic[key] = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
                         matcher.register_template_array(key, synthetic[key])
-        path = Path('.runtime/tmp/dumps/20270101_234146_799702_tour_stop/000265.png')
-        if path.is_file() and not any(a.template in synthetic for a in s.TOUR_RESULT_CONTINUE.anchors):
-            with Image.open(path) as image:
-                frame = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
-        else:
-            frame = self.frame_for(matcher, s.TOUR_RESULT_CONTINUE, synthetic=synthetic)
+        dumps = Path('.runtime/tmp/dumps')
+        paths = (dumps / '20270101_234146_799702_tour_stop/000265.png',
+                 dumps / '20270102_165341_950908_tour_stop/000133.png')
+        frames = []
+        for index, path in enumerate(paths):
+            if path.is_file() and not any(a.template in synthetic for a in s.TOUR_RESULT_CONTINUE.anchors):
+                with Image.open(path) as image:
+                    frame = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+            else:
+                frame = self.frame_for(matcher, s.TOUR_RESULT_CONTINUE, synthetic=synthetic)
+                frame[500:900, 80:640] = 50 + index * 150
+            frames.append(frame)
+        return matcher, synthetic, *frames
+
+    def test_result_continue_without_ocr(self):
+        matcher, synthetic, frame, _ = self.continue_frames()
         hit = matcher.match_screen(frame, s.TOUR_RESULT_CONTINUE)
         self.assertGreaterEqual(hit.score, .96)
         self.assertIsNone(matcher.match_screen((frame * .63).astype(np.uint8), s.TOUR_RESULT_CONTINUE))
@@ -192,6 +202,24 @@ class TourTests(TestCase):
         self.assertEqual(engine.ocr_roi.call_count, 3)
         engine.fullscreen_ocr_fallback.assert_not_called()
         engine.tap.assert_called_once_with(360, 1170, asserted_screen='nationwide_tour.繼續', allow_danger_band=True)
+
+    def test_continue_event_points_without_ocr(self):
+        self.matcher, synthetic, items, points = self.continue_frames()
+        hub = self.frame_for(self.matcher, s.TOUR_HUB, synthetic=synthetic)
+        result, taps = self.replay_slots((items, {}), (points, {}), (hub, BUSY))
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(taps, [(1, 360, 1170), (2, 360, 1170)])
+
+    @patch('maaura.tasks.nationwide_tour.runner.time')
+    def test_continue_same_page_and_four_page_limit(self, timer):
+        self.matcher, _, items, points = self.continue_frames()
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * 30
+        for pages in ((points, points), (items, points, items, points, items)):
+            with self.subTest(pages=len(pages)):
+                timer.sleep.reset_mock()
+                result, taps = self.replay_slots(*[(page, {}) for page in pages])
+                self.assertEqual((result.status, result.reason), (S.RECOVERABLE, '巡演结算动画或按钮等待超时，不重放输入'))
+                self.assertEqual(taps, [(i, 360, 1170) for i in range(1, len(pages))])
 
     def test_connection_popup_stops_before_tap(self):
         for hit in (None, COMMON_HOME):
@@ -290,6 +318,7 @@ class TourTests(TestCase):
         cfg = plugin.default_settings() | {'enabled': True, 'dry_run': False}
         result = plugin.run(TaskContext(plugin.id, cfg, engine, Navigator(engine), None, allow_unverified=True))
         self.assertEqual(engine.capture.call_count, len(frames))
+        engine.fullscreen_ocr_fallback.assert_not_called()
         return result, taps
 
     @patch('maaura.tasks.nationwide_tour.runner.time')
