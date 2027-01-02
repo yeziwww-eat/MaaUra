@@ -84,6 +84,13 @@ COMMON_MAIN_STORY_UNLOCK = ScreenSpec('common.main_story_unlock', anchors=(
     ScreenAnchor('common/main_story_unlock_close.png', (321, 817, 78, 34),
                  threshold=.90, offset=(6, 6), color_tolerance=28.0),
 ))
+# 特卖右侧为前往商店，必须同帧确认左侧取消钮。
+COMMON_LIMITED_SALE_OPEN = ScreenSpec('common.limited_sale_open', anchors=(
+    ScreenAnchor('common/limited_sale_title.png', (264, 396, 192, 36),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+    ScreenAnchor('common/limited_sale_cancel.png', (158, 813, 84, 38),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+))
 # 多锚返回最弱匹配，可能是标题；危险带关闭钮必须明确指定中心。
 COMMON_SAFE_POPUPS: tuple[tuple[ScreenSpec, tuple[int, int] | None], ...] = (
     (COMMON_STORY_UNLOCK_TALL, (360, 1182)),
@@ -92,6 +99,7 @@ COMMON_SAFE_POPUPS: tuple[tuple[ScreenSpec, tuple[int, int] | None], ...] = (
     (COMMON_EVENT_REWARD_BOX, (360, 1178)),
     (COMMON_EVENT_PT_RESULT, (360, 1178)),
     (COMMON_MAIN_STORY_UNLOCK, (360, 834)),
+    (COMMON_LIMITED_SALE_OPEN, (200, 832)),
 )
 
 

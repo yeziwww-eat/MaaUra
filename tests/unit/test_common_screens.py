@@ -8,7 +8,7 @@ from PIL import Image
 from maaura.vision.common_screens import (
     COMMON_GACHA, COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_CONFIRM, COMMON_REFILL_PANEL,
     COMMON_CLAIM_DONE_TALL, COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK, COMMON_STORY_UNLOCK_TALL,
-    COMMON_EVENT_REWARD_BOX, COMMON_EVENT_PT_RESULT, COMMON_MAIN_STORY_UNLOCK,
+    COMMON_EVENT_REWARD_BOX, COMMON_EVENT_PT_RESULT, COMMON_MAIN_STORY_UNLOCK, COMMON_LIMITED_SALE_OPEN,
 )
 from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.redline import RedlineKind, check_redline_screen
@@ -19,6 +19,7 @@ PATROL = (
     (COMMON_EVENT_REWARD_BOX, (360, 1178)),
     (COMMON_EVENT_PT_RESULT, (360, 1178)),
     (COMMON_MAIN_STORY_UNLOCK, (360, 834)),
+    (COMMON_LIMITED_SALE_OPEN, (200, 832)),
 )
 
 
@@ -81,13 +82,16 @@ class CommonScreensTest(unittest.TestCase):
         matcher = popup_matcher()
         specs = [s for s, _ in PATROL]
         self.assertEqual([s.screen_id for s in specs], [
-            'common.event_reward_box', 'common.event_pt_result', 'common.main_story_unlock'])
+            'common.event_reward_box', 'common.event_pt_result', 'common.main_story_unlock',
+            'common.limited_sale_open'])
         samples = [('1798843644429', 0), ('1798843638941', 1), ('1798843647896', 1),
-                   ('1798839219355', 2), ('1798843641995', None)]
+                   ('1798839219355', 2), ('1798843641995', None), ('1798875151288', 3),
+                   ('1798838873300', 3), ('1798843651249', None), ('1798846010333', None)]
         hits = TMP / 'fallback_hits'
         paths = [(path, index) for prefix, index in samples for folder in (hits / 'processed', hits)
                  for path in folder.glob(prefix + '*.png')]
         paths.extend([(TMP / 'dumps/20270102_074257_349367_needs_review/000779.png', 0),
+                      (TMP / 'dumps/20270101_012929_415697_home_blocked_redline/000122.png', None),
                       (TMP / 'dumps/20270102_061759_729728_blocked_redline/001381.png', None)])
 
         def matches(frame):
@@ -100,10 +104,17 @@ class CommonScreensTest(unittest.TestCase):
             x, y, w, h = spec.anchors[-1].roi
             frame[y:y+h, x:x+w] = 160
             self.assertEqual(matches(frame), [])
+        for spec, _ in COMMON_SAFE_POPUPS:
+            if spec != COMMON_LIMITED_SALE_OPEN:
+                self.assertIsNone(matcher.match_screen(story_frame(spec), COMMON_LIMITED_SALE_OPEN))
         for path, index in paths:
             if path.is_file():
                 with self.subTest(sample=path.name), Image.open(path) as image:
                     frame = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+                    if index is not None and specs[index] == COMMON_LIMITED_SALE_OPEN:
+                        self.assertGreaterEqual(matcher.match_screen(frame, COMMON_LIMITED_SALE_OPEN).score, .96)
+                        self.assertEqual([s for s, _ in COMMON_SAFE_POPUPS if matcher.match_screen(frame, s)],
+                                         [COMMON_LIMITED_SALE_OPEN])
                     self.assertEqual(matches(frame), [] if index is None else [index])
                     self.assertEqual(matches((frame * .63).astype(np.uint8)), [])
 
