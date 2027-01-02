@@ -313,6 +313,9 @@ class Tour:
                 empty.append(blank)
             elif not complete and not vacant and seconds:
                 timers.append(seconds)
+            elif self.spec == s.TOUR_HUB and not complete and not vacant and seconds == 0:
+                # 漫画淡出时倒计时可能先于完成徽章可读，仍须检查后槽矛盾。
+                continue
             elif complete or vacant or seconds is not None:
                 raise Stop('槽位或倒计时无法核实')
         # 只对缺失信号重采；即使前槽未淡入，后槽矛盾也必须当帧停手。

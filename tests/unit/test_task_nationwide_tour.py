@@ -274,6 +274,74 @@ class TourTests(TestCase):
         self.assertEqual((result.status, result.reason, timer.monotonic()), (S.RECOVERABLE, '槽位或倒计时无法核实', 5))
         self.assertFalse(self.taps)
 
+    def replay_slots(self, *frames):
+        plugin = Plugin()
+        engine = Mock(perf=PerfCounter(), matcher=self.matcher)
+        engine.match.side_effect = self.matcher.match_candidates
+        engine.capture.side_effect = [frame for frame, _ in frames]
+        taps = []
+        engine.tap.side_effect = lambda x, y, **kw: taps.append((engine.capture.call_count, x, y))
+
+        def read(frame, roi, only_rec):
+            clocks = frames[engine.capture.call_count - 1][1]
+            return (OcrItem(clocks[roi], .99, roi),)
+
+        engine.ocr_roi.side_effect = read
+        cfg = plugin.default_settings() | {'enabled': True, 'dry_run': False}
+        result = plugin.run(TaskContext(plugin.id, cfg, engine, Navigator(engine), None, allow_unverified=True))
+        self.assertEqual(engine.capture.call_count, len(frames))
+        return result, taps
+
+    @patch('maaura.tasks.nationwide_tour.runner.time')
+    def test_comic_fade_then_claim(self, timer):
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .2
+        self.matcher = TemplateMatcher()
+        hub = self.frame_for(self.matcher, s.TOUR_HUB)
+        due = hub | self.frame_for(self.matcher, s.DONE[0])
+        path = Path(__file__).resolve().parents[2] / '.runtime/tmp/dumps/20270102_153256_735214_tour_stop/001133.png'
+        if path.is_file():
+            with Image.open(path) as image:
+                fade = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+        else:
+            fade = hub.copy()
+            for spec in s.DONE:
+                x, y, w, h = spec.anchors[0].roi
+                badge = self.frame_for(self.matcher, spec)[y:y+h, x:x+w]
+                fade[y:y+h, x:x+w] = badge // 2 + 127
+        self.assertIsNotNone(self.matcher.match_screen(fade, s.TOUR_HUB))
+        for spec in (*s.DONE, *s.EMPTY):
+            self.assertIsNone(self.matcher.match_screen(fade, spec))
+        zeros = {roi: '還有 0:00:00' for _, _, roi in s.SLOTS}
+        reward = self.frame_for(self.matcher, s.TOUR_RESULT)
+        result, taps = self.replay_slots((fade, zeros), (due, DUE), (reward, {}), (hub, BUSY))
+        timer.sleep.assert_called_once_with(.2)
+        self.assertEqual(result.status, S.WAITING)
+        self.assertEqual(taps, [(2, 132, 609), (3, 192, 1170)])
+
+    @patch('maaura.tasks.nationwide_tour.runner.time')
+    def test_missing_badge_timeout(self, timer):
+        self.matcher = TemplateMatcher()
+        hub = self.frame_for(self.matcher, s.TOUR_HUB)
+        claim = [(hub | self.frame_for(self.matcher, s.DONE[0]), DUE), (self.frame_for(self.matcher, s.TOUR_RESULT), {})]
+        timer.monotonic.side_effect = lambda: timer.sleep.call_count * .2
+        for prefix, status, expected in [([], S.RECOVERABLE, []), (claim, S.NEEDS_REVIEW, [(1, 132, 609), (2, 192, 1170)])]:
+            timer.sleep.reset_mock()
+            result, taps = self.replay_slots(*prefix, *([(hub, DUE)] * 25))
+            self.assertEqual((result.status, result.reason, timer.monotonic()), (status, '槽位或倒计时无法核实', 5))
+            self.assertEqual(taps, expected)
+
+    @patch('maaura.tasks.nationwide_tour.runner.time')
+    def test_later_slot_conflict_during_fade(self, timer):
+        timer.monotonic.return_value = 0
+        self.matcher = TemplateMatcher()
+        hub = self.frame_for(self.matcher, s.TOUR_HUB)
+        for spec, seconds in [(s.DONE[1], '0:01:00'), (s.EMPTY[1], '0:00:00')]:
+            frame = hub | self.frame_for(self.matcher, spec)
+            result, taps = self.replay_slots((frame, DUE | {s.SLOTS[1][2]: seconds}))
+            self.assertEqual((result.status, result.reason), (S.NEEDS_REVIEW, '槽位或倒计时无法核实'))
+            self.assertFalse(taps)
+            timer.sleep.assert_not_called()
+
     def test_popup_dismiss_navigation_and_reward(self):
         fallback = self.probe_clock('活動公告')
         popup = [{}]*4
