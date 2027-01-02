@@ -65,6 +65,12 @@ COMMON_CLAIM_DONE_TALL = ScreenSpec('common.claim_done_tall', anchors=(
     ScreenAnchor('common/claim_done_close_tall.png', (321, 1165, 78, 34),
                  threshold=.90, offset=(6, 6), color_tolerance=28.0),
 ))
+COMMON_CLAIM_DONE = ScreenSpec('common.claim_done', anchors=(
+    ScreenAnchor('common/claim_done_title.png', (294, 396, 132, 36),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+    ScreenAnchor('common/claim_done_close.png', (321, 817, 78, 34),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+))
 COMMON_EVENT_REWARD_BOX = ScreenSpec('common.event_reward_box', anchors=(
     ScreenAnchor('common/event_reward_box_title.png', (236, 65, 250, 62),
                  threshold=.90, offset=(6, 6), color_tolerance=28.0),
@@ -100,6 +106,7 @@ COMMON_SAFE_POPUPS: tuple[tuple[ScreenSpec, tuple[int, int] | None], ...] = (
     (COMMON_EVENT_PT_RESULT, (360, 1178)),
     (COMMON_MAIN_STORY_UNLOCK, (360, 834)),
     (COMMON_LIMITED_SALE_OPEN, (200, 832)),
+    (COMMON_CLAIM_DONE, (360, 834)),
 )
 
 

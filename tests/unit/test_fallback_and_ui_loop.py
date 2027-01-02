@@ -392,6 +392,7 @@ class FallbackTests(unittest.TestCase):
                         probe = self.nav.probe_unknown(frame, asserted_prefix='test', runtime_root=self.root)
                         self.assertEqual((probe.action, probe.matched_label), ('dismissed', spec.screen_id))
                     self.assertEqual(self.nav.diagnoser.order()[0], spec.screen_id)
+                    self.assertEqual(self.nav.diagnoser.order().count(spec.screen_id), 1)
                     self.engine.tap.assert_called_once_with(*point, asserted_screen=spec.screen_id,
                                                             allow_danger_band=1090 <= point[1] <= 1265)
                     self.engine.ocr_roi.assert_not_called()

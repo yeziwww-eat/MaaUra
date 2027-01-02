@@ -7,7 +7,7 @@ from PIL import Image
 
 from maaura.vision.common_screens import (
     COMMON_GACHA, COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_CONFIRM, COMMON_REFILL_PANEL,
-    COMMON_CLAIM_DONE_TALL, COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK, COMMON_STORY_UNLOCK_TALL,
+    COMMON_CLAIM_DONE, COMMON_CLAIM_DONE_TALL, COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK, COMMON_STORY_UNLOCK_TALL,
     COMMON_EVENT_REWARD_BOX, COMMON_EVENT_PT_RESULT, COMMON_MAIN_STORY_UNLOCK, COMMON_LIMITED_SALE_OPEN,
 )
 from maaura.vision.matcher import TemplateMatcher
@@ -20,6 +20,7 @@ PATROL = (
     (COMMON_EVENT_PT_RESULT, (360, 1178)),
     (COMMON_MAIN_STORY_UNLOCK, (360, 834)),
     (COMMON_LIMITED_SALE_OPEN, (200, 832)),
+    (COMMON_CLAIM_DONE, (360, 834)),
 )
 
 
@@ -44,13 +45,21 @@ def popup_matcher():
 
 def story_frame(spec=COMMON_STORY_UNLOCK_TALL, *, replay=True):
     dumps = TMP / 'dumps'
-    path = (dumps / '20270102_011846_861803_tour_stop/000206.png' if spec == COMMON_CLAIM_DONE_TALL
-            else dumps / '20270101_032058_149974_arena_stop/000565.png')
+    hits = TMP / 'fallback_hits'
+    short = '1798880125612065400_safe_popup.png'
+    paths = {
+        COMMON_CLAIM_DONE_TALL.screen_id: (dumps / '20270102_011846_861803_tour_stop/000206.png',),
+        COMMON_STORY_UNLOCK_TALL.screen_id: (dumps / '20270101_032058_149974_arena_stop/000565.png',),
+        COMMON_STORY_UNLOCK.screen_id: (TMP / 'live_b2_verify/notice.png',),
+        COMMON_CLAIM_DONE.screen_id: (hits / 'processed' / short, hits / short),
+    }
     root = TemplateMatcher().templates_root
-    if (replay and spec in (COMMON_STORY_UNLOCK_TALL, COMMON_CLAIM_DONE_TALL) and path.is_file()
+    if (replay and spec.screen_id in paths
             and all((root / a.template).is_file() for a in spec.anchors)):
-        with Image.open(path) as image:
-            return np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+        for path in paths[spec.screen_id]:
+            if path.is_file():
+                with Image.open(path) as image:
+                    return np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
     frame = np.full((1280, 720, 3), 160, np.uint8)
     for anchor in spec.anchors:
         x, y, w, h = anchor.roi
@@ -83,9 +92,9 @@ class CommonScreensTest(unittest.TestCase):
         specs = [s for s, _ in PATROL]
         self.assertEqual([s.screen_id for s in specs], [
             'common.event_reward_box', 'common.event_pt_result', 'common.main_story_unlock',
-            'common.limited_sale_open'])
+            'common.limited_sale_open', 'common.claim_done'])
         samples = [('1798843644429', 0), ('1798843638941', 1), ('1798843647896', 1),
-                   ('1798839219355', 2), ('1798843641995', None), ('1798875151288', 3),
+                   ('1798839219355', 2), ('1798843641995', None), ('179884365', None), ('1798875151288', 3),
                    ('1798838873300', 3), ('1798843651249', None), ('1798846010333', None)]
         hits = TMP / 'fallback_hits'
         paths = [(path, index) for prefix, index in samples for folder in (hits / 'processed', hits)
@@ -105,8 +114,10 @@ class CommonScreensTest(unittest.TestCase):
             frame[y:y+h, x:x+w] = 160
             self.assertEqual(matches(frame), [])
         for spec, _ in COMMON_SAFE_POPUPS:
+            frame = story_frame(spec)
+            self.assertEqual([s for s, _ in COMMON_SAFE_POPUPS if matcher.match_screen(frame, s)], [spec])
             if spec != COMMON_LIMITED_SALE_OPEN:
-                self.assertIsNone(matcher.match_screen(story_frame(spec), COMMON_LIMITED_SALE_OPEN))
+                self.assertIsNone(matcher.match_screen(frame, COMMON_LIMITED_SALE_OPEN))
         for path, index in paths:
             if path.is_file():
                 with self.subTest(sample=path.name), Image.open(path) as image:
