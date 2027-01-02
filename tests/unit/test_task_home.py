@@ -109,7 +109,6 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(result.perf.fullscreen_ocr_calls, 1)
         self.engine.press_key.assert_not_called()
         return result.status
-
     def test_refresh_reenters_after_missed_home(self):
         result = self.simulate([HOME, 'unknown', HOME], tp=[None, (42, 100)], assets=(80, 1234))
         self.assertEqual(result.status, TaskStatus.SUCCESS)
@@ -119,13 +118,11 @@ class HomeTests(unittest.TestCase):
         self.ledger.observe_tp.assert_called_once_with(42, maximum=100, now=ANY)
         self.ledger.observe_rp.assert_called_once_with(3, maximum=5, now=ANY)
         self.ledger.observe_assets.assert_called_once_with(gold=80, gems=1234)
-
     def test_balance_without_spend_or_confirmation(self):
         self.assertEqual(self.popup('寶石 1234'), TaskStatus.SUCCESS)
         self.engine.tap.assert_not_called()
         self.assertEqual(self.popup('寶石 1234', '取消', '確定'), TaskStatus.BLOCKED_REDLINE)
         self.engine.tap.assert_not_called()
-
     def test_fallback_samples(self):
         for label, normalized in [('關閉', '关闭'), ('繼續', '继续')]:
             self.assertEqual(self.popup('春季新活動', label), TaskStatus.SUCCESS)
@@ -137,7 +134,6 @@ class HomeTests(unittest.TestCase):
         for path in samples:
             self.assertTrue(path.read_bytes().startswith(b'\x89PNG'))
             self.assertTrue(any(str(path) in line for line in self.logs))
-
     def test_fallback_redlines(self):
         for word in ('寶石', '消耗寶石', '抽轉蛋', '恢復藥水'):
             with self.subTest(word=word):
@@ -147,7 +143,6 @@ class HomeTests(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertEqual(self.popup(word, '關閉'), TaskStatus.SUCCESS)
                 self.engine.tap.assert_not_called()
-
     def test_continue_career_only_cancels(self):
         frame = np.full((1280, 720, 3), 150, np.uint8)
         frame[895:945, 80:325] = 245
@@ -160,7 +155,6 @@ class HomeTests(unittest.TestCase):
         for extra in ('使用道具', '寶石', items[-1]):
             self.simulate([frame] * 11 + [HOME], [*items, extra])
             self.engine.tap.assert_not_called()
-
     def test_fallback_cancel_or_hold(self):
         cancel = OcrItem('取消', .99, (120, 800, 120, 60))
         self.assertEqual(self.popup(cancel, '確定'), TaskStatus.SUCCESS)
@@ -168,12 +162,10 @@ class HomeTests(unittest.TestCase):
         self.assertTrue(any('「取消」' in line for line in self.logs))
         self.assertEqual(self.popup('神秘頁面'), TaskStatus.SUCCESS)
         self.engine.tap.assert_not_called()
-
     def test_fallback_service(self):
         for text, status in [('伺服器維護中', TaskStatus.MAINTENANCE), ('版本更新前往商店', TaskStatus.APP_UPDATE_REQUIRED)]:
             self.assertEqual(self.popup(text, '確定'), status)
             self.engine.tap.assert_not_called()
-
     def test_hard_recovery_fallback(self):
         unsafe = ('購買', '刪除', '放棄', '轉籍', '消耗')
         redlines = ('使用寶石', '抽轉蛋', '恢復藥水')
@@ -213,7 +205,6 @@ class HomeTests(unittest.TestCase):
         frames = [np.zeros((720, 1280, 3), np.uint8)] * 3 + [HOME]
         self.assertEqual(self.simulate(frames, auto_restart_on_stuck=True).status, TaskStatus.SUCCESS)
         restart.assert_called_once_with(self.engine, sleep_fn=ANY)
-
     def test_date_changed(self):
         for frame in ('date', 'unknown'):
             result = self.simulate([frame] * 11 + [HOME], ['日期已變更', '將返回標題畫面', 'OK'])
@@ -224,7 +215,6 @@ class HomeTests(unittest.TestCase):
             self.engine.press_key.assert_not_called()
             self.engine.stop_app.assert_not_called()
             self.engine.start_app.assert_not_called()
-
     def test_date_guard(self):
         for frame in ('date', 'unknown'):
             result = self.simulate([frame] * 11, ['日期已變更', '將返回標題畫面', '消耗寶石', 'OK'])
@@ -234,7 +224,6 @@ class HomeTests(unittest.TestCase):
                         [OcrItem('OK', .99, (300, 1040, 120, 60))]):
             self.simulate(['unknown'] * 11 + [HOME], ['日期已變更', *buttons])
             self.engine.tap.assert_not_called()
-
     def test_download_wait(self):
         frames = ['download_dialog'] * 11 + ['progress'] * 55 + [HOME]
         result = self.simulate(frames, {'download_dialog': ['資料下載12MB確定'], 'progress': ['下載中']},
@@ -243,13 +232,11 @@ class HomeTests(unittest.TestCase):
         self.engine.tap.assert_called_once_with(450, 830, asserted_screen='common.data_download', allow_danger_band=False)
         self.engine.stop_app.assert_not_called()
         self.engine.start_app.assert_not_called()
-
     def test_update_no_tap(self):
         result = self.simulate(['update_dialog'] * 15)
         self.assertEqual(result.status, TaskStatus.APP_UPDATE_REQUIRED)
         self.assertIn('请手动安装新版本', result.reason)
         self.engine.tap.assert_not_called()
-
     def test_update_once(self):
         from maaura.runtime import ApkUpdateResult
 
@@ -266,7 +253,6 @@ class HomeTests(unittest.TestCase):
                                                             allow_danger_band=False)
                 else:
                     self.engine.tap.assert_not_called()
-
     def test_home_assets(self):
         self.simulate([HOME], assets=(12345, 0))
         self.engine.read_gold_gems.assert_called_once_with(HOME)
@@ -274,7 +260,6 @@ class HomeTests(unittest.TestCase):
         for invalid in (Mock(), (1,), (1, True), ('20', 2)):
             self.simulate([HOME], assets=invalid)
             self.ledger.observe_assets.assert_not_called()
-
     def test_home(self):
         result = self.simulate([HOME])
         self.assertEqual(result.status, TaskStatus.SUCCESS)
@@ -285,7 +270,6 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(self.engine.capture.call_count, 4)
         self.ledger.observe_tp.assert_not_called()
         self.ledger.observe_rp.assert_called_once()
-
     def test_home_banner_retry(self):
         for blocked in (0, 1, 2):
             result = self.simulate([HOME] * (blocked + 1), tp=[None] * blocked + [(26, 100)], assets=(12345, 50))
@@ -294,12 +278,10 @@ class HomeTests(unittest.TestCase):
             self.ledger.observe_tp.assert_called_once_with(26, maximum=100, now=ANY)
             self.ledger.observe_rp.assert_called_once_with(3, maximum=5, now=ANY)
             self.ledger.observe_assets.assert_called_once_with(gold=12345, gems=50)
-
     def test_back_contains_live_mission_button(self):
         x, y, w, h = BACK.anchors[0].roi
         self.assertTrue(x <= 12 and x + w >= 152)
         self.assertTrue(y <= 1040 and y + h >= 1106)
-
     def test_buttons(self):
         ids = ['home.close_white', 'home.back', 'home.login_skip']
         result = self.simulate(ids + [HOME], sync_resources=False)
@@ -308,7 +290,6 @@ class HomeTests(unittest.TestCase):
         self.engine.read_tp.assert_not_called()
         self.assertEqual(self.engine.tap.call_args_list, [
             call(341, 1142, asserted_screen=s, allow_danger_band=True) for s in ids])
-
     def test_stop(self):
         self.assertEqual(self.simulate(['common.refill_confirm', HOME]).status, TaskStatus.SUCCESS)
         self.engine.tap.assert_not_called()
@@ -321,13 +302,11 @@ class HomeTests(unittest.TestCase):
             self.engine.tap.assert_not_called()
             self.engine.press_key.assert_not_called()
             self.engine.dump_failure_frames.assert_called_once()
-
     def test_gacha(self):
         for tail, status in [([HOME], TaskStatus.SUCCESS), (['common.gacha'] * 2, TaskStatus.BLOCKED_REDLINE)]:
             self.assertEqual(self.simulate(['common.gacha'] + tail, max_steps=3).status, status)
             self.engine.press_key.assert_called_once_with(4)
             self.engine.tap.assert_not_called()
-
     def test_l3(self):
         result = self.simulate([None] * 13 + [HOME], ('獲得 寶石×50', '關閉'))
         self.assertEqual(result.status, TaskStatus.SUCCESS)
@@ -336,7 +315,6 @@ class HomeTests(unittest.TestCase):
         self.simulate([None] * 11 + [HOME], ('確定', '確認'))
         self.engine.tap.assert_not_called()
         self.engine.press_key.assert_called_once_with(4)
-
     def test_login_reward(self):
         summary = OcrItem('已獲得以上內容', .9361, (271, 894, 175, 28))
         get = OcrItem('GET!', .97, (325, 1009, 70, 30))
@@ -357,7 +335,6 @@ class HomeTests(unittest.TestCase):
                       [summary, OcrItem('GET', .99, (325, 949, 70, 30))]):
             self.simulate(frames, items)
             self.engine.tap.assert_not_called()
-
     def test_train_confirm_cancel_requires_all_anchors(self):
         title = OcrItem('最後確認', .99, (296, 46, 128, 38))
         cancel = OcrItem('取消', .99, (161, 1161, 79, 39))
@@ -375,7 +352,29 @@ class HomeTests(unittest.TestCase):
                 self.simulate([None] * 11 + [HOME], partial)
                 self.engine.tap.assert_not_called()
                 self.engine.press_key.assert_not_called()
-
+    def test_train_left_exit(self):
+        frames = [np.zeros((1280, 720, 3), np.uint8)] * 11 + [HOME]
+        end = [OcrItem('培育結束', .99, (295, 312, 130, 40)), OcrItem('再次培育', .99, (453, 896, 125, 42))]
+        menu = [OcrItem('選單', .99, (320, 312, 80, 40)), OcrItem('放棄', .99, (518, 536, 78, 40)), '編組資訊']
+        for anchors, button, screen, point in (
+                (end, OcrItem('關閉', .90, (161, 896, 79, 41)), 'home.train_end_exit', (200, 916)),
+                (end, OcrItem('前往主頁面', .99, (138, 896, 147, 41)), 'home.train_end_exit', (211, 916)),
+                (menu, OcrItem('前往主頁面', .99, (154, 541, 147, 33)), 'home.train_menu_home', (227, 557))):
+            items = [*anchors, button]
+            self.assertEqual(self.simulate(frames, items).status, TaskStatus.SUCCESS)
+            self.engine.tap.assert_called_once_with(*point, asserted_screen=screen, allow_danger_band=False)
+            cases = [items + [v] for v in ('確認', '確定', '購買', '寶石', '消耗', button)]
+            cases.extend([anchors[:-1] + [button], anchors + [OcrItem(button.text, .89, button.box)],
+                          anchors + [OcrItem('前往主頁面', .99, (214, button.box[1], 147, 33))]])
+            if anchors is menu:
+                cases.append([menu[0], menu[2], button, OcrItem('放棄', .99, (375, 536, 78, 40))])
+            else:
+                cases.append(items + ['放棄'])
+            for labels in cases:
+                with self.subTest(labels=labels):
+                    self.simulate(frames, labels)
+                    self.engine.tap.assert_not_called()
+                    self.engine.press_key.assert_not_called()
     def test_arena_done_dual_button_exit(self):
         frame = np.full((1280, 720, 3), 125, np.uint8)
         frame[1202:1236, 400:645] = (42, 204, 108)
@@ -402,7 +401,6 @@ class HomeTests(unittest.TestCase):
                     self.assertEqual(result.status, TaskStatus.BLOCKED_REDLINE)
                 self.engine.tap.assert_not_called()
                 self.engine.press_key.assert_not_called()
-
     def test_left_exit_requires_all_four_anchors(self):
         tour = [OcrItem('巡演完成！', .964, (169, 62, 389, 96)),
                 OcrItem('全國巡演首頁', .993, (115, 1157, 174, 36)),
@@ -427,7 +425,6 @@ class HomeTests(unittest.TestCase):
                     self.simulate([image] * 11 + [HOME], labels)
                     self.engine.tap.assert_not_called()
                     self.engine.press_key.assert_not_called()
-
     def test_login_dialogs_require_exact_anchors(self):
         notice = [OcrItem('公告', .999, (325, 44, 69, 41)), OcrItem('關閉', .987, (325, 1164, 69, 34))]
         promo = [OcrItem('可購買高級通行證', .999, (234, 396, 251, 36)),
@@ -445,7 +442,6 @@ class HomeTests(unittest.TestCase):
             for partial in (items[1:], items[:-1], items + ['將使用寶石'], items + [items[-1]]):
                 self.simulate([None] * 11 + [HOME], partial)
                 self.engine.tap.assert_not_called()
-
     def test_race_tab_needs_all_three_anchors(self):
         items = [OcrItem('競賽', .999, (47, 160, 86, 50)), OcrItem('隊伍競技場', .998, (135, 901, 153, 37)),
                  OcrItem('主頁面', .948, (326, 1240, 59, 20))]
@@ -456,7 +452,6 @@ class HomeTests(unittest.TestCase):
         for partial in (items[:2], items[1:], items + ['取消']):
             self.simulate([None] * 11 + [HOME], partial)
             self.engine.tap.assert_not_called()
-
     def test_race_tab_simplified_home_recheck(self):
         items = [OcrItem('競賽', .999, (47, 160, 86, 50)), OcrItem('隊伍競技場', .998, (135, 901, 153, 37)),
                  OcrItem('主页面', .7959, (328, 1240, 59, 20))]
@@ -466,7 +461,6 @@ class HomeTests(unittest.TestCase):
         for frame in ('race_low', None):
             self.simulate([frame] * 11 + [HOME], items)
             self.engine.tap.assert_not_called()
-
     def test_challenge_hub_needs_all_four_anchors_without_dialog(self):
         items = [OcrItem('每日挑戰內容', .991537, (326, 765, 171, 36)),
                  OcrItem('每日競賽', .950381, (146, 981, 129, 40)),
@@ -481,7 +475,6 @@ class HomeTests(unittest.TestCase):
             with self.subTest(partial=partial):
                 self.simulate([None] * 11 + [HOME], partial)
                 self.engine.tap.assert_not_called()
-
     def test_challenge_hub_home_recheck(self):
         items = [OcrItem('每日挑戰內容', .99, (326, 765, 171, 36)),
                  OcrItem('每日競賽', .95, (146, 981, 129, 40)),
@@ -494,7 +487,6 @@ class HomeTests(unittest.TestCase):
         self.engine.tap.assert_called_once_with(355, 1215, asserted_screen='home.challenge_hub', allow_danger_band=True)
         self.simulate([None] * 11 + [HOME], items)
         self.engine.tap.assert_not_called()
-
     def test_tour_result_continue_without_ocr(self):
         matcher = TemplateMatcher()
         synthetic = {}
@@ -528,7 +520,6 @@ class HomeTests(unittest.TestCase):
         self.engine.fullscreen_ocr_fallback.assert_not_called()
         self.engine.tap.assert_called_once_with(360, 1177, asserted_screen='home.tour_result_continue',
                                                 allow_danger_band=True)
-
     def test_tour_result_fallback_requires_single_green_button(self):
         frame = np.full((1280, 720, 3), 150, np.uint8)
         frame[1152:1202, 250:470] = (5, 210, 115)
@@ -540,7 +531,6 @@ class HomeTests(unittest.TestCase):
         self.simulate([frame] * 11 + [HOME], items)
         self.engine.tap.assert_called_once_with(360, 1177, asserted_screen='home.tour_result_continue',
                                                 allow_danger_band=True)
-
     def test_plain_back_without_fallback(self):
         matcher = TemplateMatcher()
         frame = np.zeros((1280, 720, 3), np.uint8)
@@ -556,7 +546,6 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
         self.engine.tap.assert_called_once_with(79, 1077, asserted_screen='home.back', allow_danger_band=False)
-
     def test_hall_color_navigation(self):
         matcher = TemplateMatcher()
         specs = (BACK_GREEN, ENHANCE_TAB)
@@ -590,7 +579,6 @@ class HomeTests(unittest.TestCase):
             self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
             self.engine.tap.assert_called_once_with(*target, asserted_screen=screen.screen_id,
                                                     allow_danger_band=screen == ENHANCE_TAB)
-
     def test_race_and_daily_color_navigation(self):
         matcher = TemplateMatcher()
         for screen in (RACE_TAB, DAILY_CHALLENGE_HUB):
@@ -614,7 +602,6 @@ class HomeTests(unittest.TestCase):
                                                         allow_danger_band=True)
                 self.engine.ocr_roi.assert_not_called()
                 self.engine.fullscreen_ocr_fallback.assert_not_called()
-
     def test_story_color_pair(self):
         matcher = TemplateMatcher()
         frame = np.zeros((1280, 720, 3), dtype=np.uint8)
@@ -631,13 +618,11 @@ class HomeTests(unittest.TestCase):
             x, y, w, h = anchor.roi
             negative[y:y+h, x:x+w] = 0
             self.assertIsNone(matcher.match_screen(negative, STORY_TAB))
-
     def test_story_direct(self):
         result = self.simulate([STORY_TAB.screen_id, HOME])
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 0)
         self.engine.tap.assert_called_once_with(*HOME_TAB, asserted_screen='home.story_tab', allow_danger_band=True)
-
     def test_story_tab_needs_unique_anchors_without_dialog(self):
         items = [OcrItem('故事', .99, (47, 160, 86, 50)), OcrItem('主線故事', .99, (135, 901, 153, 37)),
                  OcrItem('主頁面', .95, (326, 1240, 59, 20))]
@@ -651,7 +636,6 @@ class HomeTests(unittest.TestCase):
                         items + ['取消'], items + ['確認'], items + ['確定']):
             self.simulate([None] * 11 + [HOME], partial)
             self.engine.tap.assert_not_called()
-
     def test_loading_timeout(self):
         result = self.simulate([None] * 20, ('Connecting', '關閉'), max_steps=20)
         self.assertEqual(result.status, TaskStatus.FAILED)
@@ -659,7 +643,6 @@ class HomeTests(unittest.TestCase):
         self.engine.dump_failure_frames.assert_called_once()
         self.engine.tap.assert_not_called()
         self.engine.press_key.assert_not_called()
-
     def test_frozen_restarts_once(self):
         result = self.simulate([None] * 44 + [HOME], max_steps=45)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
@@ -667,7 +650,6 @@ class HomeTests(unittest.TestCase):
         self.engine.start_app.assert_called_once_with(DEFAULT_PACKAGE_NAME)
         self.engine.tap.assert_not_called()
         self.engine.press_key.assert_not_called()
-
     def test_restart_guards(self):
         result = self.simulate([None] * 30, auto_restart_on_stuck=False)
         self.assertEqual(result.status, TaskStatus.FAILED)
@@ -679,7 +661,6 @@ class HomeTests(unittest.TestCase):
             self.engine.start_app.assert_not_called()
         self.simulate([0] * 22 + [1] * 7 + [HOME])
         self.engine.stop_app.assert_not_called()
-
     def test_power(self):
         self.assertIs(AwakeGuard, LegacyGuard)
         engine, sleep = Mock(), Mock()
@@ -693,7 +674,6 @@ class HomeTests(unittest.TestCase):
     ICON = [OcrItem('更換App圖示', .983966, (260, 308, 197, 45)),
             OcrItem('確認更換後將關閉遊戲！', .983421, (260, 834, 228, 23)),
             OcrItem('確認', .999745, (321, 900, 77, 34))]
-
     def test_icon_change_relaunch(self):
         frames = [0]*11 + [1]*5 + [0]*11 + [HOME]
         result = self.simulate(frames, {0: ['系統應用'], 1: self.ICON}, auto_launch=True, max_steps=len(frames))
@@ -701,7 +681,6 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(self.engine.start_app.call_args_list, [call(DEFAULT_PACKAGE_NAME)]*2)
         self.engine.tap.assert_called_once_with(359, 917, asserted_screen='home.icon_change', allow_danger_band=False)
         self.engine.press_key.assert_not_called()
-
     def test_icon_change_rejects_unsafe_dialog(self):
         missing = [self.ICON[:n] + self.ICON[n+1:] for n in range(3)]
         for lines in missing + [self.ICON + [extra] for extra in ('寶石', '刪除', '道具', '購買', '確認')]:
@@ -712,20 +691,17 @@ class HomeTests(unittest.TestCase):
 
     CONN = [OcrItem('連線錯誤', .9963, (292, 393, 132, 40)), OcrItem('將返回遊戲標題畫面。', .9964, (239, 658, 234, 27)),
             OcrItem('返回標題', .9952, (297, 814, 123, 38))]
-
     def test_conn_error(self):
         result = self.simulate([0]*11 + [1]*6 + [HOME], {0: self.CONN, 1: ['Tap To Start']})
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.assertEqual(self.engine.tap.call_args_list, [call(358, 833, asserted_screen='home.conn_error', allow_danger_band=False),
                                                         call(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)])
-
     def test_conn_error_rejects_unsafe_dialog(self):
         for lines in [self.CONN[::2], *(self.CONN + [extra] for extra in ('取消', '維護', '寶石', self.CONN[-1]))]:
             with self.subTest(lines=lines):
                 self.simulate([0]*11, lines, max_steps=11)
                 self.engine.tap.assert_not_called()
                 self.engine.press_key.assert_not_called()
-
     def test_cold_start(self):
         frames = [0] * 11 + [1] * 6 + [2] * 6 + ['home.login_skip', HOME]
         result = self.simulate(frames, {0: ['系統應用'], 1: ['Loading'], 2: ['Tap To Start']})
@@ -736,7 +712,6 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(self.engine.tap.call_args_list, [
             call(360, 640, asserted_screen='home.title_screen', allow_danger_band=False),
             call(341, 1142, asserted_screen='home.login_skip', allow_danger_band=True)])
-
     def test_desktop_loop(self):
         for enabled in (True, False):
             result = self.simulate([None] * 30, ['游戏中心'], auto_launch=enabled)
@@ -744,12 +719,10 @@ class HomeTests(unittest.TestCase):
             self.assertEqual(self.engine.start_app.call_count, int(enabled))
             self.engine.tap.assert_not_called()
             self.engine.press_key.assert_not_called()
-
     def test_legacy_templates(self):
         result = self.simulate(['home.login_skip', HOME], has_skip=False)
         self.assertEqual(result.status, TaskStatus.SUCCESS)
         self.engine.tap.assert_not_called()
-
     def test_animated_title_requires_both_corners_without_dialog(self):
         version = OcrItem('Ver.2.18.6-10260', .996016, (30, 12, 196, 22))
         copyright = OcrItem('© Cygames, Inc.', .904566, (553, 13, 148, 24))
@@ -762,7 +735,6 @@ class HomeTests(unittest.TestCase):
                       [version, OcrItem(copyright.text, .89, copyright.box)]):
             self.simulate([None] * 11 + [HOME], lines)
             self.engine.tap.assert_not_called()
-
     def test_startup_progress_is_not_an_animated_title(self):
         lines = [OcrItem('Ver.2.30.5-10620', .99, (29, 9, 198, 25)),
                  OcrItem('© Cygames, Inc.', .95, (553, 13, 148, 24)),
@@ -775,7 +747,6 @@ class HomeTests(unittest.TestCase):
             self.engine.tap.assert_not_called()
             self.engine.stop_app.assert_not_called()
             self.engine.press_key.assert_not_called()
-
     def test_startup_guards(self):
         for text in ('點選畫面', '遊戲開始', '点击画面'):
             self.simulate([None] * 11 + [HOME], [text])
@@ -788,7 +759,6 @@ class HomeTests(unittest.TestCase):
         self.engine.tap.assert_called_once_with(360, 830, asserted_screen='home.close_ocr', allow_danger_band=False)
         self.simulate([None] * 11 + [HOME], ['SKIP', '游戏开始'], box=(300, 1080, 120, 60))
         self.engine.tap.assert_not_called()
-
     def test_settings(self):
         plugin = HomePlugin()
         self.assertIsInstance(plugin, TaskPlugin)

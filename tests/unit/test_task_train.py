@@ -761,6 +761,17 @@ class TestSettlement(TrainReplayCase):
         for extra in ([], [body, item('消耗', 250, 700)], [body, item('取消', 250, 700)]):
             self.play([title, *extra, close], COMMON_REFILL_PANEL, tp=0, dry_run=False)
             self.assertEqual(self.engine.clicks, [])
+    def test_event_progress_then_loading_home(self):
+        self.menu_clock()
+        factor = [item('因子獲得', 200, 80), item('再次獲得', 160, 1168), item('確定', 502, 1168)]
+        confirm = [item('確定要獲得此因子', 120, 550), item('確認', 517, 773)]
+        progress = [[item('獲得活動Pt', 200, 450), item(str(n), 300, 500)] for n in range(56)]
+        for n in (18, 37):
+            progress[n].append(item('繼續', 350, 1168))
+        end = [item('培育結束', 295, 312), item('前往主頁面', 138, 906), item('再次培育', 465, 906)]
+        r = self.play(s.TRAIN_RANK, factor, confirm, *progress, end, *(['Now Loading...'] * 3), COMMON_HOME)
+        self.assertEqual((r.status, r.reason), (Status.SUCCESS, '育成结算完成'))
+        self.assertEqual(self.engine.clicks, [(362, 1175), (512, 1178), (527, 783), (360, 1178), (360, 1178), (148, 916)])
     def test_finished_dialog_home(self):
         early = [item('再次培育', 510, 860)]
         end = [*early, item('前往主頁面', 170, 860)]

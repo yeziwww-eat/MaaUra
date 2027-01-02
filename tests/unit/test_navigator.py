@@ -8,6 +8,7 @@ import numpy as np
 from maaura.tasks._base import ScreenSpec
 from maaura.vision.common_screens import COMMON_REDLINE_SPECS, COMMON_SAFE_POPUPS
 from maaura.vision.matcher import TemplateMatcher
+from maaura.vision.redline import DANGER_Y_MIN, DANGER_Y_MAX
 from tests.unit.test_common_screens import story_frame
 from maaura.vision import (
     FrameRingBuffer, MatchResult, NavigationTimeoutError, Navigator, PerfCounter, RedlineViolationError,
@@ -52,7 +53,7 @@ class NavigatorTests(unittest.TestCase):
             self.engine.tap.assert_not_called()
             result = probe()
             self.assertEqual((result.action, result.matched_label, result.sample_path), ('dismissed', spec.screen_id, None))
-            self.engine.tap.assert_called_once_with(*point, asserted_screen=spec.screen_id, allow_danger_band=point[1] == 1182)
+            self.engine.tap.assert_called_once_with(*point, asserted_screen=spec.screen_id, allow_danger_band=DANGER_Y_MIN <= point[1] <= DANGER_Y_MAX)
             self.engine.tap.reset_mock()
         self.assertEqual(self.nav.steps, len(COMMON_SAFE_POPUPS))
         self.engine.fullscreen_ocr_fallback.assert_not_called()

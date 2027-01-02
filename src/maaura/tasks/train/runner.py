@@ -116,17 +116,22 @@ def _settle(ctx, spec, frame=None, *, initial=None):
     return _results(ctx, spec, frame, remaining_pt, initial)
 
 
+def _wait_end_home(ctx):
+    # 活动进度条可能耗尽结算步数，回程加载和解锁弹窗交给中央导航。
+    outcome = ctx.navigator.ui_loop((COMMON_HOME,), stuck_timeout_s=25.0,
+                                    cancel_event=ctx.cancel_event, runtime_root=ctx.runtime_root)
+    ctx.check_cancelled()
+    if outcome.status == 'service_notice' and outcome.service_kind in ('common.maintenance', 'common.app_update'):
+        raise s.ServiceNotice(outcome.service_kind)
+    return COMMON_HOME if outcome.status == 'matched' else None
+
+
 def _results(ctx, spec, frame, remaining_pt, initial):
-    fans = exp = score = None
-    sent = set()
-    factor_confirm_at = None
+    fans = exp = score = factor_confirm_at = None
     # 无人岛评价、因子和分段报酬实测合计超过 40 帧；仅明确推进后重置空转预算。
-    idle = 0
-    for step in range(60):
-        if spec == COMMON_HOME:
-            return TaskResult(Status.SUCCESS, '育成结算完成', payload={
-                'score': score, 'fans': fans, 'exp': exp, 'remaining_skill_pt': remaining_pt})
-        if idle >= 25 or step == 59:
+    sent, idle, deadline = set(), 0, monotonic() + 120
+    for step in range(120):
+        if spec == COMMON_HOME or idle >= 25 or monotonic() >= deadline:
             break
         idle += 1
         grade = spec in (s.GRADE, s.GRADE_TITLE) or (spec is None and not sent and s.identify(ctx, frame, (s.GRADE, s.GRADE_TITLE)))
@@ -153,6 +158,9 @@ def _results(ctx, spec, frame, remaining_pt, initial):
             continue
         if (action := _result_action(spec, text, items)) and action[0] not in sent:
             s.tap(ctx, *action)
+            if action[0] == 'train.end_home':
+                spec = _wait_end_home(ctx)
+                break
             if action[0] == 'train.factor_confirm':
                 factor_confirm_at = monotonic()
             idle = 0
@@ -169,6 +177,9 @@ def _results(ctx, spec, frame, remaining_pt, initial):
             idle -= 1
         sleep(.2)
         frame, spec = s.observe(ctx, (s.TRAIN_RANK, COMMON_HOME))
+    if spec == COMMON_HOME:
+        return TaskResult(Status.SUCCESS, '育成结算完成', payload={
+            'score': score, 'fans': fans, 'exp': exp, 'remaining_skill_pt': remaining_pt})
     if sent or remaining_pt is not None:
         raise s.Review('结算未回到主页')
     raise s.Recoverable('结算过场未回到主页')
@@ -228,16 +239,17 @@ def _result_action(spec, text, items):
             return None
         raise s.Review('因子确认疑似扣费')
     footer = [i for i in items if i.score >= .9 and i.box[1] >= 925]
-    home = ('前往主頁面', '前往主页面')
-    has_home = any(t in text for t in home)
-    if not has_home and ('再次培育' in text or '培育结束' in text):
+    has_home = '前往主頁面' in text or '前往主页面' in text
+    end = has_home or ('培育结束' in text and any(i.text == '再次培育' and i.box[0] >= 360 for i in items))
+    if not end and ('再次培育' in text or '培育结束' in text):
         return None
-    if has_home or '开放赛馬娘故事' in text or _is_event_complete(text):
-        labels = home if has_home else ('关闭',)
-        targets = [i for i in items if i.score >= .9 and i.box[1] >= 700
-                   and (has_home or i.box[1] < 1060) and normalize_for_match(i.text).rstrip('!！') in labels]
-        pos = s.button(targets, targets[0].text) if len(targets) == 1 else None
-        return ('train.finished', pos) if pos is not None else None
+    if end or '开放赛馬娘故事' in text or _is_event_complete(text):
+        labels = ('前往主頁面', '前往主页面') if has_home else ('关闭',)
+        targets = [i for i in items if i.score >= .9 and i.box[1] >= 700 and (has_home or i.box[1] < 1060)
+                   and (not end or i.box[0]+i.box[2] <= 360) and normalize_for_match(i.text).rstrip('!！') in labels]
+        if len(targets) == 1:
+            return ('train.end_home' if end else 'train.finished'), s.button(targets, targets[0].text)
+        return None
     if '因子获得' in text or '再次获得' in text:
         return None
     if spec or s.is_grade(items) or any(t in text for t in ('詳情', '详情', '历代', '获得', '報酬', '报酬', '已領取', '已领取', '新增粉絲', 'rank')):

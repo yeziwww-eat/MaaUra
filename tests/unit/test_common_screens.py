@@ -8,49 +8,107 @@ from PIL import Image
 from maaura.vision.common_screens import (
     COMMON_GACHA, COMMON_HOME, COMMON_REDLINE_SPECS, COMMON_REFILL_CONFIRM, COMMON_REFILL_PANEL,
     COMMON_CLAIM_DONE_TALL, COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK, COMMON_STORY_UNLOCK_TALL,
+    COMMON_EVENT_REWARD_BOX, COMMON_EVENT_PT_RESULT, COMMON_MAIN_STORY_UNLOCK,
 )
 from maaura.vision.matcher import TemplateMatcher
 from maaura.vision.redline import RedlineKind, check_redline_screen
 
 
+TMP = Path(__file__).resolve().parents[2] / '.runtime/tmp'
+PATROL = (
+    (COMMON_EVENT_REWARD_BOX, (360, 1178)),
+    (COMMON_EVENT_PT_RESULT, (360, 1178)),
+    (COMMON_MAIN_STORY_UNLOCK, (360, 834)),
+)
+
+
+def popup_tile(root, anchor):
+    path = root / anchor.template
+    if path.is_file():
+        with Image.open(path) as image:
+            return np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+    _, _, w, h = anchor.roi
+    rng = np.random.default_rng(list(anchor.template.encode()))
+    return rng.integers(60, 256, (h, w, 3), dtype=np.uint8)
+
+
+def popup_matcher():
+    matcher = TemplateMatcher()
+    for spec, _ in COMMON_SAFE_POPUPS:
+        for anchor in spec.anchors:
+            if not (matcher.templates_root / anchor.template).is_file():
+                matcher.register_template_array(anchor.template, popup_tile(matcher.templates_root, anchor))
+    return matcher
+
+
 def story_frame(spec=COMMON_STORY_UNLOCK_TALL, *, replay=True):
-    dumps = Path(__file__).resolve().parents[2] / '.runtime/tmp/dumps'
+    dumps = TMP / 'dumps'
     path = (dumps / '20270102_011846_861803_tour_stop/000206.png' if spec == COMMON_CLAIM_DONE_TALL
             else dumps / '20270101_032058_149974_arena_stop/000565.png')
-    if replay and spec in (COMMON_STORY_UNLOCK_TALL, COMMON_CLAIM_DONE_TALL) and path.is_file():
+    root = TemplateMatcher().templates_root
+    if (replay and spec in (COMMON_STORY_UNLOCK_TALL, COMMON_CLAIM_DONE_TALL) and path.is_file()
+            and all((root / a.template).is_file() for a in spec.anchors)):
         with Image.open(path) as image:
             return np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
     frame = np.full((1280, 720, 3), 160, np.uint8)
-    root = TemplateMatcher().templates_root
     for anchor in spec.anchors:
         x, y, w, h = anchor.roi
-        with Image.open(root / anchor.template) as image:
-            frame[y:y+h, x:x+w] = np.asarray(image.convert('RGB'))[:, :, ::-1]
+        frame[y:y+h, x:x+w] = popup_tile(root, anchor)
     return frame
 
 
 class CommonScreensTest(unittest.TestCase):
     def test_safe_popups_require_two_bright_anchors(self):
-        matcher = TemplateMatcher()
+        matcher = popup_matcher()
         self.assertEqual(COMMON_SAFE_POPUPS, ((COMMON_STORY_UNLOCK_TALL, (360, 1182)),
                                               (COMMON_STORY_UNLOCK, (360, 834)),
-                                              (COMMON_CLAIM_DONE_TALL, (360, 1182))))
+                                              (COMMON_CLAIM_DONE_TALL, (360, 1182)), *PATROL))
         for spec, point in COMMON_SAFE_POPUPS:
             frame = story_frame(spec, replay=False)
             self.assertGreaterEqual(matcher.match_screen(frame, spec).score, .96)
             self.assertEqual(len(spec.anchors), 2)
             for anchor in spec.anchors:
-                self.assertTrue((matcher.templates_root / anchor.template).is_file())
+                self.assertEqual(matcher.load_template(anchor.template)[2], anchor.roi[2:])
                 self.assertEqual((anchor.threshold, anchor.offset, anchor.color_tolerance), (.90, (6, 6), 28.0))
                 x, y, w, h = anchor.roi
-                for factor in (0, .5):
+                for factor in (0, .5, .63):
                     masked = frame.copy()
                     masked[y:y+h, x:x+w] = frame[y:y+h, x:x+w] * factor
                     self.assertIsNone(matcher.match_screen(masked, spec))
             self.assertEqual(point, (x+w//2, y+h//2))
 
+    def test_patrol_replays_and_buttonless_animations(self):
+        matcher = popup_matcher()
+        specs = [s for s, _ in PATROL]
+        self.assertEqual([s.screen_id for s in specs], [
+            'common.event_reward_box', 'common.event_pt_result', 'common.main_story_unlock'])
+        samples = [('1798843644429', 0), ('1798843638941', 1), ('1798843647896', 1),
+                   ('1798839219355', 2), ('1798843641995', None)]
+        hits = TMP / 'fallback_hits'
+        paths = [(path, index) for prefix, index in samples for folder in (hits / 'processed', hits)
+                 for path in folder.glob(prefix + '*.png')]
+        paths.extend([(TMP / 'dumps/20270102_074257_349367_needs_review/000779.png', 0),
+                      (TMP / 'dumps/20270102_061759_729728_blocked_redline/001381.png', None)])
+
+        def matches(frame):
+            return [i for i, spec in enumerate(specs) if matcher.match_screen(frame, spec)]
+
+        for i, spec in enumerate(specs):
+            frame = story_frame(spec)
+            self.assertEqual(matches(frame), [i])
+            self.assertEqual(matches((frame * .63).astype(np.uint8)), [])
+            x, y, w, h = spec.anchors[-1].roi
+            frame[y:y+h, x:x+w] = 160
+            self.assertEqual(matches(frame), [])
+        for path, index in paths:
+            if path.is_file():
+                with self.subTest(sample=path.name), Image.open(path) as image:
+                    frame = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+                    self.assertEqual(matches(frame), [] if index is None else [index])
+                    self.assertEqual(matches((frame * .63).astype(np.uint8)), [])
+
     def test_claim_done_replay(self):
-        matcher = TemplateMatcher()
+        matcher = popup_matcher()
         spec = COMMON_CLAIM_DONE_TALL
         frame = story_frame(spec)
         self.assertEqual(spec.screen_id, 'common.claim_done_tall')

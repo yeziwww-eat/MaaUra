@@ -14,8 +14,7 @@ from maaura.vision import FrameRingBuffer, MatchResult, Navigator, OcrItem, Redl
 from maaura.vision.fallback import FallbackCategory as Category, classify_unknown_screen
 from maaura.vision.maintenance import is_title_screen
 from maaura.vision.common_screens import COMMON_CLAIM_DONE_TALL, COMMON_SAFE_POPUPS, COMMON_STORY_UNLOCK_TALL
-from maaura.vision.matcher import TemplateMatcher
-from tests.unit.test_common_screens import story_frame
+from tests.unit.test_common_screens import PATROL, popup_matcher, story_frame
 from maaura.vision.redline import RedlineKind, check_spend_guard
 
 
@@ -343,7 +342,7 @@ class FallbackTests(unittest.TestCase):
     def test_common_popup_before_handler_with_retry_and_opt_out(self):
         spec = COMMON_STORY_UNLOCK_TALL
         frame = story_frame()
-        matcher = TemplateMatcher()
+        matcher = popup_matcher()
         handler = Mock(return_value=False)
         self.engine.capture.side_effect = [frame, frame, self.frame]
         self.engine.match.side_effect = lambda f, candidates, **kw: (
@@ -361,7 +360,7 @@ class FallbackTests(unittest.TestCase):
     def test_claim_done_probe_and_loop_without_ocr(self):
         spec = COMMON_CLAIM_DONE_TALL
         frame = story_frame(spec)
-        matcher = TemplateMatcher()
+        matcher = popup_matcher()
         self.engine.match.side_effect = lambda f, candidates, **kw: (
             hit(DONE) if f is self.frame else matcher.match_candidates(f, candidates, **kw))
         probe = self.nav.probe_unknown(frame, asserted_prefix='test', runtime_root=self.root)
@@ -374,6 +373,29 @@ class FallbackTests(unittest.TestCase):
         self.engine.tap.assert_called_once_with(360, 1182, asserted_screen=spec.screen_id, allow_danger_band=True)
         self.engine.ocr_roi.assert_not_called()
         self.ocr.assert_not_called()
+
+    def test_patrol_loop_and_probe_promote_without_ocr(self):
+        matcher = popup_matcher()
+        self.engine.match.side_effect = lambda f, candidates, **kw: (
+            hit(DONE) if f is self.frame else matcher.match_candidates(f, candidates, **kw))
+        for loop in (True, False):
+            for spec, point in PATROL:
+                with self.subTest(screen=spec.screen_id, loop=loop):
+                    frame = story_frame(spec)
+                    self.engine.tap.reset_mock()
+                    self.assertNotEqual(self.nav.diagnoser.order()[0], spec.screen_id)
+                    if loop:
+                        self.engine.capture.side_effect = [frame, self.frame]
+                        result = self.loop(fallback_after_frames=1, fallback_after_s=0)
+                        self.assertEqual((result.status, result.steps, result.fallback_hits), ('matched', 1, 0))
+                    else:
+                        probe = self.nav.probe_unknown(frame, asserted_prefix='test', runtime_root=self.root)
+                        self.assertEqual((probe.action, probe.matched_label), ('dismissed', spec.screen_id))
+                    self.assertEqual(self.nav.diagnoser.order()[0], spec.screen_id)
+                    self.engine.tap.assert_called_once_with(*point, asserted_screen=spec.screen_id,
+                                                            allow_danger_band=point[1] == 1178)
+                    self.engine.ocr_roi.assert_not_called()
+                    self.ocr.assert_not_called()
 
     def test_popup_and_retry(self):
         self.engine.match.side_effect = [hit(POP), *[hit(STEP)]*5, hit(DONE)]

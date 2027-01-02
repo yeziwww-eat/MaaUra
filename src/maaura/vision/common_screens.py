@@ -65,11 +65,33 @@ COMMON_CLAIM_DONE_TALL = ScreenSpec('common.claim_done_tall', anchors=(
     ScreenAnchor('common/claim_done_close_tall.png', (321, 1165, 78, 34),
                  threshold=.90, offset=(6, 6), color_tolerance=28.0),
 ))
+COMMON_EVENT_REWARD_BOX = ScreenSpec('common.event_reward_box', anchors=(
+    ScreenAnchor('common/event_reward_box_title.png', (236, 65, 250, 62),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+    ScreenAnchor('common/event_reward_continue.png', (321, 1160, 78, 36),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+))
+# 两页继续按钮同中心但字距不同，复用宝箱按钮时结构分仅 0.64。
+COMMON_EVENT_PT_RESULT = ScreenSpec('common.event_pt_result', anchors=(
+    ScreenAnchor('common/event_pt_bar.png', (36, 274, 116, 23),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+    ScreenAnchor('common/event_pt_continue.png', (321, 1160, 78, 36),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+))
+COMMON_MAIN_STORY_UNLOCK = ScreenSpec('common.main_story_unlock', anchors=(
+    ScreenAnchor('common/main_story_unlock_title.png', (264, 396, 192, 36),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+    ScreenAnchor('common/main_story_unlock_close.png', (321, 817, 78, 34),
+                 threshold=.90, offset=(6, 6), color_tolerance=28.0),
+))
 # 多锚返回最弱匹配，可能是标题；危险带关闭钮必须明确指定中心。
 COMMON_SAFE_POPUPS: tuple[tuple[ScreenSpec, tuple[int, int] | None], ...] = (
     (COMMON_STORY_UNLOCK_TALL, (360, 1182)),
     (COMMON_STORY_UNLOCK, (360, 834)),
     (COMMON_CLAIM_DONE_TALL, (360, 1182)),
+    (COMMON_EVENT_REWARD_BOX, (360, 1178)),
+    (COMMON_EVENT_PT_RESULT, (360, 1178)),
+    (COMMON_MAIN_STORY_UNLOCK, (360, 834)),
 )
 
 

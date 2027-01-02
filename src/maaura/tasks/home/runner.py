@@ -200,6 +200,25 @@ def _left_exit(ctx, frame, items, text):
     if (any(word in text for word in unsafe) or not isinstance(frame, np.ndarray)
             or frame.ndim != 3 or frame.shape[:2] != (1280, 720) or frame.shape[2] < 3):
         return None, 'hold'
+    if '再次培育' in text or '前往主頁面' in text or '培育结束' in text:
+        if any(w in text for w in ('购买', '消耗', '确认', '确定')):
+            return None, 'hold'
+        end = any('培育結束' in i.text and i.box[1] < 420 for i in items)
+        menu = any('選單' in i.text and 260 <= i.box[1] <= 380 for i in items)
+        if end and not menu and '放棄' not in text and '放弃' not in text and any(
+                i.text == '再次培育' and i.box[0] >= 360 for i in items):
+            screen, labels, top, bottom = 'home.train_end_exit', ('關閉', '前往主頁面'), 820, DANGER_Y_MIN
+        elif menu and not end and any(k in text for k in ('編組資訊', '戰績', '別稱', '选項')):
+            screen, labels, top, bottom = 'home.train_menu_home', ('前往主頁面',), 480, 620
+        else:
+            return None, 'hold'
+        points = [(x+w//2, y+h//2) for i in items for x, y, w, h in [i.box]
+                  if i.text in labels and i.score >= .9 and 0 <= x < x+w <= 360
+                  and top <= y <= bottom and y < y+h <= DANGER_Y_MIN]
+        if len(points) != 1 or any(('放棄' in i.text or '放弃' in i.text) and
+                                  (i.box[0] < 420 or i.box[0]-points[0][0] < 150) for i in items):
+            return None, 'hold'
+        return _advance(ctx, screen, *points[0])
     if any(i.text in (*ARENA_RETRY, *ARENA_RESULTS) for i in items):
         return _arena_exit(ctx, frame, items, text)
     if '每日竞赛券' in text:
@@ -248,7 +267,8 @@ def _startup_dialog(ctx, frame, items, text):
                               (550, 730), ('返回标题', 310, 790, 410, 875), 'home.conn_error', 'advance')
     if (allowed := login_reward_allowed(items, text)) is not None:
         return _advance(ctx, 'home.login_reward', 360, 640) if allowed else (None, 'hold')
-    if (any(i.text in (*ARENA_RETRY, *ARENA_RESULTS) for i in items)
+    if (any(i.text in (*ARENA_RETRY, *ARENA_RESULTS) for i in items) or '再次培育' in text
+            or '前往主頁面' in text or '培育结束' in text
             or any(label in text for label in ('购买每日竞赛券', '每日竞赛券不足', '巡演完成', '再次巡演'))):
         return _left_exit(ctx, frame, items, text)
     # 2.30.5 登录促销含购买动词，只允许三锚同帧确认后取消，不能放宽通用购买拦截。
