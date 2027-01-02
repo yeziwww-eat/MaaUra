@@ -410,6 +410,8 @@ class ArenaTests(TestCase):
 
     def sample(self, path):
         source = Path('.runtime/tmp') / path
+        if source.parent.name == 'fallback_hits' and not source.is_file():
+            source = source.parent / 'processed' / source.name
         if not source.is_file():
             self.skipTest(f'缺少本地离线帧 {source.name}')
         with Image.open(source) as image:
