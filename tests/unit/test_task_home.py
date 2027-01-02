@@ -33,7 +33,7 @@ class HomeTests(unittest.TestCase):
         self.logs = []
 
     def simulate(self, frames, texts=(), tp=(26, 100), box=(300, 800, 120, 60), has_skip=True,
-                 assets=None, matcher=None, arena_button=(), **settings):
+                 assets=None, matcher=None, arena_button=(), capture_ms=0, **settings):
         plugin = HomePlugin()
         engine = self.engine = Mock(perf=PerfCounter(), package_name=DEFAULT_PACKAGE_NAME)
         engine.matcher.templates_root.joinpath.return_value.is_file.return_value = has_skip
@@ -44,6 +44,7 @@ class HomeTests(unittest.TestCase):
             self.ms += round(seconds * 1000)
 
         def capture(*, tag):
+            self.ms += capture_ms
             engine.perf.captures += 1
             return frames[engine.perf.captures - 1]
 
@@ -636,8 +637,21 @@ class HomeTests(unittest.TestCase):
                         items + ['取消'], items + ['確認'], items + ['確定']):
             self.simulate([None] * 11 + [HOME], partial)
             self.engine.tap.assert_not_called()
+    def test_cold_loading_budget(self):
+        frames = ['desktop']*3 + ['title']*3 + list(range(10)) + [HOME]
+        texts = {'desktop': ['系統應用'], 'title': ['Tap To Start'], **dict.fromkeys(range(10), ['Now Loading...'])}
+        result = self.simulate(frames, texts, capture_ms=800, max_steps=6)
+        self.assertEqual(result.status, TaskStatus.SUCCESS)
+        self.engine.start_app.assert_called_once_with(DEFAULT_PACKAGE_NAME)
+        self.engine.tap.assert_called_once_with(360, 640, asserted_screen='home.title_screen', allow_danger_band=False)
+        self.engine.stop_app.assert_not_called()
+    def test_loading_budget_exhausted(self):
+        result = self.simulate(range(96), ['Now Loading...'], capture_ms=800, max_steps=6)
+        self.assertEqual((result.status, result.reason), (TaskStatus.FAILED, '回主页超过最大步数'))
+        self.assertEqual(result.perf.captures, 96)
     def test_loading_timeout(self):
-        result = self.simulate([None] * 20, ('Connecting', '關閉'), max_steps=20)
+        result = self.simulate([None] * 32, ('Connecting', '關閉'), max_steps=20, auto_restart_on_stuck=False)
+        self.assertEqual(result.perf.captures, 32)
         self.assertEqual(result.status, TaskStatus.FAILED)
         self.assertEqual(result.perf.fullscreen_ocr_calls, 1)
         self.engine.dump_failure_frames.assert_called_once()
@@ -651,11 +665,11 @@ class HomeTests(unittest.TestCase):
         self.engine.tap.assert_not_called()
         self.engine.press_key.assert_not_called()
     def test_restart_guards(self):
-        result = self.simulate([None] * 30, auto_restart_on_stuck=False)
+        result = self.simulate([None] * 42, auto_restart_on_stuck=False)
         self.assertEqual(result.status, TaskStatus.FAILED)
         self.engine.stop_app.assert_not_called()
         self.engine.start_app.assert_not_called()
-        for frames in (['common.gacha'] + [None] * 29, [None] * 22 + ['common.refill_panel']):
+        for frames in (['common.gacha'] + [None] * 41, [None] * 22 + ['common.refill_panel']):
             self.assertEqual(self.simulate(frames).status, TaskStatus.BLOCKED_REDLINE)
             self.engine.stop_app.assert_not_called()
             self.engine.start_app.assert_not_called()
@@ -714,7 +728,7 @@ class HomeTests(unittest.TestCase):
             call(341, 1142, asserted_screen='home.login_skip', allow_danger_band=True)])
     def test_desktop_loop(self):
         for enabled in (True, False):
-            result = self.simulate([None] * 30, ['游戏中心'], auto_launch=enabled)
+            result = self.simulate([None] * 47, ['游戏中心'], auto_launch=enabled)
             self.assertEqual(result.status, TaskStatus.FAILED)
             self.assertEqual(self.engine.start_app.call_count, int(enabled))
             self.engine.tap.assert_not_called()

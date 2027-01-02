@@ -429,7 +429,9 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
     unseen = object()
     action, last = None, unseen
     loading = escaping = launched = restarted = apk_update_tried = False
-    for _ in range(ctx.settings['max_steps']):
+    loading_waits = steps = 0
+    while steps < ctx.settings['max_steps']:
+        steps += 1
         ctx.check_cancelled()
         nav.record_step()
         frame = engine.capture(tag='home')
@@ -460,6 +462,8 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
                 restart_game_app(engine, sleep_fn=sleep_fn)
                 restarted = launched = loading = True
                 last, stagnant, unknown = unseen, 0, 0
+                sleep_fn(.4)
+                continue
             elif not unchanged and nav.should_trigger_l3(unknown, monotonic_fn() - since):
                 notice = detect_maintenance_or_update(engine, frame)
                 if notice in (COMMON_MAINTENANCE, COMMON_APP_UPDATE, COMMON_DATE_CHANGED):
@@ -493,6 +497,9 @@ def run_home(ctx: TaskContext, *, sleep_fn=time.sleep, monotonic_fn=time.monoton
             if result := _known(ctx, frame, hit, escaping, sleep_fn):
                 return _finish(ctx, started, *result)
             escaping |= hit.screen_id == COMMON_GACHA.screen_id
+        elif loading and stagnant < 12 and loading_waits < 90:
+            loading_waits += 1
+            steps -= 1
         sleep_fn(.4 if loading else .15)
     status, reason = (TaskStatus.BLOCKED_REDLINE, '转蛋脱离未确认') if escaping else (TaskStatus.FAILED, '回主页超过最大步数')
     return _finish(ctx, started, status, reason)
