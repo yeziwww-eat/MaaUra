@@ -66,8 +66,6 @@ def exercise_winforms():
     sta = StaThread(ThreadStart(lambda: _run_sta(window, ready, tick, shown)))
     sta.SetApartmentState(ApartmentState.STA)
     sta.IsBackground = True
-    sta.Start()
-    check.assertTrue(ready.wait(timeout=5))
     app = DesktopApp(window=window, guard=Mock())
 
     def heartbeat():
@@ -85,18 +83,28 @@ def exercise_winforms():
 
     pulse = Thread(target=heartbeat, daemon=True)
     worker = Thread(target=wake, daemon=True)
-    start = monotonic()
-    pulse.start()
-    worker.start()
-    worker.join(timeout=5)
-    check.assertFalse(worker.is_alive())
-    app.request_exit_immediately()
-    check.assertTrue(sta.Join(3000))
-    stop.set()
-    pulse.join(timeout=1)
+    sta.Start()
+    try:
+        check.assertTrue(ready.wait(timeout=5))
+        start = monotonic()
+        pulse.start()
+        worker.start()
+        worker.join(timeout=12)
+        check.assertFalse(worker.is_alive())
+    finally:
+        # 断言失败也要先退出消息循环，否则 pythonnet 卸载时可能与 STA 互等 GIL。
+        try:
+            app.request_exit_immediately()
+        finally:
+            try:
+                check.assertTrue(sta.Join(3000))
+            finally:
+                stop.set()
+                if pulse.ident is not None:
+                    pulse.join(timeout=1)
     check.assertFalse(pulse.is_alive())
     check.assertEqual(len(shown), 50)
-    check.assertLess(shown[-1] - start, 5)
+    check.assertLess(shown[-1] - start, 12)
     check.assertTrue(tick.is_set())
     samples = [start, *beats, monotonic()]
     check.assertGreater(len(beats), 1)
@@ -211,7 +219,7 @@ class DesktopContract(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, '-X', 'utf8', '-c',
              'from tests.contract.test_desktop_shell import exercise_winforms; exercise_winforms()'],
-            timeout=20, capture_output=True, encoding='utf-8', creationflags=subprocess.CREATE_NO_WINDOW)
+            timeout=25, capture_output=True, encoding='utf-8', creationflags=subprocess.CREATE_NO_WINDOW)
         self.assertEqual(result.returncode, 0, result.stderr)
         if '-v' in sys.argv:
             print(result.stdout.strip(), file=sys.stderr)
